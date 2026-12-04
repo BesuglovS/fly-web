@@ -2195,6 +2195,7 @@ const compSetup = {
   stations: new Set(DEFAULT_STATIONS),
   title: '',
   track: 'utt1',
+  tracks: new Set(),
   mode: 'angle',
   format: 'heats',
   rounds: 3,
@@ -2230,6 +2231,17 @@ function compRoundsOptionsHtml(current){
     out += '<option value="' + n + '"' + (n === cur ? ' selected' : '') + '>' + n + '</option>';
   }
   return out;
+}
+/* Трассы для «накопления очков»: можно отметить несколько — сервер выберет
+   трассу каждого заезда случайно из отмеченных. */
+function compSetupTrackList(){
+  const list = Array.from(compSetup.tracks).filter(id => LEVELS.some(l => l.race && l.raceId === id));
+  return list.length ? list : [compSetup.track];
+}
+function compSetupRaceTracksHtml(){
+  return LEVELS.filter(l => l.race).map(l =>
+    '<label class="cp-student"><input type="checkbox" data-cp-track="' + escapeHtml(l.raceId) + '"' +
+      (compSetup.tracks.has(l.raceId) ? ' checked' : '') + '><span>' + escapeHtml(l.name) + '</span></label>').join('');
 }
 /* Режим полёта: Angle (автостабилизация) или Acro (ручной). */
 const COMP_MODE_LABELS = { angle: 'Angle — автостабилизация', acro: 'Acro — ручной' };
@@ -2564,7 +2576,12 @@ function renderCompSetup(){
         (compSetup.format === 'points'
           ? '<label class="cp-field">Раундов (все летают в каждом)<select id="cpRounds">' + compRoundsOptionsHtml(compSetup.rounds) + '</select></label>'
           : '') +
-        '<label class="cp-field">Трасса<select id="cpTrackSel">' + compRaceOptionsHtml({ track: compSetup.track }) + '</select></label>' +
+        (compSetup.format === 'points'
+          ? '<div class="cp-field cp-tracks-field"><span>Трассы (случайный выбор)</span>' +
+              '<div class="cp-students cp-track-list" id="cpTrackList">' + compSetupRaceTracksHtml() + '</div>' +
+              '<span class="cp-hint">Можно отметить несколько трасс — трасса каждой гонки выбирается случайно. Отмечено: <b id="cpTrackCount">' +
+                compSetup.tracks.size + '</b>.</span></div>'
+          : '<label class="cp-field">Трасса<select id="cpTrackSel">' + compRaceOptionsHtml({ track: compSetup.track }) + '</select></label>') +
         '<label class="cp-field">Режим полёта<select id="cpMode">' + compModeOptionsHtml(compSetup.mode) + '</select></label>' +
         '<label class="cp-field">Адрес релея<input id="cpRelayAddr" class="net-name" value="' + escapeHtml(compSetup.relay) + '" placeholder="' + NET_RELAY_DEFAULT + '"></label>' +
         '<label class="cp-field">Ключ ADMIN_KEY<input id="cpAdminKey" class="net-name" value="' + escapeHtml(compSetup.key) + '"></label>' +
@@ -2596,6 +2613,7 @@ function renderCompSetup(){
   const fmtEl = document.getElementById('cpFormat');
   if(fmtEl) fmtEl.addEventListener('change', ()=>{
     compSetup.format = COMP_FORMAT_LABELS[fmtEl.value] ? fmtEl.value : 'heats';
+    if(compSetup.format === 'points' && !compSetup.tracks.size) compSetup.tracks.add(compSetup.track);
     compSetup.notice = '';
     renderCompSetup();
   });
@@ -2660,6 +2678,15 @@ function renderCompSetup(){
   if(titleEl) titleEl.addEventListener('input', ()=>{ compSetup.title = titleEl.value.slice(0, 60); });
   const trackEl = document.getElementById('cpTrackSel');
   if(trackEl) trackEl.addEventListener('change', ()=>{ compSetup.track = trackEl.value; });
+  const trackListEl = document.getElementById('cpTrackList');
+  if(trackListEl) trackListEl.addEventListener('change', e=>{
+    const cb = e.target.closest('input[data-cp-track]');
+    if(!cb) return;
+    const id = cb.dataset.cpTrack;
+    if(cb.checked) compSetup.tracks.add(id); else compSetup.tracks.delete(id);
+    const countEl = document.getElementById('cpTrackCount');
+    if(countEl) countEl.textContent = compSetup.tracks.size;
+  });
   const relayEl = document.getElementById('cpRelayAddr');
   if(relayEl) relayEl.addEventListener('input', ()=>{
     compSetup.relay = relayEl.value.trim();
@@ -2743,6 +2770,11 @@ function compCreateFromSite(){
     renderCompSetup();
     return;
   }
+  if((compSetup.format || 'heats') === 'points' && !compSetup.tracks.size){
+    compSetup.notice = 'Отметьте хотя бы одну трассу для накопления очков.';
+    renderCompSetup();
+    return;
+  }
   if(!stations.length){
     compSetup.notice = 'Выберите хотя бы один компьютер для соревнования.';
     renderCompSetup();
@@ -2774,11 +2806,15 @@ function compCreateFromSite(){
   const autoTitle = !compSetup.title || compSetup.title.indexOf('Соревнование · ') === 0;
   const title = (autoTitle ? ('Соревнование · ' + groupName) : compSetup.title).trim().slice(0, 60);
   const classId = noClassGroup ? '' : (classNames.length > 1 ? 'mixed' : (compSetup.groupId || ''));
+  const tracks = (compSetup.format || 'heats') === 'points'
+    ? compSetupTrackList()
+    : [compSetup.track];
   const payload = {
     title,
     classId,
     className: groupName.slice(0, 60),
-    track: compSetup.track,
+    track: tracks[0] || compSetup.track,
+    tracks: tracks,
     mode: compSetup.mode === 'acro' ? 'acro' : 'angle',
     format: compSetup.format || 'heats',
     rounds: Math.max(1, Math.min(8, Number(compSetup.rounds) || 3)),
@@ -4701,6 +4737,16 @@ function compTrackIndex(track){
 function compTrackName(track){
   return NET_RACE_NAMES[track] || 'Трасса';
 }
+function compHasMultiTracks(c){
+  return !!(c && Array.isArray(c.tracks) && c.tracks.length > 1);
+}
+function compTracksLabel(c){
+  if(compHasMultiTracks(c)) return 'Трассы: ' + c.tracks.map(compTrackName).join(', ');
+  return compTrackName((c && c.track) || 'utt1');
+}
+function compHeatTrackName(c, heat){
+  return compTrackName((heat && heat.track) || (c && c.track) || 'utt1');
+}
 function compPhaseText(phase){
   return ({
     prep: 'подготовка заезда',
@@ -4877,7 +4923,9 @@ function compBracketHtml(c){
       const activeCls = c.currentHeat && c.currentHeat.id === h.id ? ' active' : '';
       const doneCls = h.status === 'done' ? ' done' : '';
       return '<div class="cp-heat' + activeCls + doneCls + '">' +
-        '<div class="cp-heat-h"><b>' + escapeHtml(h.label) + '</b><span>' +
+        '<div class="cp-heat-h"><b>' + escapeHtml(h.label) + '</b>' +
+          (compHasMultiTracks(c) && h.track ? '<em class="cp-heat-track">' + escapeHtml(compTrackName(h.track)) + '</em>' : '') +
+          '<span>' +
           (h.status === 'done' ? 'завершён' : (h.status === 'running' ? 'идёт' : 'ожидание')) + '</span></div>' +
         participants +
       '</div>';
@@ -4937,7 +4985,9 @@ function compAdminRender(c, self){
   }
   compLoadTrack(c.track, false);
   const key = [
-    c.phase, c.track, c.currentHeat && c.currentHeat.id, c.lastHeat && c.lastHeat.id,
+    c.phase, c.track, (c.tracks || []).join(','),
+    c.currentHeat && c.currentHeat.id, c.currentHeat && c.currentHeat.track,
+    c.lastHeat && c.lastHeat.id, c.lastHeat && c.lastHeat.track,
     c.rated ? 1 : 0,
     c.standings && c.standings.map(r => r.place + ':' + r.sid + ':' + (r.note || '') + ':' + (r.fin == null ? '' : r.fin)).join(','),
     c.stations && c.stations.map(s => s.id + ':' + (s.connected ? 1 : 0)).join(','),
@@ -4955,7 +5005,7 @@ function compAdminRender(c, self){
   const current = c.currentHeat || c.activeHeat;
   const head = '<div class="cp-live-title"><span>ТУРНИР · ' + escapeHtml(c.className || 'КЛАСС') + '</span>' +
     '<b>' + escapeHtml(c.title || '') + '</b></div>' +
-    '<div class="cp-live-sub">' + escapeHtml(compTrackName(c.track)) + ' · ' + (c.rated ? 'РЕЙТИНГОВАЯ' : 'ТРЕНИРОВКА') +
+    '<div class="cp-live-sub">' + escapeHtml(compTracksLabel(c)) + ' · ' + (c.rated ? 'РЕЙТИНГОВАЯ' : 'ТРЕНИРОВКА') +
       ' · ' + phaseLabel +
       ' · до ' + (Number(c.heatSize) || 6) + ' в заезде' +
       (current ? ' · ' + escapeHtml(current.label) : '') + '</div>';
@@ -4982,8 +5032,12 @@ function compAdminRender(c, self){
       '<div class="cp-participants"><span>Участники:</span> ' +
         ((heat && heat.participants || []).map(sid => '<b class="cp-pill">' + escapeHtml(compStudentNameById(c, sid)) + '</b>').join('')) +
       '</div>' +
-      '<div class="cp-track"><label>Трасса: <select id="cpTrack"' + (c.startedOnce ? ' disabled' : '') + '>' + compRaceOptionsHtml(c) + '</select></label>' +
-        (c.startedOnce ? '<span class="cp-muted">Трасса зафиксирована после первого заезда</span>' : '') + '</div>' +
+      '<div class="cp-track">' + (compHasMultiTracks(c)
+        ? '<span>Трассы: <b>' + escapeHtml(c.tracks.map(compTrackName).join(', ')) + '</b></span>' +
+          '<span class="cp-muted">' + escapeHtml(compHeatTrackName(c, heat)) + ' — в этом заезде. ' +
+            (c.startedOnce ? 'Набор зафиксирован после первого заезда' : 'Каждая гонка получает случайную трассу из отмеченных') + '</span>'
+        : '<label>Трасса: <select id="cpTrack"' + (c.startedOnce ? ' disabled' : '') + '>' + compRaceOptionsHtml(c) + '</select></label>' +
+          (c.startedOnce ? '<span class="cp-muted">Трасса зафиксирована после первого заезда</span>' : '')) + '</div>' +
       '<div class="cp-track"><label><input type="checkbox" id="cpRated"' + (c.rated ? ' checked' : '') +
         (c.startedOnce ? ' disabled' : '') + '> Рейтинговая гонка</label>' +
         '<span class="cp-muted">' + (c.startedOnce
@@ -4997,9 +5051,10 @@ function compAdminRender(c, self){
   } else if(c.phase === 'heat_done'){
     const last = c.lastHeat;
     const next = c.nextHeat;
-    body = '<div class="cp-section"><div class="cp-kicker">ЗАЕЗД ЗАВЕРШЁН · ' + escapeHtml(last ? last.label : '') + '</div>' +
+    body = '<div class="cp-section"><div class="cp-kicker">ЗАЕЗД ЗАВЕРШЁН · ' + escapeHtml(last ? last.label : '') +
+      (compHasMultiTracks(c) && last && last.track ? ' · ' + escapeHtml(compTrackName(last.track)) : '') + '</div>' +
       compResultsHtml(c, last) +
-      (next ? '<h3>Следующий заезд · ' + escapeHtml(next.label) + '</h3>' + compAssignGrid(c, next) : '<p class="cp-muted">Следующего заезда нет — финал завершён.</p>') +
+      (next ? '<h3>Следующий заезд · ' + escapeHtml(next.label) + ' · ' + escapeHtml(compHeatTrackName(c, next)) + '</h3>' + compAssignGrid(c, next) : '<p class="cp-muted">Следующего заезда нет — финал завершён.</p>') +
       '<div class="cp-foot">' +
         '<button class="cp-primary" type="button" data-comp="next">' + (next ? 'Готовить следующий заезд →' : 'Показать итог') + '</button>' +
         '<button type="button" data-comp="refresh">Обновить</button>' +
@@ -5014,7 +5069,7 @@ function compAdminRender(c, self){
       '</div></div>';
   } else {
     body = '<div class="cp-section"><div class="cp-kicker">' + (picking ? 'ПОДГОТОВКА К СТАРТУ' : 'ЗАЕЗД ИДЁТ') + '</div>' +
-      '<h3>' + escapeHtml(current ? current.label : '') + ' · ' + escapeHtml(compTrackName(c.track)) + '</h3>' +
+      '<h3>' + escapeHtml(current ? current.label : '') + ' · ' + escapeHtml(compHeatTrackName(c, current)) + '</h3>' +
       '<p class="cp-muted">' + (picking
         ? 'Игроки выбирают камеру кнопкой C — отсчёт начнётся автоматически.'
         : 'Трансляция — на доске наблюдателя. Ниже — сетка и текущее положение.') + '</p>' +
@@ -5027,7 +5082,7 @@ function compAdminRender(c, self){
   compPrepEl.innerHTML = '<div class="cp-card">' +
     '<div class="cp-head"><div><div class="cp-kicker">СОРЕВНОВАНИЕ</div>' +
       '<h2>' + escapeHtml(c.title || 'Турнир') + '</h2>' +
-      '<div class="cp-sub">' + escapeHtml(c.className || 'Класс') + ' · ' + escapeHtml(compFormatName(c.format)) + ' · ' + escapeHtml(compTrackName(c.track)) + ' · ' + escapeHtml(compModeName(c.mode)) + ' · ' + phaseLabel + '</div></div>' +
+      '<div class="cp-sub">' + escapeHtml(c.className || 'Класс') + ' · ' + escapeHtml(compFormatName(c.format)) + ' · ' + escapeHtml(compTracksLabel(c)) + ' · ' + escapeHtml(compModeName(c.mode)) + ' · ' + phaseLabel + '</div></div>' +
       (inRace ? '<button type="button" class="cp-x" data-comp="board" title="Свернуть доску">✕</button>' : '') + '</div>' +
     (compNotice ? '<div class="cp-note ' + (compNoticeOk ? 'ok' : 'err') + '">' + escapeHtml(compNotice) + '</div>' : '') +
     body +
@@ -5109,7 +5164,7 @@ function compStationLive(c, self){
     '<span class="cl-name">' + escapeHtml((self && self.name) || 'Ученик') + '</span>' +
     '<span class="cl-pc">' + escapeHtml(NET_STATION || '') + '</span>' +
     '<span class="cl-heat">' + escapeHtml(heat.label || 'Заезд') + '</span>' +
-    '<span class="cl-track">' + escapeHtml(compTrackName(c.track)) + '</span>';
+    '<span class="cl-track">' + escapeHtml(compHeatTrackName(c, heat)) + '</span>';
   compLiveEl.classList.add('show');
 }
 /* Итоговый результат строки положения: время финала либо пояснение. */
@@ -5149,7 +5204,8 @@ function compFinalHtml(c, self){
           '<td class="n">' + escapeHtml(compStudentNameById(c, r.sid)) + '</td>' +
           '<td class="r">' + escapeHtml(compHeatResultText(r)) + '</td>' +
         '</tr>').join('');
-      return '<div class="cs-heat"><div class="cs-heat-t">' + escapeHtml(h.label || 'Заезд') + '</div>' +
+      return '<div class="cs-heat"><div class="cs-heat-t">' + escapeHtml(h.label || 'Заезд') +
+        (h.track ? ' · ' + escapeHtml(compTrackName(h.track)) : '') + '</div>' +
         '<table class="cs-table"><tbody>' + rows + '</tbody></table></div>';
     }).join('');
     return '<div class="cs-round"><div class="cs-round-t">' + escapeHtml(round.name || '') + '</div>' + heatBlocks + '</div>';
@@ -5162,7 +5218,7 @@ function compFinalHtml(c, self){
       '<div class="cs-final-title">' +
         '<div class="cs-name">' + escapeHtml(myRow ? myRow.name : (c.title || c.className || 'Соревнование')) + '</div>' +
         '<div class="cs-state">' + (myRow ? 'место в соревновании' : 'Соревнование завершено') + '</div>' +
-        '<div class="cs-hint">' + (myRow ? escapeHtml(c.title || '') + ' · ' : '') + escapeHtml(compTrackName(c.track)) + '</div>' +
+        '<div class="cs-hint">' + (myRow ? escapeHtml(c.title || '') + ' · ' : '') + escapeHtml(compTracksLabel(c)) + '</div>' +
         (myRating ? '<div class="cs-hint">Рейтинг: <b>' + Math.round(Number(myRating.rating) || 0) + '</b>' +
           (myRating.races ? ' · ' + Number(myRating.races) + ' рейт. гонок' : '') + '</div>' : '') +
       '</div>' +
@@ -5279,8 +5335,8 @@ function compStudentOnState(c, self){
     '<div class="cs-state">' + state + '</div>' +
     (showPlace ? '<div class="cs-hint">Текущее место в турнире: <b>' + self.place + '</b>' +
       (self.note ? ' · ' + escapeHtml(self.note) : '') + '</div>' : '') +
-    '<div class="cs-hint">' + escapeHtml(compTrackName(c.track)) +
-      (c.phase === 'prep' && assignedHere ? ' · ваш заезд: ' + escapeHtml(heat.label || '') : '') +
+    '<div class="cs-hint">' + escapeHtml(compTracksLabel(c)) +
+      (c.phase === 'prep' && assignedHere ? ' · ваш заезд: ' + escapeHtml(heat.label || '') + ' · ' + escapeHtml(compHeatTrackName(c, heat)) : '') +
       '. Не закрывайте страницу.</div>' +
     '</div>';
 }

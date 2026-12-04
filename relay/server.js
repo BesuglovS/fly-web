@@ -88,6 +88,22 @@ function sanitizeCompRounds(v) {
   if (!Number.isFinite(n)) return COMP_ROUNDS_DEFAULT;
   return Math.max(COMP_ROUNDS_MIN, Math.min(COMP_ROUNDS_MAX, n));
 }
+/* Набор трасс турнира: только известные ID, без повторов. Для «накопления
+   очков» сервер назначает трассу каждому заезду случайно из этого набора. */
+function compSanitizeTracks(raw) {
+  const out = [];
+  for (const v of (Array.isArray(raw) ? raw : [])) {
+    const r = sanitizeRace(v);
+    if (r && out.indexOf(r) < 0) out.push(r);
+  }
+  return out;
+}
+function compTrackPool() {
+  if (!comp) return [];
+  const list = compSanitizeTracks(comp.tracks);
+  if (!list.length && sanitizeRace(comp.track)) list.push(comp.track);
+  return list;
+}
 const COMP_TIMEOUT = {             // страховка на случай «зависшего» заезда
   utt1: 130000, utt2: 110000, utt5: 120000, utt4: 120000,
   forest: 330000, city: 350000, village: 370000,
@@ -217,6 +233,7 @@ function compStateSnapshot() {
       classId: comp.classId,
       className: comp.className,
       track: comp.track,
+      tracks: compTrackPool(),
       mode: comp.mode,
       format: comp.format || 'heats',
       roundCount: Number(comp.roundCount) || 0,
@@ -240,6 +257,7 @@ function compStateSnapshot() {
           round: Number(h.round) || Number(r.index) || 1,
           index: Number(h.index) || 1,
           label: String(h.label || ''),
+          track: String(h.track || ''),
           participants: h.participants.slice(),
           sources: h.sources.map((s) => ({ heatId: Number(s.heatId), place: Number(s.place) })),
           results: h.results.map((x) => ({
@@ -370,6 +388,7 @@ function compRestoreState() {
         round: Number(h.round) || Number(r.index) || 1,
         index: Number(h.index) || heats.length + 1,
         label: sanitizeName(h.label, 30) || ('Заезд ' + id),
+        track: sanitizeRace(h.track) || '',
         participants,
         sources,
         results,
@@ -415,6 +434,7 @@ function compRestoreState() {
     classId: sanitizeName(saved.classId, 40),
     className: sanitizeName(saved.className, 60) || 'Класс',
     track: sanitizeRace(saved.track) || 'utt1',
+    tracks: compSanitizeTracks(saved.tracks),
     mode: sanitizeMode(saved.mode),
     format: sanitizeCompFormat(saved.format),
     roundCount: sanitizeCompRounds(saved.roundCount),
@@ -523,6 +543,9 @@ function compRestoreState() {
   comp.activeHeatId = 0;
   comp.startAt = 0;
   comp.startsIn = 0;
+
+  const prepHeat = compFindHeat(comp.currentHeatId) || compFindHeat(comp.nextHeatId);
+  if (prepHeat && sanitizeRace(prepHeat.track)) comp.track = prepHeat.track;
 
   const room = {
     id: ++roomSeq,
@@ -859,6 +882,34 @@ function compBuildPoints(students) {
     }
   }
   compOptimizePoints(rounds);
+  /* «Накопление очков»: каждой гонке — случайная трасса из выбранных.
+     Колода перетасовывается заново, когда исчерпана, поэтому при достаточном
+     числе заездов успевают выпасть все трассы, а подряд одна и та же не идёт. */
+  const tracks = compTrackPool();
+  if (tracks.length > 1) {
+    let deck = [];
+    let prev = '';
+    for (const round of rounds) {
+      for (const heat of round.heats) {
+        if (!deck.length) {
+          deck = tracks.slice();
+          for (let i = deck.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const t = deck[i];
+            deck[i] = deck[j];
+            deck[j] = t;
+          }
+          if (deck.length > 1 && deck[0] === prev) {
+            const t = deck[0];
+            deck[0] = deck[1];
+            deck[1] = t;
+          }
+        }
+        heat.track = deck.shift();
+        prev = heat.track;
+      }
+    }
+  }
   return { rounds, heats: rounds.flatMap((x) => x.heats) };
 }
 function compBuildBracket(students) {
@@ -1258,6 +1309,7 @@ function compHeatPublic(heat) {
     round: heat.round,
     index: heat.index,
     label: heat.label,
+    track: heat.track || '',
     kind: heat.kind || '',
     status: heat.status,
     participants: heat.participants.slice(),
@@ -1291,6 +1343,7 @@ function compPublic() {
     classId: comp.classId,
     className: comp.className,
     track: comp.track,
+    tracks: compTrackPool(),
     mode: comp.mode,
     format: comp.format || 'heats',
     roundCount: Number(comp.roundCount) || 0,
@@ -1485,6 +1538,16 @@ function compEnterPrep(heatId) {
   comp.activeHeatId = 0;
   comp.startAt = 0;
   comp.startsIn = 0;
+  const heat = compFindHeat(comp.currentHeatId);
+  const heatTrack = heat && sanitizeRace(heat.track);
+  if (heatTrack) {
+    comp.track = heatTrack;
+    const room = rooms.get(comp.roomId);
+    if (room) {
+      room.params.race = heatTrack;
+      pushRoom(room);
+    }
+  }
   compClearClientAssignments();
   compSaveState();
   compBroadcast();
@@ -1599,6 +1662,11 @@ function compCreate(adminClient, msg) {
     return;
   }
   const track = sanitizeRace(msg.track) || 'utt1';
+  /* Для «накопления очков» можно выбрать несколько трасс: каждая гонка
+     получит случайную из них. В остальных форматах трасса одна. */
+  let tracks = compSanitizeTracks(msg.tracks);
+  if (format !== 'points') tracks = [];
+  if (!tracks.length) tracks = [track];
   const className = sanitizeName(msg.className, 60) || 'Класс';
   const title = sanitizeName(msg.title, 60) || ('Соревнование · ' + className);
   const classId = sanitizeName(msg.classId, 40);
@@ -1610,6 +1678,7 @@ function compCreate(adminClient, msg) {
     classId,
     className,
     track,
+    tracks,
     mode: sanitizeMode(msg.mode),
     format,
     roundCount,
@@ -1652,6 +1721,10 @@ function compCreate(adminClient, msg) {
   const first = compNextPendingHeat();
   comp.currentHeatId = first ? first.id : 0;
   comp.nextHeatId = comp.currentHeatId;
+  if (first && sanitizeRace(first.track)) {
+    comp.track = first.track;
+    room.params.race = first.track;
+  }
 
   compSaveState();
   welcome(adminClient.ws, adminClient, room);
@@ -1727,7 +1800,10 @@ function compStartHeat(adminClient) {
   const prestartMs = COMP_CAMERA_PICK_MS + COMP_COUNTDOWN_MS;
   comp.startAt = Date.now() + prestartMs;
   comp.startsIn = prestartMs;
-  room.params.race = comp.track;
+  /* Для «накопления очков» трасса назначена конкретному заезду. */
+  const heatTrack = sanitizeRace(heat.track) || comp.track;
+  comp.track = heatTrack;
+  room.params.race = heatTrack;
   room.params.mode = comp.mode;
   room.started = true;
 
@@ -1742,7 +1818,7 @@ function compStartHeat(adminClient) {
   }, prestartMs);
 
   if (comp.heatTimer) clearTimeout(comp.heatTimer);
-  const timeout = (COMP_TIMEOUT[comp.track] || 150000) + prestartMs;
+  const timeout = (COMP_TIMEOUT[heatTrack] || 150000) + prestartMs;
   comp.heatTimer = setTimeout(() => {
     if (!comp || comp.activeHeatId !== heat.id) return;
     const h = compFindHeat(heat.id);
@@ -1863,6 +1939,11 @@ function compSetTrack(adminClient, track) {
   const r = sanitizeRace(track);
   if (!r) return;
   comp.track = r;
+  comp.tracks = [r];
+  /* Ручной выбор одной трассы отменяет случайный набор у ещё не сыгранных заездов. */
+  for (const h of compAllHeats()) {
+    if (h.status === 'pending') h.track = '';
+  }
   compSaveState();
   const room = rooms.get(comp.roomId);
   if (room) {

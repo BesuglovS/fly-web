@@ -1604,7 +1604,7 @@ const NET_RACE_NAMES = {
   alpine: 'Зимний перевал',
 };
 /* Адрес релея по умолчанию: машина в локальной сети школы. */
-const NET_RELAY_DEFAULT = '10.12.6.23:8080';
+const NET_RELAY_DEFAULT = '10.12.114.100:8080';
 /* Точки спавна по слоту игрока (0..7): сетка 2×4, чтобы не появляться в одной точке. */
 const NET_SPAWNS = [
   { x:-5.25, z:-2.5 }, { x:-1.75, z:-2.5 }, { x:1.75, z:-2.5 }, { x:5.25, z:-2.5 },
@@ -1716,9 +1716,10 @@ function parseCompPayload(){
 const COMP_PAYLOAD = parseCompPayload();
 let compCreateSent = false;
 const LAN_NAME_KEY = 'fly-lan-name';
-/* v2: старые сохранённые адреса (до появления 10.12.6.23) игнорируем,
-   чтобы поле по умолчанию было заполнено актуальным адресом. */
+/* v2: старые сохранённые адреса (до переезда релея на 10.12.114.100)
+   игнорируем, чтобы поле по умолчанию было заполнено актуальным адресом. */
 const LAN_RELAY_KEY = 'fly-lan-relay-v2';
+const RELAY_LEGACY_HOSTS = ['10.12.6.23'];
 
 /* Адрес релея «host[:port]» → URL WebSocket. Пустая строка = текущий хост. */
 function relayWsUrlFromAddr(addr){
@@ -1740,7 +1741,14 @@ function relayDefaultAddr(){
   if(q) return q;
   /* На сайте адрес по умолчанию всегда заполнен; на самом релее — его хост. */
   if(NET_RELAY) return location.host;
-  try{ const saved = localStorage.getItem(LAN_RELAY_KEY); if(saved) return saved; }catch(_){}
+  try{
+    const saved = localStorage.getItem(LAN_RELAY_KEY);
+    if(saved){
+      /* Релей переехал: старый адрес из localStorage больше не используем. */
+      if(!RELAY_LEGACY_HOSTS.some(h => saved.indexOf(h) >= 0)) return saved;
+      try{ localStorage.removeItem(LAN_RELAY_KEY); }catch(_){}
+    }
+  }catch(_){}
   return NET_RELAY_DEFAULT;
 }
 /* Адрес релея «host[:port]» → http-URL его страницы (?lan). Пусто, если адрес не задан. */
@@ -2791,7 +2799,7 @@ function compCreateFromSite(){
     return;
   }
   if(!compSetup.relay){
-    compSetup.notice = 'Укажите адрес релея (IP:порт), например 10.12.6.23:8080.';
+    compSetup.notice = 'Укажите адрес релея (IP:порт), например 10.12.114.100:8080.';
     renderCompSetup();
     return;
   }
@@ -2826,7 +2834,7 @@ function compCreateFromSite(){
   let url = '';
   try{ url = compSetupAdminUrl(payload); }
   catch(_){
-    compSetup.notice = 'Некорректный адрес релея. Укажите host:port, например 10.12.6.23:8080.';
+    compSetup.notice = 'Некорректный адрес релея. Укажите host:port, например 10.12.114.100:8080.';
     renderCompSetup();
     return;
   }

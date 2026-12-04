@@ -11,11 +11,11 @@
 <body>
 <header class="hero">
   <div class="wrap">
-    <div class="kicker">fly.nayanovaacademy.ru · LAN-релей · 10.12.6.23:8080</div>
+    <div class="kicker">fly.nayanovaacademy.ru · LAN-релей · 10.12.114.100:8080</div>
     <h1>Парная гонка и гонка с наблюдателем через релей</h1>
     <p class="lead">Администратор создаёт заезд на релее — парный (1×1) или с наблюдателем (до 6 гонщиков), — а ученики подключаются к нему через сайт или напрямую. Ниже — пошаговые действия для обеих сторон.</p>
     <div class="actions">
-      <a class="btn primary" href="http://10.12.6.23:8080/?lan" target="_blank" rel="noopener">Открыть релей</a>
+      <a class="btn primary" href="http://10.12.114.100:8080/?lan" target="_blank" rel="noopener">Открыть релей</a>
       <a class="btn" href="https://fly.nayanovaacademy.ru/" target="_blank" rel="noopener">Открыть сайт</a>
     </div>
   </div>
@@ -36,7 +36,7 @@
         <li>
           <span class="num">1</span>
           <div>
-            <b>Запустить релей на 10.12.6.23</b>
+            <b>Запустить релей на 10.12.114.100</b>
             <p>Открой PowerShell на машине релея и выполни:</p>
             <pre><code>cd C:\websites\na\fly-web\relay
 $env:PORT = '8080'
@@ -49,14 +49,14 @@ npm start</code></pre>
           <span class="num">2</span>
           <div>
             <b>Проверить релей</b>
-            <p>Открой <a href="http://10.12.6.23:8080/healthz" target="_blank" rel="noopener">http://10.12.6.23:8080/healthz</a>. Должно быть <code>ok</code>.</p>
+            <p>Открой <a href="http://10.12.114.100:8080/healthz" target="_blank" rel="noopener">http://10.12.114.100:8080/healthz</a>. Должно быть <code>ok</code>.</p>
           </div>
         </li>
         <li>
           <span class="num">3</span>
           <div>
             <b>Открыть админ-ссылку релея</b>
-            <pre><code>http://10.12.6.23:8080/?lan&amp;admin=ВАШ_КЛЮЧ</code></pre>
+            <pre><code>http://10.12.114.100:8080/?lan&amp;admin=ВАШ_КЛЮЧ</code></pre>
             <p class="small">Вместо <code>ВАШ_КЛЮЧ</code> подставь значение <code>ADMIN_KEY</code>. Эту ссылку не давай ученикам.</p>
           </div>
         </li>
@@ -96,7 +96,7 @@ npm start</code></pre>
           <div>
             <b>Открыть сайт</b>
             <p><a href="https://fly.nayanovaacademy.ru/" target="_blank" rel="noopener">https://fly.nayanovaacademy.ru</a></p>
-            <p class="small">Если сайт недоступен, открой релей напрямую: <a href="http://10.12.6.23:8080/?lan" target="_blank" rel="noopener">http://10.12.6.23:8080/?lan</a>.</p>
+            <p class="small">Если сайт недоступен, открой релей напрямую: <a href="http://10.12.114.100:8080/?lan" target="_blank" rel="noopener">http://10.12.114.100:8080/?lan</a>.</p>
           </div>
         </li>
         <li>
@@ -110,7 +110,7 @@ npm start</code></pre>
           <span class="num">3</span>
           <div>
             <b>Проверить адрес релея</b>
-            <p>В поле <b>«Релей»</b> уже стоит <code>10.12.6.23:8080</code>. Менять ничего не нужно.</p>
+            <p>В поле <b>«Релей»</b> уже стоит <code>10.12.114.100:8080</code>. Менять ничего не нужно.</p>
           </div>
         </li>
         <li>
@@ -118,7 +118,7 @@ npm start</code></pre>
           <div>
             <b>Нажать «🏁 Парная гонка»</b>
             <p>Откроется релей, и ученик автоматически войдёт в открытую парную комнату.</p>
-            <p class="small">Для комнаты до 6 гонщиков нажми <b>«🎬 Гонка с наблюдателем»</b>. Альтернатива: открыть <a href="http://10.12.6.23:8080/?lan" target="_blank" rel="noopener">релей</a> и нажать «Войти» у нужной комнаты.</p>
+            <p class="small">Для комнаты до 6 гонщиков нажми <b>«🎬 Гонка с наблюдателем»</b>. Альтернатива: открыть <a href="http://10.12.114.100:8080/?lan" target="_blank" rel="noopener">релей</a> и нажать «Войти» у нужной комнаты.</p>
           </div>
         </li>
         <li>
@@ -178,7 +178,7 @@ npm start</code></pre>
       <dd>В парной комнате уже два гонщика, в гонке с наблюдателем — шесть. Дождитесь следующего заезда или попросите админа создать новую комнату.</dd>
 
       <dt>Релей не открывается с других компьютеров</dt>
-      <dd>Проверьте <code>http://10.12.6.23:8080/healthz</code>. Если не отвечает — релей не запущен. Если отвечает только на самой машине — откройте порт 8080 в Windows Firewall (от имени администратора):
+      <dd>Проверьте <code>http://10.12.114.100:8080/healthz</code>. Если не отвечает — релей не запущен. Если отвечает только на самой машине — откройте порт 8080 в Windows Firewall (от имени администратора):
         <pre><code>New-NetFirewallRule -DisplayName "fly-web LAN relay 8080" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8080 -Profile Public</code></pre>
       </dd>
 

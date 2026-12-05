@@ -136,7 +136,7 @@ const COMP_TIMEOUT = {             // страховка на случай «з�
   utt1: 130000, utt2: 110000, utt5: 120000, utt4: 120000,
   forest: 330000, city: 350000, village: 370000,
   quarry: 390000, port: 350000, alpine: 410000,
-  metro: 140000, skyport: 135000, foundry: 140000,
+  metro: 310000, skyport: 300000, foundry: 310000,
 };
 /* Турнир сохраняется между перезапусками релея (каталог data/ в .gitignore). */
 const COMP_STATE_DIR = path.join(__dirname, 'data');

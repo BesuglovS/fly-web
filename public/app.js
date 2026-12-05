@@ -227,14 +227,14 @@ scene.add(levelRoot);
    ============================================================ */
 
 const DRONE_MODELS = [
-  { id:'mini2',  name:'Мини', desc:'Образовательный: спокойный и послушный.',
-    scale:1.0,  bodyColor:0x2c3138, thrustMul:1.0,  speedMul:1.0,  climbMul:1.0,  dragMul:1.0,  baseCap:3500 },
-  { id:'base',   name:'Базовый', desc:'Платформа-конструктор: устойчивый, тяговитый.',
-    scale:1.22, bodyColor:0x252d38, thrustMul:1.25, speedMul:0.82, climbMul:0.92, dragMul:1.12, baseCap:5200 },
-  { id:'racing', name:'FPV Racing', desc:'Гоночный: резкий отклик, максимальная скорость.',
-    scale:0.85, bodyColor:0x1a1e26, thrustMul:1.5,  speedMul:1.55, climbMul:1.4,  dragMul:0.55, baseCap:1300 },
-  { id:'hexa',   name:'Гекса-разведчик', desc:'6 моторов: инерционный, большой запас тяги.',
-    scale:1.35, bodyColor:0x394855, thrustMul:1.7,  speedMul:0.72, climbMul:0.78, dragMul:1.4,  baseCap:7000 },
+  { id:'mini2',  name:'Мини', desc:'Складной компакт с гимбалом: спокойный и послушный.',
+    scale:1.0,  bodyColor:0x2c3138, accentColor:0x4a9eff, thrustMul:1.0,  speedMul:1.0,  climbMul:1.0,  dragMul:1.0,  baseCap:3500 },
+  { id:'base',   name:'Базовый', desc:'Учебный 5″ с защитой винтов: устойчивый, тяговитый.',
+    scale:1.22, bodyColor:0x252d38, accentColor:0x39d353, thrustMul:1.25, speedMul:0.82, climbMul:0.92, dragMul:1.12, baseCap:5200 },
+  { id:'racing', name:'FPV Racing', desc:'Гоночный 5″: резкий отклик, максимальная скорость.',
+    scale:0.85, bodyColor:0x1a1e26, accentColor:0x00d4ff, thrustMul:1.5,  speedMul:1.55, climbMul:1.4,  dragMul:0.55, baseCap:1300 },
+  { id:'hexa',   name:'Гекса-разведчик', desc:'Гексакоптер: 6 моторов, GPS и полезная нагрузка.',
+    scale:1.35, bodyColor:0x394855, accentColor:0xc9a24a, thrustMul:1.7,  speedMul:0.72, climbMul:0.78, dragMul:1.4,  baseCap:7000 },
 ];
 
 /* узлы: моторы / винты / аккумуляторы */
@@ -325,114 +325,471 @@ function makeArmMesh(g, from, to, color){
   g.add(arm);
 }
 
-function makeDroneMesh(m){
+/* ---------- реалистичные детали моделей БПЛА ---------- */
+function droneCarbonTexture(){
+  const canvas = document.createElement('canvas');
+  canvas.width = 64; canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if(!ctx) return null;
+  ctx.fillStyle = '#3f4852'; ctx.fillRect(0, 0, 64, 64);
+  for(let y = 0; y < 64; y += 8){
+    for(let x = 0; x < 64; x += 8){
+      const odd = (((x / 8) | 0) + ((y / 8) | 0)) % 2;
+      ctx.fillStyle = odd ? '#59636e' : '#48525c';
+      ctx.fillRect(x, y, 8, 8);
+      ctx.fillStyle = odd ? '#6b7682' : '#343d47';
+      ctx.fillRect(x + 2, y + 2, 4, 4);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function droneMaterialSet(m){
+  const topColor = new THREE.Color(m.bodyColor || 0x2c3138).offsetHSL(0, 0, 0.12);
+  const accentColor = m.accentColor || 0x3b9dff;
+  const carbonMap = droneCarbonTexture();
+  return {
+    carbon: new THREE.MeshStandardMaterial({ color:0xffffff, map:carbonMap, metalness:.35, roughness:.5 }),
+    carbonPlain: new THREE.MeshStandardMaterial({ color:0x2b323a, metalness:.3, roughness:.55 }),
+    shell: new THREE.MeshStandardMaterial({ color:m.bodyColor || 0x2c3138, metalness:.34, roughness:.4 }),
+    shellTop: new THREE.MeshStandardMaterial({ color:topColor, metalness:.3, roughness:.28 }),
+    shellDark: new THREE.MeshStandardMaterial({ color:0x20262d, metalness:.3, roughness:.5 }),
+    plastic: new THREE.MeshStandardMaterial({ color:0x2d343c, metalness:.05, roughness:.66 }),
+    arm: new THREE.MeshStandardMaterial({ color:0x2a3138, metalness:.15, roughness:.56 }),
+    metal: new THREE.MeshStandardMaterial({ color:0xaab5bf, metalness:.9, roughness:.25 }),
+    darkMetal: new THREE.MeshStandardMaterial({ color:0x424b54, metalness:.8, roughness:.32 }),
+    rubber: new THREE.MeshStandardMaterial({ color:0x090b0e, metalness:0, roughness:.96 }),
+    glass: new THREE.MeshStandardMaterial({ color:0x0c1a26, metalness:.65, roughness:.12, emissive:0x0a3550, emissiveIntensity:.22 }),
+    accent: new THREE.MeshStandardMaterial({ color:accentColor, metalness:.35, roughness:.34 }),
+    ledFront: new THREE.MeshStandardMaterial({ color:COL_FRONT, emissive:COL_FRONT, emissiveIntensity:1.1, roughness:.4 }),
+    ledBack: new THREE.MeshStandardMaterial({ color:0xffffff, emissive:0xffffff, emissiveIntensity:1.0, roughness:.4 }),
+    ledLeft: new THREE.MeshStandardMaterial({ color:COL_LEFT, emissive:COL_LEFT, emissiveIntensity:1.1, roughness:.4 }),
+    ledRight: new THREE.MeshStandardMaterial({ color:COL_RIGHT, emissive:COL_RIGHT, emissiveIntensity:1.1, roughness:.4 }),
+    prop: new THREE.MeshStandardMaterial({ color:0x252b32, metalness:.1, roughness:.58 }),
+    propBlur: new THREE.MeshBasicMaterial({ color:0xb9d4e8, transparent:true, opacity:0, depthWrite:false, side:THREE.DoubleSide }),
+  };
+}
+
+function droneRoundedGeo(w, h, d, r){
+  const rr = Math.max(0.001, Math.min(r, w / 2, h / 2));
+  const shape = new THREE.Shape();
+  const x = -w / 2, y = -h / 2;
+  shape.moveTo(x + rr, y);
+  shape.lineTo(x + w - rr, y);
+  shape.quadraticCurveTo(x + w, y, x + w, y + rr);
+  shape.lineTo(x + w, y + h - rr);
+  shape.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+  shape.lineTo(x + rr, y + h);
+  shape.quadraticCurveTo(x, y + h, x, y + h - rr);
+  shape.lineTo(x, y + rr);
+  shape.quadraticCurveTo(x, y, x + rr, y);
+  const depth = Math.max(0.001, d - rr * 0.8);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth, steps:1, curveSegments:4,
+    bevelEnabled:true, bevelSegments:2,
+    bevelSize:rr * 0.4, bevelThickness:rr * 0.4,
+  });
+  geo.translate(0, 0, -depth / 2);
+  return geo;
+}
+
+function droneAdd(parent, geo, mat, x, y, z, rx, ry, rz, cast){
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x || 0, y || 0, z || 0);
+  mesh.rotation.set(rx || 0, ry || 0, rz || 0);
+  mesh.castShadow = cast !== false;
+  mesh.receiveShadow = cast !== false;
+  parent.add(mesh);
+  return mesh;
+}
+
+function droneBar(parent, a, b, width, thick, mat, cast){
+  const dir = b.clone().sub(a);
+  const len = dir.length();
+  if(len < 1e-5) return null;
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, thick, width), mat);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(1,0,0), dir.normalize());
+  mesh.castShadow = cast !== false;
+  mesh.receiveShadow = cast !== false;
+  parent.add(mesh);
+  return mesh;
+}
+
+function droneBolt(parent, x, y, z, s, mat){
+  const geo = new THREE.CylinderGeometry(0.011*s, 0.011*s, 0.008*s, 6);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = false;
+  parent.add(mesh);
+  return mesh;
+}
+
+function droneBladeGeo(radius, s){
+  const r = Math.max(0.08, radius);
+  const shape = new THREE.Shape();
+  shape.moveTo(0.018*s, 0.014*s);
+  shape.quadraticCurveTo(r*0.35, 0.05*s, r*0.9, 0.02*s);
+  shape.quadraticCurveTo(r, 0.008*s, r*0.92, -0.009*s);
+  shape.quadraticCurveTo(r*0.4, -0.042*s, 0.018*s, -0.012*s);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth:0.006*s, steps:1, curveSegments:4,
+    bevelEnabled:true, bevelSegments:1,
+    bevelSize:0.003*s, bevelThickness:0.002*s,
+  });
+  geo.rotateX(-Math.PI/2);
+  return geo;
+}
+
+function droneProp(s, radius, blades, mats, dir, front, detail){
+  const group = new THREE.Group();
+  const bladeGeo = droneBladeGeo(radius * 0.95, s);
+  for(let i = 0; i < blades; i++){
+    const blade = new THREE.Mesh(bladeGeo, mats.prop);
+    blade.rotation.y = i * Math.PI * 2 / blades;
+    blade.castShadow = false;
+    group.add(blade);
+  }
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.043*s, 0.05*s, 0.028*s, 10), mats.darkMetal);
+  hub.castShadow = false;
+  group.add(hub);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.048*s, 0.006*s, 5, 12), front ? mats.ledFront : mats.ledBack);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = 0.012*s;
+  ring.castShadow = false;
+  group.add(ring);
+  if(detail){
+    const blur = new THREE.Mesh(new THREE.CircleGeometry(radius * 1.02, 20), mats.propBlur);
+    blur.rotation.x = -Math.PI / 2;
+    blur.position.y = 0.004*s;
+    blur.visible = false;
+    blur.castShadow = false;
+    group.add(blur);
+    group.userData.blur = blur;
+  }
+  group.userData.dir = dir;
+  group.userData.front = front;
+  return group;
+}
+
+function droneMotor(parent, mo, s, mats, radius, blades, detail){
+  const pod = droneAdd(parent, new THREE.CylinderGeometry(0.10*s, 0.115*s, 0.07*s, 12),
+    mats.darkMetal, mo.pos.x, mo.pos.y, mo.pos.z, 0, 0, 0, detail);
+  pod.receiveShadow = false;
+  if(detail){
+    droneAdd(parent, new THREE.CylinderGeometry(0.13*s, 0.13*s, 0.012*s, 12),
+      mats.carbonPlain, mo.pos.x, mo.pos.y - 0.035*s, mo.pos.z, 0, 0, 0, false);
+  }
+  droneAdd(parent, new THREE.CylinderGeometry(0.085*s, 0.09*s, 0.075*s, 14),
+    mats.metal, mo.pos.x, mo.pos.y + 0.055*s, mo.pos.z, 0, 0, 0, detail);
+  if(detail){
+    droneAdd(parent, new THREE.CylinderGeometry(0.065*s, 0.07*s, 0.012*s, 12),
+      mats.accent, mo.pos.x, mo.pos.y + 0.10*s, mo.pos.z, 0, 0, 0, false);
+    droneAdd(parent, new THREE.CylinderGeometry(0.011*s, 0.011*s, 0.03*s, 8),
+      mats.metal, mo.pos.x, mo.pos.y + 0.12*s, mo.pos.z, 0, 0, 0, false);
+  }
+  const ledRing = droneAdd(parent, new THREE.TorusGeometry(0.06*s, 0.007*s, 5, 12),
+    mo.front ? mats.ledFront : mats.ledBack, mo.pos.x, mo.pos.y + 0.095*s, mo.pos.z, Math.PI/2, 0, 0, false);
+  ledRing.receiveShadow = false;
+  if(detail){
+    for(let i = 0; i < 3; i++){
+      const a = i * Math.PI * 2 / 3;
+      droneBolt(parent, mo.pos.x + Math.cos(a)*0.095*s, mo.pos.y - 0.038*s, mo.pos.z + Math.sin(a)*0.095*s, s, mats.metal);
+    }
+  }
+  const prop = droneProp(s, radius, blades, mats, mo.dir, mo.front, detail);
+  prop.position.set(mo.pos.x, mo.pos.y + 0.135*s, mo.pos.z);
+  parent.add(prop);
+  return prop;
+}
+
+function droneBattery(parent, s, mats, x, y, z, w, h, d, detail){
+  const body = droneAdd(parent, droneRoundedGeo(w, h, d, Math.min(w,h,d) * 0.18), mats.plastic, x, y, z, 0, 0, 0, true);
+  body.receiveShadow = false;
+  droneAdd(parent, new THREE.BoxGeometry(w*0.78, 0.006*s, d*0.70), mats.accent, x, y + h/2 + 0.004*s, z, 0, 0, 0, false);
+  droneAdd(parent, new THREE.BoxGeometry(w*1.08, 0.008*s, d*0.16), mats.rubber, x, y + h/2 + 0.008*s, z, 0, 0, 0, false);
+  droneAdd(parent, new THREE.BoxGeometry(w*0.22, h*0.35, 0.02*s), mats.darkMetal, x, y, z + d/2 + 0.005*s, 0, 0, 0, false);
+  if(detail){
+    const wire = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
+      new THREE.Vector3(x + w*0.2, y + h/2, z + d/2),
+      new THREE.Vector3(x + w*0.35, y + h*0.7, z + d*0.35),
+      new THREE.Vector3(x + w*0.4, y + h*0.3, z + d*0.15),
+    ]), 8, 0.008*s, 5, false), mats.rubber);
+    wire.castShadow = false;
+    parent.add(wire);
+  }
+}
+
+function droneGimbal(parent, s, mats, x, y, z, detail){
+  droneAdd(parent, new THREE.CylinderGeometry(0.025*s, 0.025*s, 0.07*s, 8), mats.darkMetal, x, y + 0.04*s, z, 0, 0, 0, false);
+  droneAdd(parent, new THREE.SphereGeometry(0.10*s, 16, 10), mats.shellDark, x, y, z, 0, 0, 0, detail);
+  const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.046*s, 0.052*s, 0.055*s, 16), mats.glass);
+  lens.rotation.x = Math.PI / 2;
+  lens.position.set(x, y, z + 0.085*s);
+  lens.castShadow = false;
+  parent.add(lens);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.052*s, 0.007*s, 5, 14), mats.darkMetal);
+  ring.position.set(x, y, z + 0.112*s);
+  ring.castShadow = false;
+  parent.add(ring);
+}
+
+function droneFpvCamera(parent, s, mats, x, y, z, tilt, detail){
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+  group.rotation.x = tilt || 0;
+  parent.add(group);
+  droneAdd(group, droneRoundedGeo(0.14*s, 0.13*s, 0.16*s, 0.025*s), mats.shellDark, 0, 0, 0, 0, 0, 0, detail);
+  const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.043*s, 0.048*s, 0.045*s, 16), mats.glass);
+  lens.rotation.x = Math.PI / 2;
+  lens.position.set(0, 0, 0.10*s);
+  lens.castShadow = false;
+  group.add(lens);
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(0.15*s, 0.012*s, 0.09*s), mats.carbonPlain);
+  hood.position.set(0, 0.085*s, 0.07*s);
+  hood.castShadow = false;
+  group.add(hood);
+}
+
+function droneAntenna(parent, s, mats, x, y, z, rx, rz){
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+  group.rotation.set(rx || 0, 0, rz || 0);
+  parent.add(group);
+  const len = 0.34*s;
+  droneAdd(group, new THREE.CylinderGeometry(0.009*s, 0.012*s, len, 6), mats.rubber, 0, len/2, 0, 0, 0, 0, false);
+  droneAdd(group, new THREE.SphereGeometry(0.025*s, 8, 6), mats.darkMetal, 0, len, 0, 0, 0, 0, false);
+  droneAdd(group, new THREE.SphereGeometry(0.013*s, 6, 5), mats.ledFront, 0, len + 0.02*s, 0, 0, 0, 0, false);
+}
+
+function droneLed(parent, s, mat, x, y, z, size){
+  droneAdd(parent, new THREE.SphereGeometry((size || 0.035)*s, 8, 6), mat, x, y, z, 0, 0, 0, false);
+}
+
+function droneMiniBody(g, s, mats, detail){
+  droneAdd(g, droneRoundedGeo(0.46*s, 0.19*s, 0.84*s, 0.075*s), mats.shell, 0, 0.02*s, 0, 0, 0, 0, true);
+  const top = droneAdd(g, new THREE.SphereGeometry(0.245*s, 18, 10), mats.shellTop, 0, 0.115*s, -0.02*s, 0, 0, 0, true);
+  top.scale.set(1.02, 0.42, 1.62);
+  droneAdd(g, droneRoundedGeo(0.36*s, 0.032*s, 0.70*s, 0.04*s), mats.shellDark, 0, -0.075*s, 0, 0, 0, 0, true);
+  /* верхняя крышка батареи и передняя панель — чтобы силуэт читался как
+     складной компакт, а не как плоская тарелка */
+  droneAdd(g, droneRoundedGeo(0.27*s, 0.045*s, 0.36*s, 0.032*s), mats.shellDark, 0, 0.225*s, -0.07*s, 0, 0, 0, false);
+  droneAdd(g, new THREE.BoxGeometry(0.22*s, 0.010*s, 0.035*s), mats.accent, 0, 0.252*s, -0.07*s, 0, 0, 0, false);
+  droneAdd(g, droneRoundedGeo(0.27*s, 0.085*s, 0.18*s, 0.035*s), mats.shellTop, 0, 0.045*s, 0.39*s, 0, 0, 0, false);
+  droneAdd(g, new THREE.BoxGeometry(0.19*s, 0.030*s, 0.018*s), mats.shellDark, 0, 0.052*s, 0.482*s, 0, 0, 0, false);
+  droneAdd(g, new THREE.BoxGeometry(0.28*s, 0.012*s, 0.018*s), mats.ledFront, 0, 0.095*s, 0.424*s, 0, 0, 0, false);
+  droneAdd(g, new THREE.BoxGeometry(0.30*s, 0.014*s, 0.11*s), mats.carbonPlain, 0, -0.015*s, -0.32*s, 0, 0, 0, false);
+  for(const sx of [-1, 1]){
+    droneAdd(g, new THREE.BoxGeometry(0.012*s, 0.035*s, 0.30*s), mats.shellDark, sx*0.225*s, 0.035*s, 0.03*s, 0, 0, 0, false);
+  }
+  droneGimbal(g, s, mats, 0, -0.095*s, 0.36*s, detail);
+  for(const sx of [-1, 1]){
+    for(const sz of [-1, 1]){
+      const a = new THREE.Vector3(sx*0.15*s, -0.065*s, sz*0.20*s);
+      const b = new THREE.Vector3(sx*0.20*s, -0.19*s, sz*0.25*s);
+      droneBar(g, a, b, 0.032*s, 0.024*s, mats.rubber, false);
+      droneAdd(g, new THREE.SphereGeometry(0.028*s, 8, 6), mats.rubber, b.x, b.y - 0.01*s, b.z, 0, 0, 0, false);
+    }
+  }
+  droneLed(g, s, mats.ledLeft, 0.235*s, 0.035*s, 0.02*s, 0.026);
+  droneLed(g, s, mats.ledRight, -0.235*s, 0.035*s, 0.02*s, 0.026);
+  if(detail){
+    for(const sx of [-1, 1]){
+      droneAdd(g, new THREE.BoxGeometry(0.012*s, 0.016*s, 0.48*s), mats.carbonPlain, sx*0.232*s, 0.025*s, 0, 0, 0, 0, false);
+    }
+  }
+}
+
+function droneBaseBody(g, s, mats, detail){
+  droneAdd(g, new THREE.BoxGeometry(0.42*s, 0.018*s, 0.92*s), mats.carbon, 0, 0.005*s, 0, 0, 0, 0, true);
+  droneAdd(g, new THREE.BoxGeometry(0.34*s, 0.018*s, 0.50*s), mats.carbon, 0, 0.13*s, -0.04*s, 0, 0, 0, true);
+  for(const x of [-1, 1]){
+    for(const z of [-1, 1]){
+      droneAdd(g, new THREE.CylinderGeometry(0.012*s, 0.012*s, 0.135*s, 8), mats.metal, x*0.135*s, 0.067*s, z*0.20*s, 0, 0, 0, false);
+    }
+  }
+  droneAdd(g, new THREE.BoxGeometry(0.16*s, 0.045*s, 0.16*s), mats.shellDark, 0, 0.073*s, 0.02*s, 0, 0, 0, false);
+  droneAdd(g, new THREE.BoxGeometry(0.10*s, 0.025*s, 0.13*s), mats.accent, 0, 0.10*s, 0.02*s, 0, 0, 0, false);
+  for(const x of [-1, 1]){
+    droneAdd(g, new THREE.BoxGeometry(0.018*s, 0.14*s, 0.18*s), mats.carbon, x*0.09*s, 0.10*s, 0.30*s, 0, 0, 0, false);
+  }
+  droneAdd(g, new THREE.BoxGeometry(0.20*s, 0.018*s, 0.06*s), mats.carbon, 0, 0.17*s, 0.28*s, 0, 0, 0, false);
+  droneFpvCamera(g, s, mats, 0, 0.105*s, 0.34*s, -0.24, detail);
+  droneBattery(g, s, mats, 0, 0.215*s, -0.08*s, 0.30*s, 0.09*s, 0.42*s, detail);
+  droneAntenna(g, s, mats, -0.11*s, 0.16*s, -0.26*s, -0.38, 0.18);
+  droneLed(g, s, mats.ledBack, 0.13*s, 0.145*s, -0.30*s, 0.025);
+  droneLed(g, s, mats.ledBack, -0.13*s, 0.145*s, -0.30*s, 0.025);
+  if(detail){
+    droneAdd(g, new THREE.BoxGeometry(0.08*s, 0.012*s, 0.32*s), mats.accent, 0, 0.15*s, -0.25*s, 0, 0, 0, false);
+  }
+}
+
+function droneRacingBody(g, s, mats, detail){
+  droneAdd(g, new THREE.BoxGeometry(0.36*s, 0.014*s, 0.88*s), mats.carbon, 0, 0.005*s, 0, 0, 0, 0, true);
+  droneAdd(g, new THREE.BoxGeometry(0.24*s, 0.014*s, 0.36*s), mats.carbon, 0, 0.10*s, 0.02*s, 0, 0, 0, true);
+  for(const x of [-1, 1]){
+    for(const z of [-1, 1]){
+      droneAdd(g, new THREE.CylinderGeometry(0.010*s, 0.010*s, 0.10*s, 6), mats.metal, x*0.10*s, 0.052*s, z*0.14*s, 0, 0, 0, false);
+    }
+  }
+  const canopy = droneAdd(g, new THREE.SphereGeometry(0.19*s, 16, 9), mats.shellTop, 0, 0.13*s, 0.10*s, 0, 0, 0, true);
+  canopy.scale.set(0.9, 0.38, 1.45);
+  droneAdd(g, new THREE.BoxGeometry(0.16*s, 0.016*s, 0.24*s), mats.accent, 0, 0.19*s, -0.02*s, 0, 0, 0, false);
+  droneFpvCamera(g, s, mats, 0, 0.13*s, 0.30*s, -0.30, detail);
+  droneBattery(g, s, mats, 0, 0.175*s, -0.10*s, 0.28*s, 0.08*s, 0.40*s, detail);
+  droneAntenna(g, s, mats, 0.10*s, 0.13*s, -0.30*s, -0.42, -0.16);
+  droneLed(g, s, mats.ledFront, 0.14*s, 0.135*s, 0.26*s, 0.022);
+  droneLed(g, s, mats.ledBack, -0.14*s, 0.135*s, -0.35*s, 0.022);
+  if(detail){
+    droneAdd(g, new THREE.BoxGeometry(0.30*s, 0.012*s, 0.08*s), mats.accent, 0, 0.012*s, -0.32*s, 0, 0, 0, false);
+  }
+}
+
+function droneHexaBody(g, s, mats, detail){
+  droneAdd(g, new THREE.CylinderGeometry(0.32*s, 0.34*s, 0.022*s, 24), mats.carbon, 0, 0.005*s, 0, 0, 0, 0, true);
+  droneAdd(g, new THREE.CylinderGeometry(0.245*s, 0.255*s, 0.020*s, 20), mats.carbon, 0, 0.12*s, 0, 0, 0, 0, true);
+  for(const x of [-1, 1]){
+    for(const z of [-1, 1]){
+      droneAdd(g, new THREE.CylinderGeometry(0.013*s, 0.013*s, 0.12*s, 8), mats.metal, x*0.15*s, 0.062*s, z*0.16*s, 0, 0, 0, false);
+    }
+  }
+  droneAdd(g, new THREE.BoxGeometry(0.20*s, 0.05*s, 0.20*s), mats.shellDark, 0, 0.075*s, 0, 0, 0, 0, false);
+  droneAdd(g, droneRoundedGeo(0.34*s, 0.12*s, 0.34*s, 0.04*s), mats.shellDark, 0, -0.12*s, 0.03*s, 0, 0, 0, true);
+  droneAdd(g, new THREE.BoxGeometry(0.30*s, 0.012*s, 0.06*s), mats.accent, 0, -0.055*s, 0.03*s, 0, 0, 0, false);
+  const gps = droneAdd(g, new THREE.CylinderGeometry(0.075*s, 0.085*s, 0.035*s, 16), mats.shellTop, 0, 0.205*s, -0.12*s, 0, 0, 0, false);
+  gps.receiveShadow = false;
+  droneAdd(g, new THREE.CylinderGeometry(0.055*s, 0.055*s, 0.008*s, 16), mats.shellDark, 0, 0.225*s, -0.12*s, 0, 0, 0, false);
+  droneGimbal(g, s, mats, 0, -0.045*s, 0.34*s, detail);
+  droneBattery(g, s, mats, 0, 0.20*s, 0.02*s, 0.32*s, 0.10*s, 0.36*s, detail);
+  droneAntenna(g, s, mats, 0.14*s, 0.17*s, -0.20*s, -0.28, -0.18);
+  for(const x of [-1, 1]){
+    droneBar(g, new THREE.Vector3(x*0.28*s, -0.03*s, 0.24*s), new THREE.Vector3(x*0.30*s, -0.24*s, 0.28*s), 0.035*s, 0.028*s, mats.darkMetal, false);
+    droneBar(g, new THREE.Vector3(x*0.28*s, -0.03*s, -0.24*s), new THREE.Vector3(x*0.30*s, -0.24*s, -0.28*s), 0.035*s, 0.028*s, mats.darkMetal, false);
+    droneBar(g, new THREE.Vector3(x*0.30*s, -0.24*s, -0.28*s), new THREE.Vector3(x*0.30*s, -0.24*s, 0.28*s), 0.035*s, 0.035*s, mats.rubber, false);
+  }
+  droneLed(g, s, mats.ledFront, 0.20*s, -0.01*s, 0.28*s, 0.026);
+  droneLed(g, s, mats.ledBack, -0.20*s, -0.01*s, -0.28*s, 0.026);
+}
+
+let propBlurMaterial = null;
+let propellers = [];
+function makeDroneMesh(m, lod){
+  const detail = lod !== 'low';
   const g = new THREE.Group();
   g.rotation.order = 'YXZ';
   const s = m.scale;
+  const mats = droneMaterialSet(m);
   const props = [];
+  const isMini = m.id === 'mini2';
+  const isHexa = m.id === 'hexa';
+  const isRacing = m.id === 'racing';
+  const isBase = m.id === 'base';
+  const cnt = isHexa ? 6 : 4;
+  const armLen = (isHexa ? 0.78 : isMini ? 0.58 : 0.62) * s;
+  const motorY = (isMini ? 0.10 : 0.12) * s;
+  const propOpt = PROP_OPTS[cfg.prop] || PROP_OPTS[1];
+  const propRadius = propOpt.rad * 0.62 * s;
+  const blades = isMini ? 2 : 3;
 
-  /* корпус */
-  const body = new THREE.Mesh(
-    new THREE.BoxGeometry(0.52*s,0.24*s,1.05*s),
-    new THREE.MeshStandardMaterial({ color:m.bodyColor, metalness:.45, roughness:.45 })
-  );
-  body.castShadow = true; body.receiveShadow = true; g.add(body);
+  if(isMini) droneMiniBody(g, s, mats, detail);
+  else if(isBase) droneBaseBody(g, s, mats, detail);
+  else if(isRacing) droneRacingBody(g, s, mats, detail);
+  else droneHexaBody(g, s, mats, detail);
 
-  makeSideStripe(g,  1, COL_LEFT,  s);
-  makeSideStripe(g, -1, COL_RIGHT, s);
-
-  /* нос — красный конус вперед (+Z) */
-  const nose = new THREE.Mesh(
-    new THREE.ConeGeometry(0.2*s,0.42*s,16),
-    new THREE.MeshStandardMaterial({ color:COL_FRONT, emissive:COL_FRONT, emissiveIntensity:.3, roughness:.4 })
-  );
-  nose.rotation.x = Math.PI/2;
-  nose.position.set(0,0,0.7*s); nose.castShadow = true; g.add(nose);
-
-  /* камера-гимбал под носом */
-  const gimbal = new THREE.Mesh(
-    new THREE.SphereGeometry(0.13*s,18,14),
-    new THREE.MeshStandardMaterial({ color:0x0a0e12, metalness:.6, roughness:.2 })
-  );
-  gimbal.position.set(0,-0.16*s,0.64*s); g.add(gimbal);
-  const lens = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.05*s,0.05*s,0.05*s,14),
-    new THREE.MeshStandardMaterial({ color:0x66ccff, emissive:0x1a5f8f, emissiveIntensity:.8 })
-  );
-  lens.rotation.x = Math.PI/2; lens.position.set(0,-0.16*s,0.77*s); g.add(lens);
-
-  /* моторы: 4 (X-схема: два спереди, два сзади) или 6, по кругу;
-     передние — красные, задние — белые */
-  const hexa = (m.id === 'hexa');
-  const armLen = (hexa ? 0.78 : 0.62) * s;
-  const cnt = hexa ? 6 : 4;
   const conf = [];
-  for(let i=0;i<cnt;i++){
-    /* у квадрокоптера сдвигаем на полшага — моторы встают по диагоналям */
-    const a = (i + (hexa ? 0 : 0.5)) * (Math.PI*2/cnt);
-    const x = Math.sin(a)*armLen, z = Math.cos(a)*armLen;
-    conf.push({ pos:new THREE.Vector3(x,0.12*s,z), front: z>0, dir: (i%2===0?1:-1) });
+  for(let i = 0; i < cnt; i++){
+    const a = (i + (isHexa ? 0 : 0.5)) * (Math.PI * 2 / cnt);
+    const x = Math.sin(a) * armLen;
+    const z = Math.cos(a) * armLen;
+    conf.push({ pos:new THREE.Vector3(x, motorY, z), front:z > 0, dir:i % 2 === 0 ? 1 : -1, index:i });
   }
-  conf.forEach(mo=>{
-    const c = mo.front ? COL_FRONT : COL_BACK;
-    makeArmMesh(g, new THREE.Vector3(0,0,0), mo.pos, c);
 
-    const motor = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11*s,0.11*s,0.16*s,14),
-      new THREE.MeshStandardMaterial({ color:0x1b1f24, metalness:.6, roughness:.4 })
-    );
-    motor.position.copy(mo.pos); motor.castShadow = true; g.add(motor);
-
-    const hub = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.05*s,0.05*s,0.06*s,10),
-      new THREE.MeshStandardMaterial({ color:0x555b63, metalness:.7, roughness:.35 })
-    );
-    hub.position.copy(mo.pos).add(new THREE.Vector3(0,0.1*s,0)); g.add(hub);
-
-    const propScale = (PROP_OPTS[cfg.prop] ? PROP_OPTS[cfg.prop].rad : 0.5) * 1.56;
-    const blLen = 0.78 * propScale;
-    const bladeMat = new THREE.MeshStandardMaterial({
-      color: mo.front ? COL_FRONT : COL_BACK,
-      emissive: mo.front ? COL_FRONT : COL_BACK,
-      emissiveIntensity: mo.front ? 0.35 : 0.12, roughness:.5 });
-    const prop = new THREE.Group();
-    const b1 = new THREE.Mesh(new THREE.BoxGeometry(blLen,0.02*s,0.09*s), bladeMat);
-    const b2 = new THREE.Mesh(new THREE.BoxGeometry(blLen,0.02*s,0.09*s), bladeMat);
-    b2.rotation.y = Math.PI/2;
-    prop.add(b1,b2);
-    prop.position.copy(mo.pos).add(new THREE.Vector3(0,0.14*s,0));
-    prop.userData.dir = mo.dir;
-    g.add(prop);
+  conf.forEach((mo) => {
+    if(isMini){
+      droneBar(g, new THREE.Vector3(0, 0.015*s, 0), mo.pos, 0.075*s, 0.026*s, mats.arm, true);
+      const hinge = new THREE.Vector3(mo.pos.x * 0.52, 0.06*s, mo.pos.z * 0.52);
+      droneAdd(g, new THREE.CylinderGeometry(0.034*s, 0.034*s, 0.032*s, 8), mats.darkMetal,
+        hinge.x, hinge.y, hinge.z, 0, Math.atan2(mo.pos.x, mo.pos.z), 0, false);
+    } else {
+      droneBar(g, new THREE.Vector3(0, 0.025*s, 0), new THREE.Vector3(mo.pos.x, motorY, mo.pos.z), 0.095*s, 0.022*s, mats.carbon, true);
+    }
+    if(isBase){
+      const guard = droneAdd(g, new THREE.TorusGeometry(propRadius * 1.13, 0.012*s, 6, 20), mats.carbonPlain,
+        mo.pos.x, mo.pos.y + 0.145*s, mo.pos.z, Math.PI/2, 0, 0, false);
+      guard.receiveShadow = false;
+      for(let k = 0; k < 3; k++){
+        const a = k * Math.PI * 2 / 3;
+        droneBar(g, new THREE.Vector3(mo.pos.x + Math.cos(a)*propRadius*1.10, mo.pos.y + 0.02*s, mo.pos.z + Math.sin(a)*propRadius*1.10),
+          new THREE.Vector3(mo.pos.x + Math.cos(a)*propRadius*1.10, mo.pos.y + 0.145*s, mo.pos.z + Math.sin(a)*propRadius*1.10),
+          0.014*s, 0.010*s, mats.carbonPlain, false);
+      }
+    }
+    const prop = droneMotor(g, mo, s, mats, propRadius, blades, detail);
+    if(isMini){
+      droneAdd(g, new THREE.CylinderGeometry(0.075*s, 0.09*s, 0.055*s, 10), mats.shellDark,
+        mo.pos.x, mo.pos.y - 0.005*s, mo.pos.z, 0, 0, 0, false);
+    }
     props.push(prop);
   });
 
-  /* навигационные огни: лево — зелёный, право — синий, хвост — белый */
-  conf.forEach(mo=>{
-    const l = new THREE.Mesh(
-      new THREE.SphereGeometry(0.07*s,10,8),
-      new THREE.MeshStandardMaterial({
-        color: mo.pos.x>0 ? COL_LEFT : COL_RIGHT,
-        emissive: mo.pos.x>0 ? COL_LEFT : COL_RIGHT,
-        emissiveIntensity:1.2 })
-    );
-    l.position.set(mo.pos.x,0.2*s,mo.pos.z); g.add(l);
-  });
-  const tail = new THREE.Mesh(
-    new THREE.SphereGeometry(0.06*s,10,8),
-    new THREE.MeshStandardMaterial({ color:0xffffff, emissive:0xffffff, emissiveIntensity:1.2 })
-  );
-  tail.position.set(0, 0.06*s, -0.56*s); g.add(tail);
-
-  return { group: g, props };
+  /* боковые навигационные огни и хвостовой маяк */
+  if(isMini){
+    droneLed(g, s, mats.ledLeft, 0.245*s, -0.005*s, -0.16*s, 0.022);
+    droneLed(g, s, mats.ledRight, -0.245*s, -0.005*s, -0.16*s, 0.022);
+  } else {
+    droneLed(g, s, mats.ledLeft, 0.16*s, 0.18*s, -0.32*s, 0.022);
+    droneLed(g, s, mats.ledRight, -0.16*s, 0.18*s, -0.32*s, 0.022);
+  }
+  if(detail && !isMini){
+    droneAdd(g, new THREE.BoxGeometry(0.16*s, 0.008*s, 0.018*s), mats.ledLeft, 0.13*s, 0.19*s, -0.35*s, 0, 0, 0, false);
+    droneAdd(g, new THREE.BoxGeometry(0.16*s, 0.008*s, 0.018*s), mats.ledRight, -0.13*s, 0.19*s, -0.35*s, 0, 0, 0, false);
+  }
+  return { group:g, props, blurMaterial:mats.propBlur };
 }
 
-let propellers = [];
+/* Упрощённая модель для бортов соперников: узнаваемый силуэт без мелкой
+   детализации. В сетевой игре одновременно может быть до 8 аппаратов. */
+function makeDroneMeshLow(m){
+  const g = new THREE.Group();
+  g.rotation.order = 'YXZ';
+  const s = m.scale;
+  const mats = droneMaterialSet(m);
+  const props = [];
+  const armLen = 0.58 * s;
+  const propOpt = PROP_OPTS[cfg.prop] || PROP_OPTS[1];
+  const propRadius = propOpt.rad * 0.62 * s;
+
+  droneAdd(g, droneRoundedGeo(0.46*s, 0.19*s, 0.84*s, 0.075*s), mats.shell, 0, 0.02*s, 0, 0, 0, 0, true);
+  const top = droneAdd(g, new THREE.SphereGeometry(0.245*s, 14, 8), mats.shellTop, 0, 0.115*s, -0.02*s, 0, 0, 0, true);
+  top.scale.set(1.02, 0.42, 1.62);
+  droneAdd(g, droneRoundedGeo(0.36*s, 0.032*s, 0.70*s, 0.04*s), mats.shellDark, 0, -0.075*s, 0, 0, 0, 0, true);
+  droneAdd(g, droneRoundedGeo(0.24*s, 0.035*s, 0.34*s, 0.03*s), mats.shellDark, 0, 0.225*s, -0.07*s, 0, 0, 0, false);
+  droneGimbal(g, s, mats, 0, -0.095*s, 0.36*s, false);
+  for(let i = 0; i < 4; i++){
+    const a = (i + 0.5) * (Math.PI * 2 / 4);
+    const x = Math.sin(a) * armLen, z = Math.cos(a) * armLen;
+    const mo = { pos:new THREE.Vector3(x, 0.10*s, z), front:z > 0, dir:i % 2 === 0 ? 1 : -1 };
+    droneBar(g, new THREE.Vector3(0, 0.015*s, 0), mo.pos, 0.075*s, 0.026*s, mats.arm, true);
+    props.push(droneMotor(g, mo, s, mats, propRadius, 2, false));
+  }
+  droneLed(g, s, mats.ledLeft, 0.235*s, 0.035*s, 0.02*s, 0.026);
+  droneLed(g, s, mats.ledRight, -0.235*s, 0.035*s, 0.02*s, 0.026);
+  return { group:g, props };
+}
+
 function rebuildDroneModel(){
   const built = makeDroneMesh(model());
   scene.remove(drone);
   disposeTree(drone);
   drone = built.group;
   propellers = built.props;
+  propBlurMaterial = built.blurMaterial || null;
   scene.add(drone);
 }
 
@@ -4534,7 +4891,7 @@ function showPeerDrone(p, on){
     return;
   }
   if(on && !p.obj){
-    const built = makeDroneMesh(DRONE_MODELS[0]);
+    const built = makeDroneMeshLow(DRONE_MODELS[0]);
     p.obj = built.group;
     p.props = built.props;
     const s = netSpawn(p.slot);
@@ -6469,9 +6826,14 @@ function updatePhysics(dt){
     updateAnglePhysics(dt, lx, ly, rx, ry, throttle, bf);
   }
 
-  /* --- винты --- */
+  /* --- винты: вращение и лёгкое размытие на высоком газе --- */
   const spin = 8 + throttle*55;
-  for(const p of propellers) p.rotation.y += p.userData.dir * spin * dt;
+  const blurOpacity = clamp((spin - 16) / 54, 0, 1) * 0.26;
+  if(propBlurMaterial) propBlurMaterial.opacity = blurOpacity;
+  for(const p of propellers){
+    p.rotation.y += p.userData.dir * spin * dt;
+    if(p.userData.blur) p.userData.blur.visible = blurOpacity > 0.015;
+  }
 
   /* --- позиция солнца/тени следует за дроном --- */
   sun.position.set(state.pos.x+60, 90, state.pos.z+40);

@@ -16,7 +16,9 @@
  *                   | join{roomId} | quick | control{map,mode,started,max,title,race?}
  *                   | comp_create{title,classId,className,track,adminName,students[],stations[]}
  *                   | comp_sync | comp_start | comp_finish | comp_next
- *                   | comp_set_track{track} | comp_set_stations{stations[]}
+ *                   | comp_set_track{track} | comp_set_next_track{track,heatId?}
+ *                   | comp_set_stations{stations[]} | comp_add_student{name,className?}
+ *                   | comp_remove_student{sid}
  *                   | comp_assign{heatId,station,sid} | comp_close | st{p,q} | leave
  *   релей → клиент: lobby{rooms,maps,races,maxOptions,maxHard,self}
  *                   | welcome{self,room,participants,maps,races,maxOptions,maxHard,isAdmin}
@@ -248,6 +250,11 @@ function compStateSnapshot() {
         name: String(s.name),
         className: String(s.className || ''),
       })),
+      removedStudents: (comp.removedStudents || []).map((s) => ({
+        id: Number(s.id),
+        name: String(s.name),
+        className: String(s.className || ''),
+      })),
       rounds: comp.rounds.map((r) => ({
         index: Number(r.index) || 1,
         name: String(r.name || ''),
@@ -259,6 +266,7 @@ function compStateSnapshot() {
           label: String(h.label || ''),
           track: String(h.track || ''),
           participants: h.participants.slice(),
+          extras: (h.extras || []).slice(),
           sources: h.sources.map((s) => ({ heatId: Number(s.heatId), place: Number(s.place) })),
           results: h.results.map((x) => ({
             sid: Number(x.sid),
@@ -341,6 +349,16 @@ function compRestoreState() {
     console.warn('[comp] state restore skipped: no valid students');
     return false;
   }
+  const removedStudents = [];
+  const removedSeen = new Set();
+  for (const s of (Array.isArray(saved.removedStudents) ? saved.removedStudents : [])) {
+    const id = Number(s && s.id);
+    if (!Number.isFinite(id) || id === 0 || seen.has(id) || removedSeen.has(id)) continue;
+    const name = sanitizeName(s.name, COMP_NAME_MAX);
+    if (!name) continue;
+    removedSeen.add(id);
+    removedStudents.push({ id, name, className: sanitizeName(s.className || s.class_name || '', 60) });
+  }
 
   const rounds = [];
   let maxHeatId = 0;
@@ -354,6 +372,8 @@ function compRestoreState() {
       maxHeatId = Math.max(maxHeatId, id);
       const status = ['pending', 'running', 'done'].includes(h.status) ? h.status : 'pending';
       const participants = (Array.isArray(h.participants) ? h.participants : [])
+        .map(Number).filter((sid) => seen.has(sid));
+      const extras = (Array.isArray(h.extras) ? h.extras : [])
         .map(Number).filter((sid) => seen.has(sid));
       const sources = (Array.isArray(h.sources) ? h.sources : [])
         .map((s) => ({ heatId: Number(s && s.heatId), place: Number(s && s.place) }))
@@ -390,6 +410,7 @@ function compRestoreState() {
         label: sanitizeName(h.label, 30) || ('Заезд ' + id),
         track: sanitizeRace(h.track) || '',
         participants,
+        extras,
         sources,
         results,
         live: {},
@@ -445,6 +466,7 @@ function compRestoreState() {
     stationIds,
     heatSize,
     students,
+    removedStudents,
     rounds,
     seatMap: {},
     currentHeatId: Number(saved.currentHeatId) || 0,
@@ -577,6 +599,9 @@ function compStudentName(sid) {
   const s = comp.students.find((x) => x.id === Number(sid));
   return s ? s.name : 'Ученик';
 }
+function compStudentExists(sid) {
+  return !!(comp && comp.students.some((s) => Number(s.id) === Number(sid)));
+}
 function compStationClient(station) {
   for (const c of clients.values()) {
     if (c.station === station && c.ws && c.ws.readyState === 1) return c;
@@ -621,6 +646,7 @@ function compNewHeat(round, index, participants, sources) {
     index,
     label: 'Заезд ' + number,
     participants: participants.slice(),
+    extras: [],
     sources: (sources || []).slice(),
     kind: '',
     results: [],
@@ -925,16 +951,30 @@ function compFillSourcesOnce() {
   let changed = false;
   for (const heat of compAllHeats()) {
     if (!heat.sources.length) continue;
+    if (!Array.isArray(heat.extras)) heat.extras = [];
+    /* «Добавленные между заездами» участники остаются в заезде, даже если
+       его состав ещё добирается по результатам предыдущих заездов. */
+    const extras = heat.extras.filter((sid) => compStudentExists(sid));
+    if (extras.length !== heat.extras.length) {
+      heat.extras = extras;
+      changed = true;
+    }
     const sourceHeats = heat.sources.map((s) => compFindHeat(s.heatId));
     if (!sourceHeats.every((h) => h && h.status === 'done')) {
-      if (heat.participants.length) { heat.participants = []; changed = true; }
+      if (heat.participants.join(',') !== extras.join(',')) {
+        heat.participants = extras.slice();
+        changed = true;
+      }
       continue;
     }
     const parts = [];
     for (const src of heat.sources) {
       const sh = compFindHeat(src.heatId);
       const res = sh && sh.results.find((r) => r.place === src.place);
-      if (res && !res.failed) parts.push(res.sid);
+      if (res && !res.failed && compStudentExists(res.sid)) parts.push(res.sid);
+    }
+    for (const sid of extras) {
+      if (parts.indexOf(sid) < 0) parts.push(sid);
     }
     if (parts.join(',') !== heat.participants.join(',')) {
       heat.participants = parts;
@@ -976,6 +1016,29 @@ function compNextPendingHeat() {
     }
   }
   return null;
+}
+/* Пересчитать указатели текущего/следующего заезда после изменения состава
+   (добавление/удаление участника могло опустошить или добавить заезд). */
+function compRefreshQueue() {
+  if (!comp) return;
+  if (comp.phase === 'prep') {
+    const cur = compFindHeat(comp.currentHeatId);
+    if (!cur || cur.status !== 'pending') {
+      const next = compNextPendingHeat();
+      comp.currentHeatId = next ? next.id : 0;
+      comp.nextHeatId = comp.currentHeatId;
+      if (!next) comp.phase = 'finished';
+    }
+  } else if (comp.phase === 'heat_done') {
+    const next = compNextPendingHeat();
+    comp.nextHeatId = next ? next.id : 0;
+    if (!next && compAllHeatsDone()) comp.phase = 'finished';
+  }
+  if (comp.phase === 'finished') {
+    comp.currentHeatId = 0;
+    comp.nextHeatId = 0;
+    comp.activeHeatId = 0;
+  }
 }
 /* Пропустить заезд, в который никто не прошёл (все источники завершены,
    но участников нет). Иначе турнир зависнет на пустом финале. */
@@ -1371,6 +1434,11 @@ function compPublic() {
       className: s.className || '',
       rating: results.ratingFor(s.id),
     })),
+    removedStudents: (comp.removedStudents || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      className: s.className || '',
+    })),
     ratingTop: results.ratingTop(10),
     currentHeat: compHeatPublic(current || active),
     activeHeat: compHeatPublic(active),
@@ -1689,6 +1757,7 @@ function compCreate(adminClient, msg) {
     stationIds,
     heatSize,
     students,
+    removedStudents: [],
     rounds: [],
     seatMap: {},
     currentHeatId: 0,
@@ -1950,6 +2019,270 @@ function compSetTrack(adminClient, track) {
     room.params.race = r;
     pushRoom(room);
   }
+  compBroadcast();
+}
+/* ─── Добавление/удаление участников между заездами ─── */
+/* Локальный участник, добавленный с доски релея, получает отрицательный ID:
+   он не совпадает с аккаунтами auth-web и не влияет на центральный рейтинг
+   (сервер сайта пропускает строки с user_id <= 0). */
+function compNewStudentId() {
+  let min = 0;
+  for (const s of (comp && comp.students) || []) {
+    const id = Number(s.id);
+    if (Number.isFinite(id)) min = Math.min(min, id);
+  }
+  return min <= 0 ? min - 1 : -1;
+}
+/* Вместимость заезда при добавлении: участников не больше, чем ПК,
+   но заезд может подрасти, если учеников стало больше, чем было при старте. */
+function compAddCap() {
+  if (!comp) return COMP_MAX;
+  const seats = (Array.isArray(comp.stationIds) && comp.stationIds.length
+    ? comp.stationIds : STATIONS).length;
+  const base = Number(comp.heatSize) || COMP_MAX;
+  return Math.max(1, Math.min(COMP_MAX, seats, Math.max(base, comp.students.length + 1)));
+}
+function compPendingHeatWithRoom(cap, withSources) {
+  for (const heat of compAllHeats()) {
+    if (heat.status !== 'pending') continue;
+    if (!withSources && heat.sources.length) continue;
+    if ((heat.participants || []).length < cap) return heat;
+  }
+  return null;
+}
+function compRoundPendingHeatWithRoom(round, cap) {
+  if (!round) return null;
+  for (const heat of round.heats) {
+    if (heat.status !== 'pending' || heat.sources.length) continue;
+    if ((heat.participants || []).length < cap) return heat;
+  }
+  return null;
+}
+function compDropEmptyHeats() {
+  if (!comp) return;
+  for (const round of comp.rounds) {
+    for (let i = round.heats.length - 1; i >= 0; i--) {
+      const heat = round.heats[i];
+      if (heat.status !== 'pending' || heat.sources.length) continue;
+      if (heat.participants.length) continue;
+      if (heat.results && heat.results.length) continue;
+      /* Пустой заезд, на который никто не ссылается, убираем совсем (так
+         удаляется «лишняя» группа, созданная для добавленного участника). */
+      const referenced = compAllHeats().some((other) => other !== heat
+        && other.sources.some((src) => Number(src.heatId) === Number(heat.id)));
+      if (!referenced) {
+        round.heats.splice(i, 1);
+        continue;
+      }
+      heat.status = 'done';
+      heat.skipped = true;
+      heat.results = [];
+      heat.qualifiers = [];
+      heat.finishReason = 'empty';
+      heat.finishedAt = Date.now();
+    }
+  }
+}
+function compAddStudent(adminClient, msg) {
+  if (!comp) return;
+  if (!adminClient || !adminClient.isAdmin || adminClient.id !== comp.adminId) return;
+  if (comp.phase !== 'prep' && comp.phase !== 'heat_done') {
+    send(adminClient.ws, {
+      t: 'error',
+      code: 'comp_students',
+      message: 'Добавлять участников можно только между заездами',
+    });
+    return;
+  }
+  const name = sanitizeName(msg && msg.name, COMP_NAME_MAX);
+  if (!name) {
+    send(adminClient.ws, {
+      t: 'error',
+      code: 'comp_students',
+      message: 'Укажите имя участника',
+    });
+    return;
+  }
+  if (comp.students.length >= COMP_STUDENTS_MAX) {
+    send(adminClient.ws, {
+      t: 'error',
+      code: 'comp_students',
+      message: 'Достигнут предел участников (' + COMP_STUDENTS_MAX + ')',
+    });
+    return;
+  }
+  const cap = compAddCap();
+  const format = comp.format || 'heats';
+  /* Куда посадить нового участника: в «накоплении очков» — в каждый ещё не
+     завершённый раунд, в остальных форматах — в ближайший заезд со свободным
+     местом (по ходу добавляются «экстры», которые не затираются при
+     заполнении состава по результатам). */
+  const targets = [];
+  if (format === 'points') {
+    for (const round of comp.rounds) {
+      if (!round.heats.some((h) => h.status === 'pending')) continue;
+      const heat = compRoundPendingHeatWithRoom(round, cap);
+      targets.push({ round, heat });
+    }
+    if (!targets.length) {
+      send(adminClient.ws, {
+        t: 'error',
+        code: 'comp_students',
+        message: 'Все раунды уже проведены — добавлять участника поздно',
+      });
+      return;
+    }
+  } else {
+    const heat = format === 'olympic'
+      ? compAllHeats().find((h) => h.status === 'pending' && !h.sources.length
+        && h.participants.length < 2)
+      : compPendingHeatWithRoom(cap, true);
+    if (!heat) {
+      send(adminClient.ws, {
+        t: 'error',
+        code: 'comp_students',
+        message: format === 'olympic'
+          ? 'В олимпийской сетке пары уже сформированы — добавить участника нельзя'
+          : 'В следующих заездах нет свободного места для участника',
+      });
+      return;
+    }
+    targets.push({ heat });
+  }
+
+  const sid = compNewStudentId();
+  const className = sanitizeName(msg && msg.className, 60) || comp.className || '';
+  comp.students.push({ id: sid, name, className });
+  /* Заезд может подрасти вместе с числом участников (в пределах числа ПК). */
+  const seats = (Array.isArray(comp.stationIds) && comp.stationIds.length
+    ? comp.stationIds : STATIONS).length;
+  comp.heatSize = Math.max(Number(comp.heatSize) || 1,
+    Math.min(COMP_MAX, seats, comp.students.length));
+  for (const target of targets) {
+    let heat = target.heat;
+    if (!heat) {
+      heat = compNewHeat(target.round.index, target.round.heats.length + 1, [sid], []);
+      target.round.heats.push(heat);
+      continue;
+    }
+    if (heat.sources.length) {
+      if (!Array.isArray(heat.extras)) heat.extras = [];
+      heat.extras.push(sid);
+    } else {
+      heat.participants.push(sid);
+    }
+  }
+  compResolveAdvances();
+  compSkipEmptyLaterHeats();
+  compRefreshQueue();
+  compSaveState();
+  compBroadcast();
+  const room = rooms.get(comp.roomId);
+  if (room) pushRoom(room);
+}
+function compRemoveStudent(adminClient, rawSid) {
+  if (!comp) return;
+  if (!adminClient || !adminClient.isAdmin || adminClient.id !== comp.adminId) return;
+  if (comp.phase !== 'prep' && comp.phase !== 'heat_done') {
+    send(adminClient.ws, {
+      t: 'error',
+      code: 'comp_students',
+      message: 'Удалять участников можно только между заездами',
+    });
+    return;
+  }
+  const sid = Number(rawSid) || 0;
+  const idx = comp.students.findIndex((s) => Number(s.id) === sid);
+  if (idx < 0) {
+    send(adminClient.ws, { t: 'error', code: 'comp_students', message: 'Участник не найден' });
+    return;
+  }
+  if (comp.students.length <= 1) {
+    send(adminClient.ws, {
+      t: 'error',
+      code: 'comp_students',
+      message: 'Нельзя удалить последнего участника — закройте соревнование',
+    });
+    return;
+  }
+  const removedStudent = comp.students[idx];
+  comp.students.splice(idx, 1);
+  /* Имя удалённого сохраняем для уже сыгранных заездов и истории. */
+  if (!Array.isArray(comp.removedStudents)) comp.removedStudents = [];
+  const removed = {
+    id: sid,
+    name: removedStudent.name,
+    className: removedStudent.className || '',
+  };
+  comp.removedStudents = comp.removedStudents.filter((s) => Number(s.id) !== sid);
+  comp.removedStudents.push(removed);
+  if (comp.removedStudents.length > COMP_STUDENTS_MAX * 2) {
+    comp.removedStudents = comp.removedStudents.slice(-COMP_STUDENTS_MAX * 2);
+  }
+  delete comp.seatMap[sid];
+  for (const heat of compAllHeats()) {
+    if (heat.status !== 'pending') continue;
+    heat.participants = heat.participants.filter((x) => Number(x) !== sid);
+    heat.extras = (heat.extras || []).filter((x) => Number(x) !== sid);
+    if (heat.assignments && Object.prototype.hasOwnProperty.call(heat.assignments, sid)) {
+      delete heat.assignments[sid];
+    }
+  }
+  compDropEmptyHeats();
+  compResolveAdvances();
+  compSkipEmptyLaterHeats();
+  compRefreshQueue();
+  const room = rooms.get(comp.roomId);
+  if (room) {
+    for (const c of room.members.values()) {
+      if (Number(c.compSid) === sid) {
+        c.compSid = 0;
+        c.compHeatId = 0;
+      }
+    }
+  }
+  compSaveState();
+  compBroadcast();
+  if (room) pushRoom(room);
+}
+/* Трасса следующего заезда (между заездами, в т.ч. после старта турнира). */
+function compSetNextTrack(adminClient, msg) {
+  if (!comp) return;
+  if (!adminClient.isAdmin || adminClient.id !== comp.adminId) return;
+  if (comp.phase !== 'prep' && comp.phase !== 'heat_done') {
+    send(adminClient.ws, {
+      t: 'error',
+      code: 'comp_track',
+      message: 'Трассу следующего заезда выбирают между заездами',
+    });
+    return;
+  }
+  const r = sanitizeRace(msg && msg.track);
+  if (!r) {
+    send(adminClient.ws, { t: 'error', code: 'comp_track', message: 'Неизвестная трасса' });
+    return;
+  }
+  let heat = compFindHeat(msg && msg.heatId);
+  if (!heat || heat.status !== 'pending') {
+    heat = compFindHeat(comp.phase === 'heat_done' ? comp.nextHeatId : comp.currentHeatId);
+  }
+  if (!heat || heat.status !== 'pending') heat = compNextPendingHeat();
+  if (!heat || heat.status !== 'pending') {
+    send(adminClient.ws, {
+      t: 'error',
+      code: 'comp_track',
+      message: 'Нет следующего заезда, для которого можно выбрать трассу',
+    });
+    return;
+  }
+  heat.track = r;
+  comp.track = r;
+  const room = rooms.get(comp.roomId);
+  if (room) {
+    room.params.race = r;
+    pushRoom(room);
+  }
+  compSaveState();
   compBroadcast();
 }
 /* Сменить набор компьютеров между заездами (prep / heat_done). */
@@ -2568,6 +2901,18 @@ wss.on('connection', (ws) => {
 
       case 'comp_assign':
         compAssignStation(client, msg);
+        break;
+
+      case 'comp_add_student':
+        compAddStudent(client, msg);
+        break;
+
+      case 'comp_remove_student':
+        compRemoveStudent(client, msg.sid);
+        break;
+
+      case 'comp_set_next_track':
+        compSetNextTrack(client, msg);
         break;
 
       case 'comp_close':

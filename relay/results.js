@@ -305,13 +305,16 @@ function makeEvent(comp, heat, opts) {
 function addEvent(event, localOnly) {
   if (!validEvent(event)) return false;
   if (state.eventKeys.has(event.key)) return false;
+  /* Заезд только из локально добавленных участников (user_id <= 0) сайт
+     принять не сможет: держим его только в локальном архиве. */
+  const local = !!localOnly || !event.rows.some((r) => Number(r.user_id) > 0);
   state.eventKeys.add(event.key);
   state.archive.events.push(event);
-  if (!localOnly) state.pending.add(event.key);
+  if (!local) state.pending.add(event.key);
   saveArchive();
   rebuildRatings();
-  if (!localOnly) saveSyncState();
-  if (!localOnly) scheduleSync(1500);
+  if (!local) saveSyncState();
+  if (!local) scheduleSync(1500);
   return true;
 }
 

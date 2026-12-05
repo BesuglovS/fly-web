@@ -4736,6 +4736,8 @@ let compNotice = '';
 let compNoticeOk = false;
 let compNoticeTimer = null;
 let compRenderedKey = '';
+let compDraftName = '';
+let compDraftClass = '';
 
 function compTrackIndex(track){
   const i = LEVELS.findIndex(l => l.raceId === track);
@@ -4766,7 +4768,9 @@ function compPhaseText(phase){
 }
 function compStudentNameById(c, sid){
   const s = c && c.students ? c.students.find(x => Number(x.id) === Number(sid)) : null;
-  return s ? s.name : ('Ученик ' + sid);
+  if(s) return s.name;
+  const r = c && c.removedStudents ? c.removedStudents.find(x => Number(x.id) === Number(sid)) : null;
+  return r ? r.name : ('Ученик ' + sid);
 }
 function compHeatResultFor(c, sid){
   if(!c || !c.rounds) return null;
@@ -4840,11 +4844,52 @@ function compAdminBoot(){
       '<a class="cp-linkbtn" href="https://fly.nayanovaacademy.ru/" target="_blank" rel="noopener">Открыть сайт</a></div>' +
     '</div>';
 }
-function compRaceOptionsHtml(c){
-  const cur = c ? c.track : 'utt1';
+function compRaceOptionsHtml(c, selected){
+  const cur = selected || (c ? c.track : 'utt1');
   return LEVELS.filter(l => l.race).map(l =>
     '<option value="' + escapeHtml(l.raceId) + '"' + (l.raceId === cur ? ' selected' : '') + '>' +
     escapeHtml(l.name) + '</option>').join('');
+}
+/* Заезд, для которого сейчас выбирается трасса: в heat_done — следующий,
+   в prep — готовящийся. */
+function compNextTrackHeat(c){
+  if(!c) return null;
+  if(c.phase === 'heat_done') return c.nextHeat || null;
+  if(c.phase === 'prep') return c.currentHeat || c.nextHeat || null;
+  return null;
+}
+function compNextTrackSelectHtml(c){
+  const heat = compNextTrackHeat(c);
+  if(!heat) return '';
+  const cur = heat.track || (c && c.track) || 'utt1';
+  return '<div class="cp-track"><label>Трасса следующего заезда: ' +
+    '<select id="cpNextTrack" data-heat-id="' + Number(heat.id) + '">' + compRaceOptionsHtml(c, cur) + '</select></label>' +
+    '<span class="cp-muted">Можно менять перед каждым заездом · сейчас ' +
+      escapeHtml(compHeatTrackName(c, heat)) + '</span></div>';
+}
+function compRosterHtml(c){
+  const students = (c && c.students) || [];
+  const rows = students.map(s =>
+    '<div class="cp-roster-row">' +
+      '<span>' + escapeHtml(s.name) +
+        (s.className && s.className !== c.className ? ' <em>' + escapeHtml(s.className) + '</em>' : '') +
+      '</span>' +
+      '<button type="button" class="cp-roster-del" data-comp="remove-student" data-sid="' + Number(s.id) +
+        '" title="Удалить участника из турнира">✕</button>' +
+    '</div>').join('');
+  return '<details class="cp-details" open><summary>Участники · ' + students.length +
+    ' <em class="cp-muted">(добавление/удаление между заездами)</em></summary>' +
+    '<div class="cp-roster">' + (rows || '<p class="cp-muted">Нет участников.</p>') + '</div>' +
+    '<div class="cp-roster-add">' +
+      '<input id="cpNewStudent" type="text" maxlength="60" placeholder="Фамилия и имя" value="' +
+        escapeHtml(compDraftName) + '">' +
+      '<input id="cpNewClass" type="text" maxlength="60" placeholder="Класс (необязательно)" value="' +
+        escapeHtml(compDraftClass) + '">' +
+      '<button type="button" data-comp="add-student">＋ Добавить</button>' +
+    '</div>' +
+    '<p class="cp-hint">Новый участник попадёт в ещё не сыгранные заезды. Удалённый исчезнет из ' +
+      'будущих заездов; уже сыгранные результаты остаются в истории и на сайте.</p>' +
+    '</details>';
 }
 function compStationPickerHtml(c){
   const selected = new Set((Array.isArray(c.stationIds) && c.stationIds.length ? c.stationIds : DEFAULT_STATIONS)
@@ -4995,7 +5040,11 @@ function compAdminRender(c, self){
   const key = [
     c.phase, c.track, (c.tracks || []).join(','),
     c.currentHeat && c.currentHeat.id, c.currentHeat && c.currentHeat.track,
+    c.currentHeat && (c.currentHeat.participants || []).join(','),
+    c.nextHeat && c.nextHeat.id, c.nextHeat && c.nextHeat.track,
+    c.nextHeat && (c.nextHeat.participants || []).join(','),
     c.lastHeat && c.lastHeat.id, c.lastHeat && c.lastHeat.track,
+    (c.students || []).map(s => s.id + ':' + s.name + ':' + (s.className || '')).join(','),
     c.rated ? 1 : 0,
     c.standings && c.standings.map(r => r.place + ':' + r.sid + ':' + (r.note || '') + ':' + (r.fin == null ? '' : r.fin)).join(','),
     c.stations && c.stations.map(s => s.id + ':' + (s.connected ? 1 : 0)).join(','),
@@ -5040,12 +5089,14 @@ function compAdminRender(c, self){
       '<div class="cp-participants"><span>Участники:</span> ' +
         ((heat && heat.participants || []).map(sid => '<b class="cp-pill">' + escapeHtml(compStudentNameById(c, sid)) + '</b>').join('')) +
       '</div>' +
-      '<div class="cp-track">' + (compHasMultiTracks(c)
-        ? '<span>Трассы: <b>' + escapeHtml(c.tracks.map(compTrackName).join(', ')) + '</b></span>' +
-          '<span class="cp-muted">' + escapeHtml(compHeatTrackName(c, heat)) + ' — в этом заезде. ' +
-            (c.startedOnce ? 'Набор зафиксирован после первого заезда' : 'Каждая гонка получает случайную трассу из отмеченных') + '</span>'
-        : '<label>Трасса: <select id="cpTrack"' + (c.startedOnce ? ' disabled' : '') + '>' + compRaceOptionsHtml(c) + '</select></label>' +
-          (c.startedOnce ? '<span class="cp-muted">Трасса зафиксирована после первого заезда</span>' : '')) + '</div>' +
+      compRosterHtml(c) +
+      (c.startedOnce || compHasMultiTracks(c)
+        ? '<div class="cp-track"><span>Набор трасс: <b>' +
+            escapeHtml((c.tracks && c.tracks.length ? c.tracks.map(compTrackName).join(', ') : compTrackName(c.track))) + '</b></span>' +
+            (compHasMultiTracks(c) ? '<span class="cp-muted">В «накоплении очков» трассы чередуются; следующую можно выбрать вручную.</span>' : '') +
+          '</div>' + compNextTrackSelectHtml(c)
+        : '<div class="cp-track"><label>Трасса: <select id="cpTrack">' + compRaceOptionsHtml(c) + '</select></label>' +
+          '<span class="cp-muted">Трассу можно будет менять перед каждым заездом</span></div>') +
       '<div class="cp-track"><label><input type="checkbox" id="cpRated"' + (c.rated ? ' checked' : '') +
         (c.startedOnce ? ' disabled' : '') + '> Рейтинговая гонка</label>' +
         '<span class="cp-muted">' + (c.startedOnce
@@ -5062,7 +5113,10 @@ function compAdminRender(c, self){
     body = '<div class="cp-section"><div class="cp-kicker">ЗАЕЗД ЗАВЕРШЁН · ' + escapeHtml(last ? last.label : '') +
       (compHasMultiTracks(c) && last && last.track ? ' · ' + escapeHtml(compTrackName(last.track)) : '') + '</div>' +
       compResultsHtml(c, last) +
-      (next ? '<h3>Следующий заезд · ' + escapeHtml(next.label) + ' · ' + escapeHtml(compHeatTrackName(c, next)) + '</h3>' + compAssignGrid(c, next) : '<p class="cp-muted">Следующего заезда нет — финал завершён.</p>') +
+      compRosterHtml(c) +
+      (next ? '<h3>Следующий заезд · ' + escapeHtml(next.label) + ' · ' + escapeHtml(compHeatTrackName(c, next)) + '</h3>' +
+        compNextTrackSelectHtml(c) +
+        compAssignGrid(c, next) : '<p class="cp-muted">Следующего заезда нет — финал завершён.</p>') +
       '<div class="cp-foot">' +
         '<button class="cp-primary" type="button" data-comp="next">' + (next ? 'Готовить следующий заезд →' : 'Показать итог') + '</button>' +
         '<button type="button" data-comp="refresh">Обновить</button>' +
@@ -5461,6 +5515,25 @@ function compAdminClick(e){
   else if(action === 'clear-stations'){
     compPrepEl.querySelectorAll('input[data-admin-station]').forEach(cb => { cb.checked = false; });
   }
+  else if(action === 'add-student'){
+    const nameEl = compPrepEl.querySelector('#cpNewStudent');
+    const classEl = compPrepEl.querySelector('#cpNewClass');
+    const name = String((nameEl && nameEl.value) || compDraftName || '').trim();
+    const className = String((classEl && classEl.value) || compDraftClass || '').trim();
+    if(!name){ compAdminNotice('Укажите имя участника.', false); return; }
+    relaySend({ t:'comp_add_student', name, className });
+    compDraftName = '';
+    compDraftClass = '';
+    compRenderedKey = '';
+    compAdminRender(netRoom.comp, netRoom.compSelf);
+  }
+  else if(action === 'remove-student'){
+    const sid = Number(btn.dataset.sid) || 0;
+    if(!sid) return;
+    const name = compStudentNameById(netRoom.comp, sid);
+    if(!confirm('Удалить участника «' + name + '» из турнира?')) return;
+    relaySend({ t:'comp_remove_student', sid });
+  }
   else if(action === 'board'){ compBoardOpen = !compBoardOpen; compAdminRender(netRoom.comp, netRoom.compSelf); }
   else if(action === 'copy-links'){
     const text = compStationLinks(netRoom.comp && netRoom.comp.stationIds).map(x => x.url).join('\n');
@@ -5474,6 +5547,15 @@ function compAdminClick(e){
 function compAdminChange(e){
   if(e.target && e.target.id === 'cpTrack'){
     relaySend({ t:'comp_set_track', track: e.target.value });
+    compNotice = '';
+    return;
+  }
+  if(e.target && e.target.id === 'cpNextTrack'){
+    relaySend({
+      t: 'comp_set_next_track',
+      track: e.target.value,
+      heatId: Number(e.target.dataset.heatId) || 0,
+    });
     compNotice = '';
     return;
   }
@@ -5493,11 +5575,17 @@ function compAdminChange(e){
     });
   }
 }
+function compAdminInput(e){
+  if(!e.target) return;
+  if(e.target.id === 'cpNewStudent') compDraftName = e.target.value;
+  else if(e.target.id === 'cpNewClass') compDraftClass = e.target.value;
+}
 function compInitUi(){
   if(compAdminEl) compAdminEl.addEventListener('click', compAdminClick);
   if(compPrepEl){
     compPrepEl.addEventListener('click', compAdminClick);
     compPrepEl.addEventListener('change', compAdminChange);
+    compPrepEl.addEventListener('input', compAdminInput);
   }
 }
 compInitUi();

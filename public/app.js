@@ -1937,7 +1937,7 @@ function relayOnMessage(data){
     }
     return;
   }
-  if(m.t === 'ready' || m.t === 'go' || m.t === 'reset' || m.t === 'race'){ netRaceHandle(m.id, m); return; }
+  if(m.t === 'ready' || m.t === 'go' || m.t === 'reset' || m.t === 'race' || m.t === 'tournament'){ netRaceHandle(m.id, m); return; }
   if(m.t === 'error'){
     if(m.code === 'comp_closed'){
       compHandleClosed(m.message || 'Соревнование закрыто');
@@ -2079,6 +2079,19 @@ function netIsComp(){
   const p = netRoom.info && netRoom.info.params;
   return !!(p && p.competition);
 }
+/* Сайтовый турнир (без релея): серия заездов с очками среди вошедших. */
+function netIsTournament(){
+  const p = netRoom.info && netRoom.info.params;
+  return !!(p && p.tournament);
+}
+function netTournamentCfg(){
+  const p = netRoom.info && netRoom.info.params;
+  return (p && p.tournament) || null;
+}
+function netTournamentState(){
+  const p = netRoom.info && netRoom.info.params;
+  return (p && p.tournamentState) || null;
+}
 function compIsAdminPage(){ return COMP_ADMIN_PAGE; }
 function compIsStationPage(){ return !!NET_STATION && !COMP_ADMIN_PAGE; }
 function netIsSpectate(){ return netIsPair() || netIsDirector(); }
@@ -2207,6 +2220,15 @@ function netBindRelayLine(){
   });
 }
 
+let tourSetupOpen = false;
+const tourSetup = {
+  title: '',
+  rounds: 3,
+  tracks: new Set(['utt1']),
+  mode: 'angle',
+  notice: '',
+  creating: false,
+};
 let compSetupOpen = false;
 const compSetup = {
   loading: false,
@@ -2234,6 +2256,7 @@ const compSetup = {
 /* Псевдогруппа для участников с учётной записью, но без класса (нет ни одной группы). */
 const COMP_NO_CLASS_ID = '__none__';
 const COMP_NO_CLASS_NAME = 'Без класса';
+const COMP_ROSTER_MAX = 120;
 function compGenKey(){
   return 'fly-' + Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 6);
 }
@@ -2317,6 +2340,42 @@ function compSetupStudentsForGroup(groupId){
     .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
 }
 function compSetupStudents(){ return compSetupStudentsForGroup(compSetup.groupId); }
+/* Список auth-web для добавления участников между заездами: передаём состав
+   всего загруженного справочника (класс + ученики), а не только выбранных. */
+function compSetupRoster(){
+  const groupNames = new Map(compSetup.groups.map(g => [String(g.id), g.name]));
+  const firstGroupOfUser = new Map();
+  for(const m of compSetup.memberships){
+    const uid = Number(m.user_id);
+    if(!uid || firstGroupOfUser.has(uid)) continue;
+    firstGroupOfUser.set(uid, String(m.group_id));
+  }
+  /* Классы выбранных участников идут первыми, чтобы при ограничении списка
+     в него точно попали ученики из соревнования. */
+  const preferred = new Set();
+  for(const rawId of compSetup.present){
+    const uid = Number(rawId);
+    preferred.add(firstGroupOfUser.get(uid) || COMP_NO_CLASS_ID);
+  }
+  const seen = new Set();
+  const out = [];
+  for(const u of compSetup.users){
+    const id = Number(u.id);
+    if(!id || seen.has(id)) continue;
+    const gid = firstGroupOfUser.get(id) || COMP_NO_CLASS_ID;
+    seen.add(id);
+    out.push({
+      id,
+      name: String(u.display_name || u.login || ('Ученик ' + id)).slice(0, 60),
+      className: String((gid !== COMP_NO_CLASS_ID && groupNames.get(gid)) || COMP_NO_CLASS_NAME).slice(0, 60),
+      gid,
+    });
+  }
+  out.sort((a, b) => (preferred.has(a.gid) ? 0 : 1) - (preferred.has(b.gid) ? 0 : 1)
+    || a.className.localeCompare(b.className, 'ru')
+    || a.name.localeCompare(b.name, 'ru'));
+  return out.slice(0, COMP_ROSTER_MAX).map(({ gid, ...row }) => row);
+}
 function compSetupParticipantMeta(id){
   const known = compSetup.participantMeta.get(Number(id));
   if(known) return known;
@@ -2861,6 +2920,7 @@ function compCreateFromSite(){
     adminName: (authUser && (authUser.display_name || authUser.login)) || 'Учитель',
     stations: stations,
     students: students.map(s => ({ id: s.id, name: s.name, className: s.className || '' })),
+    roster: compSetupRoster(),
   };
   let url = '';
   try{ url = compSetupAdminUrl(payload); }
@@ -2882,6 +2942,118 @@ function compCreateFromSite(){
   renderCompSetup();
 }
 
+/* ---------- сайтовый турнир: мастер создания ---------- */
+function tourSetupTrackList(){
+  return Array.from(tourSetup.tracks).filter(id => LEVELS.some(l => l.race && l.raceId === id));
+}
+function tourSetupTrackOptionsHtml(){
+  return LEVELS.filter(l => l.race).map(l =>
+    '<label class="cp-student"><input type="checkbox" data-tour-track="' + escapeHtml(l.raceId) + '"' +
+      (tourSetup.tracks.has(l.raceId) ? ' checked' : '') + '><span>' + escapeHtml(l.name) + '</span></label>').join('');
+}
+function tourSetupRoundsOptionsHtml(){
+  let out = '';
+  for(let n = 1; n <= 8; n++){
+    out += '<option value="' + n + '"' + (n === Number(tourSetup.rounds) ? ' selected' : '') + '>' + n + '</option>';
+  }
+  return out;
+}
+function openTourSetup(){
+  if(NET_RELAY || netRoom.active) return;
+  if(netModalEl) netModalEl.classList.remove('comp-setup');
+  tourSetupOpen = true;
+  tourSetup.notice = '';
+  tourSetup.creating = false;
+  if(!tourSetup.title){
+    const who = authUser && (authUser.display_name || authUser.login);
+    tourSetup.title = 'Турнир' + (who ? ' · ' + who : '');
+  }
+  renderTourSetup();
+}
+function renderTourSetup(){
+  if(!tourSetupOpen) return;
+  if(!authUser){
+    netStepsEl.innerHTML = '<p class="net-step">Для создания турнира войдите через портал auth-web.</p>' +
+      '<div class="gp-btns net-row"><button type="button" id="tourBack">← Назад</button></div>';
+    const b = document.getElementById('tourBack');
+    if(b) b.addEventListener('click', ()=>{ tourSetupOpen = false; renderNetBody(); });
+    return;
+  }
+  const tracks = tourSetupTrackList();
+  netStepsEl.innerHTML =
+    '<div class="cp-setup">' +
+      '<div class="cp-setup-head"><div class="cp-kicker">ТУРНИР НА САЙТЕ</div>' +
+        '<p class="cp-muted">Серия заездов с очками для вошедших участников: до 8 человек, без релея и без станций. ' +
+        'Каждый заезд летят все; очки считает сервер. Турнир тренировочный и не влияет на рейтинг.</p></div>' +
+      (tourSetup.notice ? '<div class="cp-note err">' + escapeHtml(tourSetup.notice) + '</div>' : '') +
+      '<label class="cp-field">Название<input id="tourTitle" class="net-name" maxlength="60" value="' + escapeHtml(tourSetup.title) + '"></label>' +
+      '<div class="cp-setup-grid">' +
+        '<label class="cp-field">Заездов<select id="tourRounds">' + tourSetupRoundsOptionsHtml() + '</select></label>' +
+        '<label class="cp-field">Режим полёта<select id="tourMode">' +
+          '<option value="angle"' + (tourSetup.mode === 'angle' ? ' selected' : '') + '>Angle — автостабилизация</option>' +
+          '<option value="acro"' + (tourSetup.mode === 'acro' ? ' selected' : '') + '>Acro — ручной</option>' +
+        '</select></label>' +
+      '</div>' +
+      '<div class="cp-field cp-tracks-field"><span>Трассы (чередуются по заездам)</span>' +
+        '<div class="cp-students cp-track-list" id="tourTracks">' + tourSetupTrackOptionsHtml() + '</div>' +
+        '<span class="cp-hint">Отмечено трасс: <b id="tourTrackCount">' + tracks.length + '</b>. ' +
+          'Если трасс несколько, они идут по кругу; перед заездом организатор может выбрать другую.</span></div>' +
+      '<div class="cp-foot">' +
+        '<button type="button" class="cp-primary" id="tourCreate"' + (tourSetup.creating ? ' disabled' : '') + '>🏆 Создать турнир</button>' +
+        '<button type="button" id="tourBack">← Назад</button>' +
+      '</div>' +
+    '</div>';
+  const titleEl = document.getElementById('tourTitle');
+  if(titleEl) titleEl.addEventListener('input', ()=>{ tourSetup.title = titleEl.value.slice(0, 60); });
+  const roundsEl = document.getElementById('tourRounds');
+  if(roundsEl) roundsEl.addEventListener('change', ()=>{ tourSetup.rounds = Math.max(1, Math.min(8, Number(roundsEl.value) || 3)); });
+  const modeEl = document.getElementById('tourMode');
+  if(modeEl) modeEl.addEventListener('change', ()=>{ tourSetup.mode = modeEl.value === 'acro' ? 'acro' : 'angle'; });
+  const tracksEl = document.getElementById('tourTracks');
+  if(tracksEl) tracksEl.addEventListener('change', e=>{
+    const cb = e.target.closest('input[data-tour-track]');
+    if(!cb) return;
+    const id = cb.dataset.tourTrack;
+    if(cb.checked) tourSetup.tracks.add(id); else tourSetup.tracks.delete(id);
+    const countEl = document.getElementById('tourTrackCount');
+    if(countEl) countEl.textContent = tourSetupTrackList().length;
+  });
+  const back = document.getElementById('tourBack');
+  if(back) back.addEventListener('click', ()=>{ tourSetupOpen = false; renderNetBody(); });
+  const create = document.getElementById('tourCreate');
+  if(create) create.addEventListener('click', netCreateTournament);
+}
+async function netCreateTournament(){
+  if(!netReady() || netRoom.active || tourSetup.creating) return;
+  const tracks = tourSetupTrackList();
+  if(!tracks.length){
+    tourSetup.notice = 'Отметьте хотя бы одну трассу.';
+    renderTourSetup();
+    return;
+  }
+  const title = String(tourSetup.title || '').trim().slice(0, 60) || 'Турнир';
+  tourSetup.creating = true;
+  tourSetup.notice = '';
+  renderTourSetup();
+  netSetStatus('⟳ Создание турнира…', true);
+  try{
+    const data = await netApi('create.php', {
+      title,
+      tournament: {
+        rounds: Math.max(1, Math.min(8, Number(tourSetup.rounds) || 3)),
+        tracks,
+        mode: tourSetup.mode === 'acro' ? 'acro' : 'angle',
+      },
+    });
+    tourSetupOpen = false;
+    await enterRoom(data);
+  }catch(err){
+    tourSetup.creating = false;
+    tourSetup.notice = 'Не удалось создать турнир: ' + (err && err.message ? err.message : 'ошибка сети');
+    renderTourSetup();
+  }
+}
+
 function renderNetBody(){
   if(NET_AUTO_COMP) return;   // на релее/ПК соревнования — отдельный экран
   if(!netReady()){
@@ -2890,26 +3062,30 @@ function renderNetBody(){
     return;
   }
   if(compSetupOpen){ renderCompSetup(); return; }
+  if(tourSetupOpen){ renderTourSetup(); return; }
   netModalEl.classList.remove('comp-setup');
   if(!netRoom.active){ renderLobby(); return; }
   renderRoom();
 }
 
 function renderLobby(){
-  if(compSetupOpen) return;   // не затираем мастер соревнования поллингом лобби
+  if(compSetupOpen || tourSetupOpen) return;   // не затираем мастер поллингом лобби
   const canStart = NET_RELAY ? relayReady : true;
   const rows = netRoom.lobbyRooms.map(r=>{
     const pair = !!(r.params && r.params.pair);
     const director = !!(r.params && r.params.director);
+    const tour = !!(r.params && r.params.tournament);
     const spectate = pair || director;
     const racers = spectate ? Math.max(0, r.count - 1) : r.count;   // хост — наблюдатель
     const cap = pair ? 2 : (director ? (Number(r.params.racersMax) || 6) : r.max);
     const full = spectate ? (racers >= cap || r.started) : (r.count >= r.max);
     const status = r.started ? 'идёт' : 'ожидание';
-    const place = (spectate ? netRaceName(r.params.race) : netMapName(r.map)) +
-      ((r.params && r.params.rated) ? ' · рейтинговая' : '');
-    const title = r.title || (pair ? 'Парная гонка' : (director ? 'Гонка с наблюдателем' : 'Игра'));
-    const suffix = pair ? ' · 1×1' : (director ? ' · наблюдатель' : '');
+    const place = tour
+      ? ('Турнир · ' + (Number(r.params.tournament.rounds) || 0) + ' заезд(ов)')
+      : ((spectate ? netRaceName(r.params.race) : netMapName(r.map)) +
+        ((r.params && r.params.rated) ? ' · рейтинговая' : ''));
+    const title = r.title || (pair ? 'Парная гонка' : (director ? 'Гонка с наблюдателем' : (tour ? 'Турнир' : 'Игра')));
+    const suffix = pair ? ' · 1×1' : (director ? ' · наблюдатель' : (tour ? ' · турнир' : ''));
     return '<div class="net-room">' +
       '<div class="net-room-main"><b>' + escapeHtml(title) + suffix + '</b>' +
         '<small>' + escapeHtml(r.host_name || '—') + ' · ' + escapeHtml(place) + ' · ' + status + '</small></div>' +
@@ -2936,6 +3112,7 @@ function renderLobby(){
     '<div class="gp-btns net-row">' +
       '<button type="button" id="netCreate"' + (canStart ? '' : ' disabled') + '>➕ Создать игру</button>' +
       '<button type="button" id="netQuick"' + (canStart ? '' : ' disabled') + '>⚡ Быстрая игра</button>' +
+      (!NET_RELAY && authUser ? '<button type="button" id="netTournament" class="net-comp"' + (canStart ? '' : ' disabled') + '>🏆 Турнир</button>' : '') +
       (netIsAdminUser() ? '<button type="button" id="netPair" class="net-pair"' + (canStart ? '' : ' disabled') + '>🏁 Парная гонка 1×1</button>' : '') +
       (netIsAdminUser() ? '<button type="button" id="netDirector" class="net-director"' + (canStart ? '' : ' disabled') + '>🎬 Гонка с наблюдателем</button>' : '') +
       (netIsAdminUser() ? '<button type="button" id="netComp" class="net-comp"' + (canStart ? '' : ' disabled') + '>🏆 Соревнование</button>' : '') +
@@ -2948,6 +3125,7 @@ function renderLobby(){
 
   const c = document.getElementById('netCreate');  if(c) c.addEventListener('click', netCreate);
   const q = document.getElementById('netQuick');   if(q) q.addEventListener('click', netQuick);
+  const tn = document.getElementById('netTournament'); if(tn) tn.addEventListener('click', openTourSetup);
   const pr = document.getElementById('netPair');   if(pr) pr.addEventListener('click', netCreatePair);
   const dr = document.getElementById('netDirector'); if(dr) dr.addEventListener('click', netCreateDirector);
   const cp = document.getElementById('netComp');   if(cp) cp.addEventListener('click', openCompSetup);
@@ -2979,9 +3157,70 @@ function netRatedButtonsHtml(info){
     '<button type="button" data-rated="1" class="' + (rated ? 'sel' : '') + '">🏆 Рейтинговая</button>' +
   '</div>';
 }
+function tournamentTrackName(id){
+  const lv = LEVELS.find(l => l.raceId === id);
+  return lv ? lv.name : String(id || '—');
+}
+function tournamentStandingsPanelHtml(state){
+  const rows = state && Array.isArray(state.standings) ? state.standings : [];
+  if(!rows.length) return '<p class="net-step">Зачёт появится после первого заезда.</p>';
+  return '<div class="net-players">' + rows.map((r, i) =>
+    '<div class="net-player"><span>' + (i + 1) + '. ' + escapeHtml(r.name || 'Участник') + '</span><em>' +
+      Number(r.points || 0) + ' очк.' + (Number(r.wins || 0) ? ' · ' + Number(r.wins) + ' поб.' : '') + '</em></div>').join('') + '</div>';
+}
+function tournamentPhaseText(state, cfg){
+  const phase = state && state.phase || 'prep';
+  const round = Number(state && state.round) || 0;
+  const total = Math.max(1, Number(cfg && cfg.rounds) || 1);
+  if(phase === 'prep') return 'Готов к старту · заездов: ' + total;
+  if(phase === 'racing') return 'Заезд ' + round + ' из ' + total + ' · ' + tournamentTrackName(state.track);
+  if(phase === 'finished') return 'Турнир завершён';
+  return 'Заезд ' + round + ' завершён · ожидание следующего';
+}
+function tournamentControlsHtml(info, isHost, state){
+  const cfg = (info.params && info.params.tournament) || {};
+  const phase = (state && state.phase) || 'prep';
+  const round = Number(state && state.round) || 0;
+  const total = Math.max(1, Number(cfg.rounds) || 1);
+  const tracks = Array.isArray(cfg.tracks) && cfg.tracks.length ? cfg.tracks : ['utt1'];
+  const peers = [...netRoom.peers.values()];
+  const participants = 1 + peers.length;
+  const openParticipants = 1 + peers.filter(p => p.open).length;
+  let buttons = '';
+  if(isHost){
+    if(phase === 'prep'){
+      buttons = '<button type="button" data-tour="start"' + (openParticipants < 2 || openParticipants < participants ? ' disabled' : '') + '>🚀 Начать турнир</button>';
+    } else if(phase === 'racing'){
+      buttons = '<button type="button" data-tour="finish">🏁 Завершить заезд</button>';
+    } else if(phase === 'between'){
+      const nextTrack = tracks[round % tracks.length] || tracks[0];
+      buttons =
+        '<label class="net-step">Трасса следующего заезда: <select id="tourNextTrack" class="net-name">' +
+          tracks.map(id => '<option value="' + escapeHtml(id) + '"' + (id === nextTrack ? ' selected' : '') + '>' +
+            escapeHtml(tournamentTrackName(id)) + '</option>').join('') +
+        '</select></label>' +
+        '<button type="button" data-tour="next">➡ Следующий заезд</button>';
+    }
+    buttons += ' <button type="button" id="netLeave" class="net-ghost">Выйти</button>';
+  } else {
+    buttons = '<span class="net-step">' + escapeHtml(tournamentPhaseText(state, cfg)) + '</span>' +
+      ' <button type="button" id="netLeave" class="net-ghost">Выйти</button>';
+  }
+  return '<p class="net-h3">Турнир</p>' +
+    '<p class="net-step"><b>' + escapeHtml(tournamentPhaseText(state, cfg)) + '</b>' +
+      ' · участников: ' + participants + ' / ' + (Number(info.max) || 8) + '</p>' +
+    (phase === 'prep'
+      ? '<p class="net-step">Режим: <b>' + (cfg.mode === 'acro' ? 'Acro' : 'Angle') + '</b>, трассы: <b>' +
+          escapeHtml(tracks.map(tournamentTrackName).join(', ')) + '</b>. Турнир тренировочный.</p>'
+      : '') +
+    '<div class="gp-btns net-row">' + buttons + '</div>' +
+    '<p class="net-h3">Общий зачёт</p>' + tournamentStandingsPanelHtml(state);
+}
 function renderRoom(){
   const info = netRoom.info || {};
   const isHost = info.host_user_id === netRoom.selfId;
+  const tournament = netIsTournament();
+  const tourState = netTournamentState();
   const pair = netIsPair();
   const director = netIsDirector();
   const spectate = pair || director;
@@ -3010,7 +3249,9 @@ function renderRoom(){
   }
 
   let controls;
-  if(spectator){
+  if(tournament){
+    controls = tournamentControlsHtml(info, isHost, tourState);
+  } else if(spectator){
     const raceLevels = LEVELS.filter(l => l.race);
     const curRace = (info.params && info.params.race) || '';
     const raceBtns = raceLevels.map(l =>
@@ -3067,8 +3308,10 @@ function renderRoom(){
       '<div class="gp-btns net-row"><button type="button" id="netLeave" class="net-ghost">Выйти из игры</button></div>';
   }
 
-  const place = (spectate ? netRaceName(info.params && info.params.race) : netMapName(info.map)) +
-    ((info.params && info.params.rated) ? ' · рейтинговая' : ' · тренировка');
+  const place = tournament
+    ? ('Турнир · ' + tournamentPhaseText(tourState, info.params && info.params.tournament))
+    : ((spectate ? netRaceName(info.params && info.params.race) : netMapName(info.map)) +
+      ((info.params && info.params.rated) ? ' · рейтинговая' : ' · тренировка'));
   const suffix = pair ? ' · 1×1' : (director ? ' · наблюдатель' : '');
   netStepsEl.innerHTML =
     '<div class="net-player"><span>' + escapeHtml(info.title || 'Игра') + '</span><em>' +
@@ -3078,6 +3321,11 @@ function renderRoom(){
 
   const st = document.getElementById('netStart');  if(st) st.addEventListener('click', hostStart);
   const lv = document.getElementById('netLeave');  if(lv) lv.addEventListener('click', netLeave);
+  netStepsEl.querySelectorAll('button[data-tour]').forEach(b=> b.addEventListener('click', ()=>{
+    if(b.dataset.tour === 'start') tournamentHostStart();
+    else if(b.dataset.tour === 'finish') tournamentFinalizeHeat(true);
+    else if(b.dataset.tour === 'next') tournamentHostNext();
+  }));
   netStepsEl.querySelectorAll('button[data-race]').forEach(b=> b.addEventListener('click', ()=> hostSetRace(b.dataset.race)));
   netStepsEl.querySelectorAll('button[data-map]').forEach(b=> b.addEventListener('click', ()=> hostSetMap(b.dataset.map)));
   netStepsEl.querySelectorAll('button[data-mode]').forEach(b=> b.addEventListener('click', ()=> hostSetMode(b.dataset.mode)));
@@ -3170,7 +3418,10 @@ async function enterRoom(data){
   netRoom.control = {};
   netRoom.appliedMap = '';
   netRoom.appliedMode = '';
-  netRoom.startedSeen = false;
+  /* В уже идущий турнир входят только из стартового состава: не запускаем
+     текущий заезд заново, ждём следующий. */
+  netRoom.startedSeen = !!(data.room && data.room.started
+    && data.room.params && data.room.params.tournament);
   await netLoadIce();            // STUN/TURN до создания соединений
   if(!netRoom.active) return;    // пока ждали — могли выйти
   applyParticipants(data.participants || []);
@@ -3214,6 +3465,8 @@ function netStopWithNotice(text){
 function stopNet(skipRelayLeave){
   if(netKickTimer){ clearTimeout(netKickTimer); netKickTimer = null; }
   if(netRoom.pollTimer){ clearInterval(netRoom.pollTimer); netRoom.pollTimer = null; }
+  if(netRoom.tournamentTimeout){ clearTimeout(netRoom.tournamentTimeout); netRoom.tournamentTimeout = null; }
+  if(netRoom.tournamentFinishTimer){ clearTimeout(netRoom.tournamentFinishTimer); netRoom.tournamentFinishTimer = null; }
   const roomId = netRoom.id;
   for(const id of Array.from(netRoom.peers.keys())) removePeer(id);
   netRoom.pending = [];
@@ -3308,8 +3561,17 @@ function hostControl(patch){
   if('mode' in patch){ info.params = info.params || {}; info.params.mode = patch.mode; }
   if('race' in patch){ info.params = info.params || {}; info.params.race = patch.race; }
   if('rated' in patch){ info.params = info.params || {}; info.params.rated = !!patch.rated; }
+  if('tournament' in patch){ info.params = info.params || {}; info.params.tournament = patch.tournament; }
   if('max' in patch){ info.max = patch.max; netRoom.max = patch.max; }
   if('started' in patch) info.started = !!patch.started;
+  if('tournamentPhase' in patch || 'tournamentRound' in patch){
+    info.params = info.params || {};
+    info.params.tournamentState = info.params.tournamentState || {};
+    if('tournamentPhase' in patch) info.params.tournamentState.phase = patch.tournamentPhase;
+    if('tournamentRound' in patch) info.params.tournamentState.round = Number(patch.tournamentRound) || 0;
+    if('race' in patch) info.params.tournamentState.track = patch.race;
+    info.params.tournamentState.updatedAt = Date.now();
+  }
   if(NET_RELAY){
     relaySend(Object.assign({ t:'control' }, patch));
   } else {
@@ -3330,6 +3592,10 @@ function hostSetMax(max){
   hostControl({ max });
 }
 function hostStart(){
+  if(netIsTournament()){
+    tournamentHostStart();
+    return;
+  }
   /* Комната с наблюдателем: старт, когда подключены минимум двое гонщиков
      и все, кто уже в комнате, успели соединиться. */
   if(netIsSpectate() && netRoom.info && !netRoom.info.started){
@@ -3349,7 +3615,7 @@ function hostStart(){
 }
 /* Перезапуск идущей/завершённой сетевой гонки — только хост. */
 function netRestartRace(){
-  if(netIsComp()) return;
+  if(netIsComp() || netIsTournament()) return;
   if(!netRoom.active || !netRoom.info || !netRoom.info.started) return;
   if(!netRaceIsHost()) return;
   netRaceReset();
@@ -3426,10 +3692,23 @@ function applyNetGame(force){
     if(!loadedNow){ loadLevel(currentLevelIndex); netPlaceLocalAtSpawn(); }   /* чистый старт */
     if(netModalEl.classList.contains('show')) closeNetModal();
     netUpdateSpectator();
-    netRaceBegin();
+    if(netIsTournament()){
+      const st = netTournamentState() || {};
+      if(st.phase === 'racing') netRaceBegin();
+      else tournamentApplyState(st);
+    } else {
+      netRaceBegin();
+    }
   }
   netEnsureTrack(info);
   netUpdateSpectator();
+  if(netIsTournament()){
+    const st = netTournamentState();
+    if(st && st.phase){
+      const key = String(st.phase) + ':' + String(st.round || 0);
+      if(netRoom.tournamentShownKey !== key) tournamentApplyState(st);
+    }
+  }
 }
 
 /* Поставить местный дрон в персональную точку спавна (не в общий ноль). */
@@ -3530,19 +3809,30 @@ function netRaceGo(){
   if(netRaceIsHost()) netBroadcast({ t:'go', sec: netRace.countdown });
   renderCountdown();
 }
-/* Полный перезапуск гонки (по кнопке хоста). */
-function netRaceReset(){
+/* Полный перезапуск гонки (по кнопке хоста). raceId — трасса следующего
+   заезда турнира; без него остаёмся на текущем уровне. */
+function netRaceReset(raceId){
   netRace.results.clear(); netRace.ready.clear();
   netRace.selfFailed = false;
   netRace.startedAt = 0;
   netRace.spectatorResultShown = false;
   if(overlayEl && overlayEl.classList.contains('show')) hideOverlay();
-  loadLevel(currentLevelIndex);
+  let li = currentLevelIndex;
+  if(raceId){
+    if(netRoom.info && netRoom.info.params) netRoom.info.params.race = raceId;
+    const found = LEVELS.findIndex(l => l.raceId === raceId);
+    if(found >= 0) li = found;
+  }
+  loadLevel(li);
   netPlaceLocalAtSpawn();
   netUpdateSpectator();
   netRaceBegin();
 }
 function netRaceHandle(fromId, m){
+  if(m.t === 'tournament'){
+    tournamentApplyState(m.state);
+    return;
+  }
   if(netIsComp()){
     if(m.t === 'race' && compIsAdminPage()){
       netRace.results.set(Number(fromId), {
@@ -3572,7 +3862,7 @@ function netRaceHandle(fromId, m){
     }
     return;
   }
-  if(m.t === 'reset'){ netRaceReset(); return; }
+  if(m.t === 'reset'){ netRaceReset(m.race); return; }
   if(m.t === 'race'){
     netRace.results.set(Number(fromId), {
       name: String(m.name || 'Пилот').slice(0, 24),
@@ -3585,7 +3875,8 @@ function netRaceHandle(fromId, m){
     updateRaceBoard();
     if(netRace.phase === 'done') renderRaceResult();
     netSpectatorMaybeResult();
-    netTryReportRace(false);
+    if(netIsTournament()) tournamentCheckAllDone();
+    else netTryReportRace(false);
     return;
   }
 }
@@ -3596,10 +3887,11 @@ function netRaceSendState(force){
   if(!force && now - netRace.lastSent < 300) return;
   netRace.lastSent = now;
   const ended = !!(levelState && levelState.done);
-  const done = ended && !netRace.selfFailed;
+  const failed = !!netRace.selfFailed;
+  const done = ended && !failed;
   const time = levelState ? levelState.elapsed : 0;
   const rec = { name: netRoom.selfName, prog: levelState ? levelState.progress : 0, time,
-                done, failed: ended && netRace.selfFailed, fin: done ? time : null };
+                done, failed, fin: done ? time : null };
   netRace.results.set(netRoom.selfId, rec);
   netBroadcast(Object.assign({ t:'race' }, rec));
   updateRaceBoard();
@@ -3627,7 +3919,7 @@ function netRaceReportRacers(){
 /* Итоговая таблица рейтинговой/тренировочной гонки — только на сайте,
    от имени хоста. Сервер сам проверяет комнату и пересчитывает места. */
 function netTryReportRace(force){
-  if(netIsComp()) return;
+  if(netIsComp() || netIsTournament()) return;
   if(!netRace.active) return;
   if(!netRaceIsHost() || !netRoom.info || !netRoom.info.started) return;
   const race = (netRoom.info.params && netRoom.info.params.race)
@@ -3685,6 +3977,290 @@ function netTryReportRace(force){
     if(!res.ok) netRace.reportedKey = '';
   }).catch(() => { netRace.reportedKey = ''; });
 }
+/* ---------- сайтовый турнир: заезды, очки и общий зачёт ---------- */
+function tournamentRoster(){
+  const p = netRoom.info && netRoom.info.params;
+  const roster = p && Array.isArray(p.roster) ? p.roster : null;
+  if(roster && roster.length){
+    const out = [];
+    const seen = new Set();
+    for(const r of roster){
+      const id = Number(r && (r.user_id != null ? r.user_id : r.id));
+      if(!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, name: String((r && r.name) || 'Участник').slice(0, 60) });
+    }
+    if(out.length) return out;
+  }
+  const out = [{ id: Number(netRoom.selfId), name: netRoom.selfName || 'Я' }];
+  for(const p of netRoom.peers.values()){
+    const id = Number(p.userId);
+    if(!id || id === out[0].id) continue;
+    out.push({ id, name: String(p.name || 'Пилот').slice(0, 60) });
+  }
+  return out;
+}
+function tournamentCurrentRows(force){
+  const roster = tournamentRoster();
+  const rows = roster.map(p => {
+    const r = netRace.results.get(p.id);
+    if(!r){
+      return { user_id: p.id, name: p.name, place: 0, fin: null, time: 0, prog: 0,
+        done: false, failed: !!force };
+    }
+    return {
+      user_id: p.id,
+      name: p.name,
+      place: 0,
+      fin: r.fin != null ? Number(r.fin) : null,
+      time: Number(r.time) || 0,
+      prog: Number(r.prog) || 0,
+      done: !!r.done,
+      failed: !!r.failed || (!!force && !r.done),
+    };
+  });
+  rows.sort((a, b) => {
+    if(a.done !== b.done) return a.done ? -1 : 1;
+    if(a.done) return (a.fin || 0) - (b.fin || 0);
+    if(a.failed !== b.failed) return a.failed ? 1 : -1;
+    return b.prog - a.prog;
+  });
+  rows.forEach((r, i) => { r.place = i + 1; });
+  return rows;
+}
+function tournamentArmTimeout(){
+  if(netRoom.tournamentTimeout) clearTimeout(netRoom.tournamentTimeout);
+  const lv = LEVELS[currentLevelIndex] || {};
+  const limit = Number(lv.timeLimit) || 180;
+  netRoom.tournamentTimeout = setTimeout(()=>{
+    netRoom.tournamentTimeout = null;
+    if(netIsTournament() && netRaceIsHost() && (netTournamentState() || {}).phase === 'racing'){
+      tournamentFinalizeHeat(true);
+    }
+  }, (limit + 25) * 1000);
+}
+function tournamentCheckAllDone(){
+  if(!netIsTournament() || !netRaceIsHost() || netRoom.tournamentFinishing) return;
+  const state = netTournamentState() || {};
+  if(state.phase !== 'racing') return;
+  const rows = tournamentCurrentRows(false);
+  if(rows.length < 2) return;
+  if(rows.every(r => r.done || r.failed)){
+    if(netRoom.tournamentFinishTimer) clearTimeout(netRoom.tournamentFinishTimer);
+    netRoom.tournamentFinishTimer = setTimeout(()=>{
+      netRoom.tournamentFinishTimer = null;
+      tournamentFinalizeHeat(false);
+    }, 600);
+  }
+}
+function showTournamentWait(failed){
+  const state = netTournamentState() || {};
+  if(state.phase && state.phase !== 'racing') return;
+  const cfg = netTournamentCfg() || {};
+  const round = Number(state.round) || 0;
+  const total = Math.max(1, Number(cfg.rounds) || 1);
+  const host = netRaceIsHost();
+  overlayEl.innerHTML = '<div class="card"><h2>' + (failed ? 'Сход' : 'Финиш!') + '</h2>' +
+    '<p>' + (failed ? 'Заезд засчитан как сход.' : 'Ждём остальных участников.') +
+      ' Заезд ' + round + ' из ' + total + '.</p>' +
+    (host ? '<div class="btns"><button class="primary" data-action="tour-finish">Завершить заезд</button>' +
+      '<button data-action="tour-leave">Выйти</button></div>' : '<p>Ждём организатора…</p>') +
+    '</div>';
+  overlayEl.classList.add('show');
+  makeCollapsible(overlayEl);
+  paused = true;
+}
+function tournamentLocalFinish(failed){
+  netRoom.tournamentSelfDone = true;
+  netRace.selfFailed = !!failed;
+  if(netRaceIsHost()) tournamentCheckAllDone();
+  showTournamentWait(failed);
+}
+function tournamentHeatRowsHtml(state){
+  const round = Number(state && state.round) || 0;
+  const heat = state && state.heats && state.heats[String(round)];
+  const rows = heat && Array.isArray(heat.rows) ? heat.rows : [];
+  if(!rows.length) return '<p class="net-step">Результаты заезда ещё не готовы.</p>';
+  return '<div class="results">' + rows.map(r => {
+    const status = r.done
+      ? ((Number(r.fin != null ? r.fin : r.time) || 0).toFixed(2) + ' с')
+      : 'сход';
+    return '<div class="res-row' + (Number(r.user_id) === Number(netRoom.selfId) ? ' me' : '') + '">' +
+      '<b>' + (Number(r.place) || '—') + '</b> <span>' + escapeHtml(r.name || 'Участник') + '</span>' +
+      ' <em>' + status + ' · ' + Number(r.points || 0) + ' очк.</em></div>';
+  }).join('') + '</div>';
+}
+function tournamentStandingsHtml(state){
+  const rows = state && Array.isArray(state.standings) ? state.standings : [];
+  if(!rows.length) return '<p class="net-step">Зачёт появится после первого заезда.</p>';
+  return '<div class="results">' + rows.map((r, i) =>
+    '<div class="res-row' + (Number(r.user_id) === Number(netRoom.selfId) ? ' me' : '') + '">' +
+      '<b>' + (i + 1) + '</b> <span>' + escapeHtml(r.name || 'Участник') + '</span>' +
+      ' <em>' + Number(r.points || 0) + ' очк.' +
+      (Number(r.wins || 0) ? ' · ' + Number(r.wins) + ' поб.' : '') + '</em></div>').join('') + '</div>';
+}
+function showTournamentResult(state){
+  if(!state) return;
+  const cfg = netTournamentCfg() || {};
+  const final = state.phase === 'finished';
+  const round = Number(state.round) || 0;
+  const total = Math.max(1, Number(cfg.rounds) || 1);
+  const host = netRaceIsHost();
+  const heat = state.heats && state.heats[String(round)];
+  const tracks = Array.isArray(cfg.tracks) && cfg.tracks.length ? cfg.tracks : ['utt1'];
+  const nextTrack = tracks[round % tracks.length] || tracks[0];
+  overlayEl.innerHTML = '<div class="card"><h2>' + (final ? 'Турнир завершён' : 'Заезд ' + round + ' завершён') + '</h2>' +
+    (heat && heat.track ? '<p>' + escapeHtml(tournamentTrackName(heat.track)) + '</p>' : '') +
+    '<h3>Результаты заезда</h3>' + tournamentHeatRowsHtml(state) +
+    '<h3>Общий зачёт' + (final ? '' : ' · заезд ' + round + ' из ' + total) + '</h3>' +
+    tournamentStandingsHtml(state) +
+    (host && !final
+      ? '<label class="net-step">Трасса следующего заезда: <select id="tourNextTrackResult" class="net-name">' +
+          tracks.map(id => '<option value="' + escapeHtml(id) + '"' + (id === nextTrack ? ' selected' : '') + '>' +
+            escapeHtml(tournamentTrackName(id)) + '</option>').join('') +
+        '</select></label>'
+      : '') +
+    '<div class="btns">' +
+      (host && !final ? '<button class="primary" data-action="tour-next">Следующий заезд</button>' : '') +
+      '<button data-action="tour-leave">' + (final ? 'В лобби' : 'Выйти из турнира') + '</button>' +
+    '</div>' +
+    (!host && !final ? '<p>Следующий заезд запускает организатор.</p>' : '') +
+    '</div>';
+  overlayEl.classList.add('show');
+  makeCollapsible(overlayEl);
+  paused = true;
+}
+function tournamentApplyState(state){
+  if(!state || !netIsTournament()) return;
+  const prevState = netTournamentState();
+  if(prevState && Number(prevState.round || 0) > Number(state.round || 0)) return;
+  if(prevState && prevState.phase !== 'racing' && state.phase === 'racing'
+    && Number(prevState.round || 0) === Number(state.round || 0)) return;
+  if(netRoom.info){
+    netRoom.info.params = netRoom.info.params || {};
+    netRoom.info.params.tournamentState = state;
+  }
+  const key = String(state.phase || '') + ':' + String(Number(state.round) || 0);
+  if(state.phase === 'racing'){
+    if(netRoom.tournamentShownKey !== key){
+      const prev = netRoom.tournamentShownKey;
+      netRoom.tournamentShownKey = key;
+      netRoom.tournamentSelfDone = false;
+      if(overlayEl && overlayEl.classList.contains('show')) hideOverlay();
+      /* Если сообщение reset потерялось, гость всё равно начнёт новый заезд. */
+      if(prev && !netRaceIsHost() && netRoom.startedSeen && !netRace.active) netRaceBegin();
+    }
+  } else if(state.phase === 'between' || state.phase === 'finished'){
+    if(netRoom.tournamentShownKey !== key){
+      netRoom.tournamentShownKey = key;
+      netRaceStop();
+      showTournamentResult(state);
+    }
+  }
+  if(netModalEl && netModalEl.classList.contains('show')) renderNetBody();
+}
+function tournamentHostStart(){
+  if(!netIsTournament() || !netRaceIsHost()) return;
+  const state = netTournamentState() || {};
+  if(state.phase && state.phase !== 'prep') return;
+  const cfg = netTournamentCfg() || {};
+  const roster = tournamentRoster();
+  const peers = [...netRoom.peers.values()];
+  const open = peers.filter(p => p.open).length;
+  if(roster.length < 2 || open + 1 < 2 || open < peers.length){
+    netSetStatus('⚠ Нужно минимум два подключённых участника', false);
+    renderNetBody();
+    return;
+  }
+  const tracks = Array.isArray(cfg.tracks) && cfg.tracks.length ? cfg.tracks : ['utt1'];
+  const track = tracks[0] || 'utt1';
+  const next = Object.assign({}, state, {
+    phase: 'racing', round: 1, track, startedAt: Date.now(), updatedAt: Date.now(),
+  });
+  if(netRoom.info){
+    netRoom.info.params = netRoom.info.params || {};
+    netRoom.info.params.tournamentState = next;
+  }
+  netRoom.tournamentSelfDone = false;
+  netRoom.tournamentShownKey = '';
+  hostControl({ started: true, race: track, tournamentRound: 1, tournamentPhase: 'racing' });
+  netBroadcast({ t: 'tournament', state: next });
+  if(!netRace.active) netRaceBegin();
+  tournamentArmTimeout();
+  renderNetBody();
+}
+function tournamentHostNext(){
+  if(!netIsTournament() || !netRaceIsHost()) return;
+  const state = netTournamentState() || {};
+  if(state.phase !== 'between') return;
+  const cfg = netTournamentCfg() || {};
+  const total = Math.max(1, Number(cfg.rounds) || 1);
+  const nextRound = (Number(state.round) || 0) + 1;
+  if(nextRound > total) return;
+  const tracks = Array.isArray(cfg.tracks) && cfg.tracks.length ? cfg.tracks : ['utt1'];
+  let track = tracks[(nextRound - 1) % tracks.length] || tracks[0];
+  const sel = document.getElementById('tourNextTrackResult') || document.getElementById('tourNextTrack');
+  if(sel && sel.value) track = sel.value;
+  const next = Object.assign({}, state, {
+    phase: 'racing', round: nextRound, track, startedAt: Date.now(), updatedAt: Date.now(),
+  });
+  if(netRoom.info){
+    netRoom.info.params = netRoom.info.params || {};
+    netRoom.info.params.tournamentState = next;
+  }
+  netRoom.tournamentSelfDone = false;
+  netRoom.tournamentShownKey = '';
+  if(netRoom.tournamentTimeout){ clearTimeout(netRoom.tournamentTimeout); netRoom.tournamentTimeout = null; }
+  hideOverlay();
+  paused = false;
+  hostControl({ race: track, tournamentRound: nextRound, tournamentPhase: 'racing' });
+  netBroadcast({ t: 'tournament', state: next });
+  netRaceReset(track);
+  netBroadcast({ t: 'reset', race: track });
+  tournamentArmTimeout();
+  renderNetBody();
+}
+async function tournamentFinalizeHeat(force){
+  if(!netIsTournament() || !netRaceIsHost() || netRoom.tournamentFinishing) return;
+  const state = netTournamentState() || {};
+  if(state.phase !== 'racing') return;
+  const round = Number(state.round) || 0;
+  if(!round) return;
+  const rows = tournamentCurrentRows(!!force);
+  const allDone = rows.length > 1 && rows.every(r => r.done || r.failed);
+  if(!force && !allDone) return;
+  netRoom.tournamentFinishing = true;
+  if(netRoom.tournamentTimeout){ clearTimeout(netRoom.tournamentTimeout); netRoom.tournamentTimeout = null; }
+  if(netRoom.tournamentFinishTimer){ clearTimeout(netRoom.tournamentFinishTimer); netRoom.tournamentFinishTimer = null; }
+  const cfg = netTournamentCfg() || {};
+  const track = state.track || netInfoRaceId(netRoom.info) || (cfg.tracks && cfg.tracks[0]) || 'utt1';
+  try{
+    const res = await fetch('/api/results/report.php', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        room_id: Number(netRoom.info && netRoom.info.id),
+        track,
+        tournamentRound: round,
+        rows,
+      }),
+    });
+    let data = {};
+    try{ data = await res.json(); }catch(_){}
+    if(!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    if(data.tournamentState){
+      tournamentApplyState(data.tournamentState);
+      netBroadcast({ t: 'tournament', state: data.tournamentState });
+    }
+  }catch(err){
+    netSetStatus('⚠ Не удалось сохранить заезд: ' + (err && err.message ? err.message : 'ошибка сети'), false);
+    renderNetBody();
+  }finally{
+    netRoom.tournamentFinishing = false;
+  }
+}
+
 function netRaceRowHtml(r, i, total, result){
   const status = r.done ? (r.fin || 0).toFixed(result ? 2 : 1) + ' с'
                : r.failed ? 'сход'
@@ -3896,7 +4472,7 @@ function wirePeerChannel(p, dc){
       }else if(m.t === 'st'){
         p.targetPos.set(m.p[0], m.p[1], m.p[2]);
         p.targetQuat.set(m.q[0], m.q[1], m.q[2], m.q[3]);
-      }else if(m.t === 'ready' || m.t === 'go' || m.t === 'reset' || m.t === 'race'){
+      }else if(m.t === 'ready' || m.t === 'go' || m.t === 'reset' || m.t === 'race' || m.t === 'tournament'){
         netRaceHandle(p.userId, m);
       }
     }catch(_){}
@@ -4774,6 +5350,7 @@ let compNoticeTimer = null;
 let compRenderedKey = '';
 let compDraftName = '';
 let compDraftClass = '';
+let compDraftRosterSid = 0;
 
 function compTrackIndex(track){
   const i = LEVELS.findIndex(l => l.raceId === track);
@@ -4913,8 +5490,37 @@ function compNextTrackSelectHtml(c, viewOnly){
     '<span class="cp-muted">Можно менять перед каждым заездом · сейчас ' +
       escapeHtml(compHeatTrackName(c, heat)) + '</span></div>';
 }
+function compRosterEntry(c, sid){
+  const id = Number(sid) || 0;
+  if(!id || !c || !Array.isArray(c.roster)) return null;
+  return c.roster.find(s => Number(s.id) === id) || null;
+}
+function compRosterOptionsHtml(c){
+  const students = new Set(((c && c.students) || []).map(s => Number(s.id)));
+  const list = ((c && c.roster) || [])
+    .filter(s => !students.has(Number(s.id)))
+    .sort((a, b) => String(a.className || '').localeCompare(String(b.className || ''), 'ru')
+      || String(a.name || '').localeCompare(String(b.name || ''), 'ru'));
+  if(!list.length) return '';
+  const groups = new Map();
+  for(const s of list){
+    const key = s.className || 'Без класса';
+    if(!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  return Array.from(groups.entries()).map(([cls, rows]) =>
+    '<optgroup label="' + escapeHtml(cls) + '">' +
+      rows.map(s => '<option value="' + Number(s.id) + '"' +
+        (Number(s.id) === Number(compDraftRosterSid) ? ' selected' : '') + '>' +
+        escapeHtml(s.name) + '</option>').join('') +
+    '</optgroup>').join('');
+}
 function compRosterHtml(c, viewOnly){
   const students = (c && c.students) || [];
+  const rosterOptions = viewOnly ? '' : compRosterOptionsHtml(c);
+  const selectedRoster = viewOnly ? null : compRosterEntry(c, compDraftRosterSid);
+  const nameValue = selectedRoster ? selectedRoster.name : compDraftName;
+  const classValue = selectedRoster ? (selectedRoster.className || '') : compDraftClass;
   const rows = students.map(s =>
     '<div class="cp-roster-row">' +
       '<span>' + escapeHtml(s.name) +
@@ -4929,14 +5535,22 @@ function compRosterHtml(c, viewOnly){
     (viewOnly
       ? '<p class="cp-hint">Состав участников меняет организатор между заездами.</p>'
       : '<div class="cp-roster-add">' +
+          (rosterOptions
+            ? '<select id="cpNewFromRoster" title="Выбрать ученика из auth-web">' +
+                '<option value="0">— из списка auth-web —</option>' + rosterOptions + '</select>' +
+              '<span class="cp-muted">или</span>'
+            : '') +
           '<input id="cpNewStudent" type="text" maxlength="60" placeholder="Фамилия и имя" value="' +
-            escapeHtml(compDraftName) + '">' +
+            escapeHtml(nameValue) + '"' + (selectedRoster ? ' disabled title="Выбран ученик из auth-web"' : '') + '>' +
           '<input id="cpNewClass" type="text" maxlength="60" placeholder="Класс (необязательно)" value="' +
-            escapeHtml(compDraftClass) + '">' +
+            escapeHtml(classValue) + '"' + (selectedRoster ? ' disabled' : '') + '>' +
           '<button type="button" data-comp="add-student">＋ Добавить</button>' +
         '</div>' +
-        '<p class="cp-hint">Новый участник попадёт в ещё не сыгранные заезды. Удалённый исчезнет из ' +
-          'будущих заездов; уже сыгранные результаты остаются в истории и на сайте.</p>') +
+        '<p class="cp-hint">' +
+          (rosterOptions
+            ? 'Выберите ученика из списка auth-web (загружен при создании турнира) или введите произвольное имя. '
+            : 'Список auth-web не передан — можно ввести произвольное имя. ') +
+          'Новый участник попадёт в ещё не сыгранные заезды; уже сыгранные результаты остаются в истории.</p>') +
     '</details>';
 }
 function compStationPickerHtml(c){
@@ -5594,14 +6208,21 @@ function compAdminClick(e){
     compPrepEl.querySelectorAll('input[data-admin-station]').forEach(cb => { cb.checked = false; });
   }
   else if(action === 'add-student'){
-    const nameEl = compPrepEl.querySelector('#cpNewStudent');
-    const classEl = compPrepEl.querySelector('#cpNewClass');
-    const name = String((nameEl && nameEl.value) || compDraftName || '').trim();
-    const className = String((classEl && classEl.value) || compDraftClass || '').trim();
-    if(!name){ compAdminNotice('Укажите имя участника.', false); return; }
-    relaySend({ t:'comp_add_student', name, className });
+    const rosterEl = compPrepEl.querySelector('#cpNewFromRoster');
+    const rosterSid = Number(rosterEl && rosterEl.value) || 0;
+    if(rosterSid){
+      relaySend({ t:'comp_add_student', sid: rosterSid });
+    } else {
+      const nameEl = compPrepEl.querySelector('#cpNewStudent');
+      const classEl = compPrepEl.querySelector('#cpNewClass');
+      const name = String((nameEl && nameEl.value) || compDraftName || '').trim();
+      const className = String((classEl && classEl.value) || compDraftClass || '').trim();
+      if(!name){ compAdminNotice('Выберите ученика из auth-web или укажите имя.', false); return; }
+      relaySend({ t:'comp_add_student', name, className });
+    }
     compDraftName = '';
     compDraftClass = '';
+    compDraftRosterSid = 0;
     compRenderedKey = '';
     compAdminRender(netRoom.comp, netRoom.compSelf);
   }
@@ -5633,6 +6254,24 @@ function compAdminClick(e){
 }
 function compAdminChange(e){
   if(compViewOnly()) return;
+  if(e.target && e.target.id === 'cpNewFromRoster'){
+    const sid = Number(e.target.value) || 0;
+    compDraftRosterSid = sid;
+    const entry = compRosterEntry(netRoom.comp, sid);
+    const nameEl = compPrepEl.querySelector('#cpNewStudent');
+    const classEl = compPrepEl.querySelector('#cpNewClass');
+    compDraftName = '';
+    compDraftClass = '';
+    if(nameEl){
+      nameEl.disabled = !!entry;
+      nameEl.value = entry ? entry.name : '';
+    }
+    if(classEl){
+      classEl.disabled = !!entry;
+      classEl.value = entry ? (entry.className || '') : '';
+    }
+    return;
+  }
   if(e.target && e.target.id === 'cpTrack'){
     relaySend({ t:'comp_set_track', track: e.target.value });
     compNotice = '';
@@ -8753,6 +9392,7 @@ function completeLevel(){
   if(netRace.active){
     netRaceSendState(true);
     if(netIsComp()){ compLocalFinish(false); return; }
+    if(netIsTournament()){ tournamentLocalFinish(false); return; }
     showRaceResult(); return;
   }
   const lv = LEVELS[currentLevelIndex];
@@ -8775,7 +9415,7 @@ function completeLevel(){
 function failLevel(reason){
   levelState.done = true;
   guideArrow.visible = false;
-  if(netRace.active){ netRace.selfFailed = true; netRaceSendState(true); if(netIsComp()){ compLocalFinish(true); return; } showRaceResult(); return; }
+  if(netRace.active){ netRace.selfFailed = true; netRaceSendState(true); if(netIsComp()){ compLocalFinish(true); return; } if(netIsTournament()){ tournamentLocalFinish(true); return; } showRaceResult(); return; }
   showOverlay(`
     <div class="card">
       <h2>Не получилось</h2>
@@ -8795,6 +9435,9 @@ overlayEl.addEventListener('click', e=>{
   else if(a === 'close') hideOverlay();
   else if(a === 'restart'){ netRestartRace(); }
   else if(a === 'leave'){ hideOverlay(); netLeave(); }
+  else if(a === 'tour-next'){ tournamentHostNext(); }
+  else if(a === 'tour-finish'){ tournamentFinalizeHeat(true); }
+  else if(a === 'tour-leave'){ hideOverlay(); netLeave(); }
   else if(a === 'menu'){ hideOverlay(); openLevelMenu(); }
 });
 

@@ -74,6 +74,7 @@ function stationSortKey(id) {
 }
 const COMP_MAX = 6;                 // одновременно в заезде
 const COMP_STUDENTS_MAX = 64;       // предохранитель для класса
+const COMP_ROSTER_MAX = 120;        // список auth-web для добавления между заездами
 const COMP_CAMERA_PICK_MS = 10000;  // выбор камеры (C) перед отсчётом
 const COMP_COUNTDOWN_MS = 5000;     // общий отсчёт до старта
 const COMP_NAME_MAX = 60;
@@ -109,6 +110,27 @@ function compTrackPool() {
   const list = compSanitizeTracks(comp.tracks);
   if (!list.length && sanitizeRace(comp.track)) list.push(comp.track);
   return list;
+}
+/* Список auth-web, переданный сайтом при создании турнира: из него
+   администратор может добавлять участников между заездами. */
+function compSanitizeRoster(raw) {
+  const out = [];
+  const seen = new Set();
+  for (const item of (Array.isArray(raw) ? raw : [])) {
+    if (!item || typeof item !== 'object') continue;
+    const id = Number(item.id);
+    if (!Number.isFinite(id) || id === 0 || seen.has(id)) continue;
+    const name = sanitizeName(item.name, COMP_NAME_MAX);
+    if (!name) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      className: sanitizeName(item.className || item.class_name || '', 60),
+    });
+    if (out.length >= COMP_ROSTER_MAX) break;
+  }
+  return out;
 }
 const COMP_TIMEOUT = {             // страховка на случай «зависшего» заезда
   utt1: 130000, utt2: 110000, utt5: 120000, utt4: 120000,
@@ -254,6 +276,11 @@ function compStateSnapshot() {
         name: String(s.name),
         className: String(s.className || ''),
       })),
+      roster: (comp.roster || []).map((s) => ({
+        id: Number(s.id),
+        name: String(s.name),
+        className: String(s.className || ''),
+      })),
       removedStudents: (comp.removedStudents || []).map((s) => ({
         id: Number(s.id),
         name: String(s.name),
@@ -363,6 +390,7 @@ function compRestoreState() {
     removedSeen.add(id);
     removedStudents.push({ id, name, className: sanitizeName(s.className || s.class_name || '', 60) });
   }
+  const roster = compSanitizeRoster(saved.roster);
 
   const rounds = [];
   let maxHeatId = 0;
@@ -471,6 +499,7 @@ function compRestoreState() {
     heatSize,
     students,
     removedStudents,
+    roster,
     rounds,
     seatMap: {},
     currentHeatId: Number(saved.currentHeatId) || 0,
@@ -1443,6 +1472,11 @@ function compPublic() {
       name: s.name,
       className: s.className || '',
     })),
+    roster: (comp.roster || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      className: s.className || '',
+    })),
     ratingTop: results.ratingTop(10),
     currentHeat: compHeatPublic(current || active),
     activeHeat: compHeatPublic(active),
@@ -1787,6 +1821,7 @@ function compCreate(adminClient, msg) {
     return;
   }
   const track = sanitizeRace(msg.track) || 'utt1';
+  const roster = compSanitizeRoster(msg.roster);
   /* Для «накопления очков» можно выбрать несколько трасс: каждая гонка
      получит случайную из них. В остальных форматах трасса одна. */
   let tracks = compSanitizeTracks(msg.tracks);
@@ -1815,6 +1850,7 @@ function compCreate(adminClient, msg) {
     heatSize,
     students,
     removedStudents: [],
+    roster,
     rounds: [],
     seatMap: {},
     currentHeatId: 0,
@@ -2151,14 +2187,46 @@ function compAddStudent(adminClient, msg) {
     });
     return;
   }
-  const name = sanitizeName(msg && msg.name, COMP_NAME_MAX);
-  if (!name) {
-    send(adminClient.ws, {
-      t: 'error',
-      code: 'comp_students',
-      message: 'Укажите имя участника',
-    });
-    return;
+  const rosterSid = Number(msg && msg.sid) || 0;
+  let newStudent = null;
+  if (rosterSid) {
+    const entry = (comp.roster || []).find((s) => Number(s.id) === rosterSid);
+    if (!entry) {
+      send(adminClient.ws, {
+        t: 'error',
+        code: 'comp_students',
+        message: 'Ученик не найден в списке auth-web',
+      });
+      return;
+    }
+    if (comp.students.some((s) => Number(s.id) === rosterSid)) {
+      send(adminClient.ws, {
+        t: 'error',
+        code: 'comp_students',
+        message: 'Этот ученик уже участвует в соревновании',
+      });
+      return;
+    }
+    newStudent = {
+      id: rosterSid,
+      name: entry.name,
+      className: entry.className || comp.className || '',
+    };
+  } else {
+    const name = sanitizeName(msg && msg.name, COMP_NAME_MAX);
+    if (!name) {
+      send(adminClient.ws, {
+        t: 'error',
+        code: 'comp_students',
+        message: 'Выберите ученика из auth-web или укажите имя',
+      });
+      return;
+    }
+    newStudent = {
+      id: compNewStudentId(),
+      name,
+      className: sanitizeName(msg && msg.className, 60) || comp.className || '',
+    };
   }
   if (comp.students.length >= COMP_STUDENTS_MAX) {
     send(adminClient.ws, {
@@ -2207,9 +2275,8 @@ function compAddStudent(adminClient, msg) {
     targets.push({ heat });
   }
 
-  const sid = compNewStudentId();
-  const className = sanitizeName(msg && msg.className, 60) || comp.className || '';
-  comp.students.push({ id: sid, name, className });
+  const sid = newStudent.id;
+  comp.students.push(newStudent);
   /* Заезд может подрасти вместе с числом участников (в пределах числа ПК). */
   const seats = (Array.isArray(comp.stationIds) && comp.stationIds.length
     ? comp.stationIds : STATIONS).length;

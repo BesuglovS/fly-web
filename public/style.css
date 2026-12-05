@@ -640,6 +640,7 @@
   #compPrep .cp-roster-del:hover{background:rgba(255,92,77,.18);color:#ffd8d4}
   #compPrep .cp-roster-add{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:8px}
   #compPrep .cp-roster-add input{flex:1;min-width:140px}
+  #compPrep .cp-roster-add select{flex:1;min-width:190px}
   #compPrep .cp-track{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:12px;font-size:12px;color:#b9cde4}
   #compPrep select,#compPrep input:not([type=checkbox]):not([type=radio]){background:#0e1622;color:#eaf6ff;border:1px solid rgba(159,208,255,.4);
     border-radius:7px;padding:5px 7px;font-size:12px;min-width:150px}

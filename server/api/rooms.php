@@ -46,6 +46,10 @@ $rooms = FlyDb::immediateTxn($db, function (PDO $db): array {
         }
         $nameStmt->execute([(int) $row['host_user_id']]);
         $params = json_decode((string) $row['params'], true);
+        if (is_array($params) && !empty($params['tournament'])) {
+            // В лобби достаточно настроек; зачёт и снимок состава — только в комнате.
+            unset($params['tournamentState'], $params['roster']);
+        }
         $out[] = [
             'id' => (int) $row['id'],
             'title' => (string) $row['title'],

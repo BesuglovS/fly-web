@@ -24,6 +24,11 @@ const FLY_PAIR_MAX      = 3;                   // парная гонка: на�
 const FLY_DIRECTOR_MAX  = 7;                   // гонка с наблюдателем: админ + до 6 гонщиков
 const FLY_DIRECTOR_RACERS = 6;
 const FLY_RACES         = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village', 'quarry', 'port', 'alpine'];
+/* Турнир на сайте (без релея): серия заездов с очками среди вошедших
+   пользователей. Потолок — размер WebRTC-mesh, 8 человек. */
+const FLY_TOURNAMENT_MAX        = 8;
+const FLY_TOURNAMENT_ROUNDS_MAX = 8;
+const FLY_TOURNAMENT_POINTS     = [25, 22, 20, 18, 16, 15, 14, 13];
 const FLY_SDP_MAX_BYTES = 32768;
 const FLY_NAME_MAX      = 60;
 const FLY_POLL_WINDOW   = 60;   // окно rate-limit, сек
@@ -177,6 +182,176 @@ function flySanitizeTitle(?string $title): string
 {
     $title = preg_replace('/[\x00-\x1F\x7F]/u', '', (string) $title) ?? '';
     return mb_substr(trim($title), 0, 60);
+}
+
+/**
+ * Настройки сайтового турнира: число заездов, набор трасс и режим полёта.
+ * $id передаётся при редактировании существующего турнира, чтобы не менять
+ * идентификатор и не плодить новые записи в архиве.
+ * @return array{id:string,rounds:int,tracks:array<int,string>,mode:string,createdAt:int}|null
+ */
+function flySanitizeTournament($raw, string $id = ''): ?array
+{
+    if (!is_array($raw)) {
+        return null;
+    }
+    $rounds = (int) ($raw['rounds'] ?? 3);
+    if ($rounds < 1 || $rounds > FLY_TOURNAMENT_ROUNDS_MAX) {
+        return null;
+    }
+    $tracks = [];
+    $seen = [];
+    foreach ((array) ($raw['tracks'] ?? []) as $track) {
+        $race = flySanitizeRace((string) $track);
+        if ($race === '' || isset($seen[$race])) {
+            continue;
+        }
+        $seen[$race] = true;
+        $tracks[] = $race;
+    }
+    if (!$tracks) {
+        return null;
+    }
+    $id = preg_replace('/[^A-Za-z0-9:_\-.]/', '', $id) ?? '';
+    if ($id === '') {
+        $id = 'site-' . bin2hex(random_bytes(6));
+    }
+    return [
+        'id' => mb_substr($id, 0, 80),
+        'rounds' => $rounds,
+        'tracks' => $tracks,
+        'mode' => flySanitizeMode((string) ($raw['mode'] ?? 'angle')),
+        'createdAt' => time(),
+    ];
+}
+
+/** @return array{round:int,phase:string,track:string,startedAt:int,standings:array,heats:array,updatedAt:int} */
+function flyTournamentInitialState(array $tournament): array
+{
+    return [
+        'round' => 0,
+        'phase' => 'prep',
+        'track' => (string) ($tournament['tracks'][0] ?? 'utt1'),
+        'startedAt' => 0,
+        'standings' => [],
+        'heats' => [],
+        'updatedAt' => time(),
+    ];
+}
+
+/**
+ * Записать результат заезда в состояние турнира и пересчитать общий зачёт.
+ * Вызывается только сервером после успешной вставки события в архив, поэтому
+ * очки и места не зависят от того, что пришлёт клиент.
+ * @param array<int,array<string,mixed>> $rows уже отсортированные строки с place
+ * @return array<string,mixed> новое состояние
+ */
+function flyTournamentApplyHeat(PDO $db, int $roomId, array $tournament, int $round, string $track, array $rows): array
+{
+    $stmt = $db->prepare('SELECT params FROM rooms WHERE id = ?');
+    $stmt->execute([$roomId]);
+    $raw = $stmt->fetchColumn();
+    $params = json_decode((string) ($raw ?: ''), true);
+    if (!is_array($params)) {
+        $params = [];
+    }
+    $state = is_array($params['tournamentState'] ?? null) ? $params['tournamentState'] : [];
+    $state['standings'] = is_array($state['standings'] ?? null) ? $state['standings'] : [];
+    $state['heats'] = is_array($state['heats'] ?? null) ? $state['heats'] : [];
+    $totalRounds = max(1, (int) ($tournament['rounds'] ?? 1));
+    $pointsTable = FLY_TOURNAMENT_POINTS;
+
+    /* Повторный отчёт того же заезда не должен начислять очки дважды. */
+    if (isset($state['heats'][(string) $round])) {
+        return $state;
+    }
+
+    $byUser = [];
+    foreach ($state['standings'] as $row) {
+        $uid = (int) ($row['user_id'] ?? $row['id'] ?? 0);
+        if ($uid > 0) {
+            $byUser[$uid] = $row;
+        }
+    }
+
+    $heatRows = [];
+    foreach ($rows as $index => $row) {
+        $uid = (int) ($row['user_id'] ?? 0);
+        if ($uid <= 0) {
+            continue;
+        }
+        $place = (int) ($row['place'] ?? ($index + 1));
+        if ($place < 1) {
+            $place = $index + 1;
+        }
+        $done = !empty($row['done']);
+        $failed = !empty($row['failed']) || !$done;
+        $points = $done ? (int) ($pointsTable[$place - 1] ?? 0) : 0;
+        $entry = $byUser[$uid] ?? [
+            'user_id' => $uid,
+            'name' => mb_substr(trim((string) ($row['name'] ?? 'Участник')), 0, FLY_NAME_MAX),
+            'points' => 0,
+            'wins' => 0,
+            'races' => 0,
+            'best' => 0,
+            'lastPlace' => 0,
+            'lastPoints' => 0,
+        ];
+        $entry['name'] = mb_substr(trim((string) ($row['name'] ?? $entry['name'])), 0, FLY_NAME_MAX);
+        $entry['points'] = (int) $entry['points'] + $points;
+        $entry['races'] = (int) ($entry['races'] ?? 0) + 1;
+        if ($done && $place === 1) {
+            $entry['wins'] = (int) ($entry['wins'] ?? 0) + 1;
+        }
+        if ($done && ((int) ($entry['best'] ?? 0) === 0 || $place < (int) $entry['best'])) {
+            $entry['best'] = $place;
+        }
+        $entry['lastPlace'] = $done ? $place : 0;
+        $entry['lastPoints'] = $points;
+        $byUser[$uid] = $entry;
+
+        $heatRows[] = [
+            'user_id' => $uid,
+            'name' => $entry['name'],
+            'place' => $done ? $place : 0,
+            'points' => $points,
+            'fin' => $row['fin'] ?? null,
+            'time' => (float) ($row['time'] ?? 0),
+            'prog' => (int) ($row['prog'] ?? 0),
+            'done' => $done,
+            'failed' => $failed,
+        ];
+    }
+
+    $state['standings'] = array_values($byUser);
+    usort($state['standings'], static function (array $a, array $b): int {
+        if ((int) $a['points'] !== (int) $b['points']) {
+            return (int) $b['points'] <=> (int) $a['points'];
+        }
+        if ((int) $a['wins'] !== (int) $b['wins']) {
+            return (int) $b['wins'] <=> (int) $a['wins'];
+        }
+        $ab = (int) ($a['best'] ?? 0);
+        $bb = (int) ($b['best'] ?? 0);
+        if ($ab > 0 && $bb > 0 && $ab !== $bb) {
+            return $ab <=> $bb;
+        }
+        return strcmp((string) $a['name'], (string) $b['name']);
+    });
+    $state['heats'][(string) $round] = [
+        'round' => $round,
+        'track' => $track,
+        'finishedAt' => time(),
+        'rows' => $heatRows,
+    ];
+    $state['round'] = $round;
+    $state['track'] = $track;
+    $state['phase'] = $round >= $totalRounds ? 'finished' : 'between';
+    $state['updatedAt'] = time();
+    $params['tournamentState'] = $state;
+    $db->prepare('UPDATE rooms SET params = ? WHERE id = ?')
+        ->execute([json_encode($params), $roomId]);
+    return $state;
 }
 
 /** Размер комнаты: только из FLY_MAX_OPTIONS, иначе значение по умолчанию. */
@@ -335,6 +510,7 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
     if (!is_array($params)) {
         $params = [];
     }
+    $isTournament = !empty($params['tournament']) && is_array($params['tournament']);
     if (array_key_exists('mode', $control)) {
         $params['mode'] = flySanitizeMode((string) $control['mode']);
     }
@@ -344,17 +520,72 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
             $params['race'] = $race;
         }
     }
+    /* Настройки турнира можно менять только до первого заезда. */
+    if ($isTournament && isset($control['tournament']) && !(int) $room['started']) {
+        $cfg = flySanitizeTournament($control['tournament'], (string) ($params['tournament']['id'] ?? ''));
+        if ($cfg !== null) {
+            $cfg['createdAt'] = (int) ($params['tournament']['createdAt'] ?? $cfg['createdAt']);
+            $params['tournament'] = $cfg;
+            $params['mode'] = $cfg['mode'];
+            if (!array_key_exists('race', $control)) {
+                $params['race'] = $cfg['tracks'][0];
+            }
+        }
+    }
     $isSpectate = !empty($params['pair']) || !empty($params['director']);
 
     $started = array_key_exists('started', $control)
         ? (int) (!empty($control['started']) ? 1 : 0)
         : (int) $room['started'];
 
+    /* Старт турнира имеет смысл только при двух и более участниках. */
+    if ($isTournament && $started && !(int) $room['started']) {
+        $cnt = $db->prepare('SELECT COUNT(*) FROM players WHERE room_id = ?');
+        $cnt->execute([$roomId]);
+        if ((int) $cnt->fetchColumn() < 2) {
+            $started = 0;
+        }
+    }
+
+    /* Очередной заезд турнира: сервер помнит фазу и номер, чтобы зачёт
+       пережил переподключение и смену хоста. */
+    if ($isTournament && isset($control['tournamentPhase'])) {
+        $phase = (string) $control['tournamentPhase'];
+        $state = is_array($params['tournamentState'] ?? null) ? $params['tournamentState'] : flyTournamentInitialState($params['tournament']);
+        $maxRound = max(1, (int) ($params['tournament']['rounds'] ?? 1));
+        if ($phase === 'racing' && $started) {
+            $round = (int) ($control['tournamentRound'] ?? 0);
+            $curRound = (int) ($state['round'] ?? 0);
+            $curPhase = (string) ($state['phase'] ?? 'prep');
+            if ($round >= 1 && $round <= $maxRound
+                && ($round === $curRound + 1 || ($curPhase === 'racing' && $round === $curRound))) {
+                $state['phase'] = 'racing';
+                $state['round'] = $round;
+                $state['track'] = (string) ($params['race'] ?? $state['track'] ?? '');
+                $state['startedAt'] = $now;
+                $state['updatedAt'] = $now;
+                $params['tournamentState'] = $state;
+            }
+        } elseif ($phase === 'prep') {
+            $state['phase'] = 'prep';
+            $state['round'] = 0;
+            $state['standings'] = [];
+            $state['heats'] = [];
+            $state['updatedAt'] = $now;
+            $params['tournamentState'] = $state;
+            $started = 0;
+        }
+    }
+
     // Рейтинговую гонку включает только администратор и только до старта.
-    if (array_key_exists('rated', $control)) {
+    // Турниры на сайте всегда тренировочные: Elo не трогаем.
+    if (array_key_exists('rated', $control) && !$isTournament) {
         if ($isAdmin && !$started && !(int) $room['started']) {
             $params['rated'] = !empty($control['rated']) ? 1 : 0;
         }
+    }
+    if ($isTournament) {
+        $params['rated'] = 0;
     }
 
     // На старте фиксируем состав комнаты: результаты можно прислать даже
@@ -386,9 +617,9 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
     }
 
     // Размер комнаты: нельзя опустить ниже числа текущих участников.
-    // У парной гонки размер фиксирован (3), менять его нельзя.
+    // У парной гонки размер фиксирован (3), у турнира — 8, менять нельзя.
     $max = (int) $room['max'];
-    if (!$isSpectate && array_key_exists('max', $control)) {
+    if (!$isSpectate && !$isTournament && array_key_exists('max', $control)) {
         $cand = flyClampMaxForUser(flySanitizeMax($control['max']), $isAdmin);
         $cnt = $db->prepare('SELECT COUNT(*) FROM players WHERE room_id = ?');
         $cnt->execute([$roomId]);
@@ -426,21 +657,34 @@ function flyUpsertPlayer(PDO $db, int $userId, string $name, int $roomId, int $n
     )->execute([$userId, $name, $roomId, $now, $now, $slot]);
 }
 
-function flyCreateRoom(PDO $db, int $userId, string $name, string $title, int $now, int $max = FLY_DEFAULT_MAX, bool $pair = false, bool $director = false): int
+function flyCreateRoom(PDO $db, int $userId, string $name, string $title, int $now, int $max = FLY_DEFAULT_MAX, bool $pair = false, bool $director = false, ?array $tournament = null): int
 {
     if ($pair && $director) {
         $director = false;
     }
+    if ($tournament !== null) {
+        $pair = false;
+        $director = false;
+    }
     if ($title === '') {
         $title = mb_substr(
-            $pair ? 'Парная гонка' : ($director ? 'Гонка с наблюдателем' : 'Игра: ' . $name),
+            $tournament !== null ? 'Турнир'
+                : ($pair ? 'Парная гонка' : ($director ? 'Гонка с наблюдателем' : 'Игра: ' . $name)),
             0,
             60
         );
     }
-    $max = $pair ? FLY_PAIR_MAX : ($director ? FLY_DIRECTOR_MAX : flySanitizeMax($max));
+    $max = $tournament !== null
+        ? FLY_TOURNAMENT_MAX
+        : ($pair ? FLY_PAIR_MAX : ($director ? FLY_DIRECTOR_MAX : flySanitizeMax($max)));
     $params = ['mode' => 'angle'];
-    if ($pair) {
+    if ($tournament !== null) {
+        $params['mode'] = (string) ($tournament['mode'] ?? 'angle');
+        $params['race'] = (string) ($tournament['tracks'][0] ?? 'utt1');
+        $params['tournament'] = $tournament;
+        $params['tournamentState'] = flyTournamentInitialState($tournament);
+        $params['rated'] = 0;
+    } elseif ($pair) {
         $params['pair'] = true;
         $params['race'] = 'utt1';
     } elseif ($director) {
@@ -477,6 +721,20 @@ function flyJoinRoom(PDO $db, int $userId, string $name, int $roomId, int $now):
     $params = json_decode((string) $room['params'], true);
     if ((!empty($params['pair']) || !empty($params['director'])) && (int) $room['started'] === 1) {
         return ['ok' => false, 'error' => 'Гонка уже идёт', 'code' => 409];
+    }
+    /* Турнир на сайте: после старта пускаем только тех, кто был в стартовом
+       составе (переподключение/обновление страницы). Новых участников — нет. */
+    if (!empty($params['tournament']) && (int) $room['started'] === 1) {
+        $allowed = false;
+        foreach ((array) ($params['roster'] ?? []) as $p) {
+            if (is_array($p) && (int) ($p['user_id'] ?? $p['id'] ?? 0) === $userId) {
+                $allowed = true;
+                break;
+            }
+        }
+        if (!$allowed) {
+            return ['ok' => false, 'error' => 'Турнир уже идёт', 'code' => 409];
+        }
     }
 
     $cnt = $db->prepare('SELECT COUNT(*) FROM players WHERE room_id = ?');

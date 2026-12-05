@@ -8,6 +8,11 @@ declare(strict_types=1);
  * проверяет комнату, состав на старте и сам пересчитывает места.
  * Для рейтинговой комнаты (params.rated, включает только админ) обновляет Elo;
  * для тренировочной сохраняет только историю.
+ *
+ * Турнир на сайте (params.tournament): тело содержит {tournamentRound}; сервер
+ * проверяет номер заезда, пишет событие source:'comp' / format:'points',
+ * начисляет очки по местам и обновляет params.tournamentState. Турниры
+ * тренировочные (rated=0), поэтому Elo не меняют.
  */
 
 require_once __DIR__ . '/../../lib/http.php';
@@ -46,6 +51,10 @@ if (!is_array($params)) {
     $params = [];
 }
 $rated = !empty($params['rated']) ? 1 : 0;
+$tournament = is_array($params['tournament'] ?? null) ? $params['tournament'] : null;
+$isTournament = $tournament !== null;
+$tournamentRound = 0;
+$tournamentStateBefore = is_array($params['tournamentState'] ?? null) ? $params['tournamentState'] : null;
 $track = flySanitizeRace((string) ($body['track'] ?? ''));
 if ($track === '') {
     $track = flySanitizeRace((string) ($params['race'] ?? ''));
@@ -53,12 +62,33 @@ if ($track === '') {
 if ($track === '') {
     flyFail('Трасса не определена', 400);
 }
-$raceKey = preg_replace('/[^A-Za-z0-9:_\-.]/', '', (string) ($body['race_key'] ?? '')) ?? '';
-$raceKey = mb_substr($raceKey, 0, 80);
-if ($raceKey === '') {
-    flyFail('race_key required', 400);
+if ($isTournament) {
+    $tournamentRound = (int) ($body['tournamentRound'] ?? 0);
+    $maxRounds = max(1, (int) ($tournament['rounds'] ?? 1));
+    if ($tournamentRound < 1 || $tournamentRound > $maxRounds) {
+        flyFail('Некорректный номер заезда', 400);
+    }
+    $curRound = (int) ($tournamentStateBefore['round'] ?? 0);
+    $curPhase = (string) ($tournamentStateBefore['phase'] ?? 'prep');
+    $already = is_array($tournamentStateBefore)
+        && isset($tournamentStateBefore['heats'][(string) $tournamentRound]);
+    if (!$already && $tournamentRound > $curRound + 1) {
+        flyFail('Этот заезд ещё не начат', 409);
+    }
+    if (!$already && $curPhase === 'finished') {
+        flyFail('Турнир уже завершён', 409);
+    }
+    $raceKey = 'h' . $tournamentRound;
+    $recordKey = 'comp:' . $roomId . ':' . (string) ($tournament['id'] ?? '') . ':' . $raceKey;
+    $rated = 0;
+} else {
+    $raceKey = preg_replace('/[^A-Za-z0-9:_\-.]/', '', (string) ($body['race_key'] ?? '')) ?? '';
+    $raceKey = mb_substr($raceKey, 0, 80);
+    if ($raceKey === '') {
+        flyFail('race_key required', 400);
+    }
+    $recordKey = 'net:' . $roomId . ':' . $raceKey;
 }
-$recordKey = 'net:' . $roomId . ':' . $raceKey;
 
 $rowsRaw = $body['rows'] ?? null;
 if (!is_array($rowsRaw) || count($rowsRaw) < 2 || count($rowsRaw) > FLY_MAX_PLAYERS) {
@@ -148,44 +178,105 @@ usort($rows, function (array $a, array $b): int {
     return $b['prog'] <=> $a['prog'];
 });
 $place = 1;
+$pointsTable = FLY_TOURNAMENT_POINTS;
 foreach ($rows as &$row) {
     $row['place'] = $place++;
+    if ($isTournament) {
+        $row['points'] = $row['done']
+            ? (int) ($pointsTable[(int) $row['place'] - 1] ?? 0)
+            : 0;
+    }
 }
 unset($row);
 
 $event = [
     'key' => $recordKey,
-    'source' => 'net',
+    'source' => $isTournament ? 'comp' : 'net',
     'room_id' => $roomId,
-    'comp_id' => '',
-    'title' => mb_substr(trim((string) $room['title']), 0, 80) ?: 'Сетевая гонка',
+    'comp_id' => $isTournament ? (string) ($tournament['id'] ?? '') : '',
+    'title' => $isTournament
+        ? mb_substr((trim((string) $room['title']) ?: 'Турнир') . ' · Заезд ' . $tournamentRound, 0, 80)
+        : (mb_substr(trim((string) $room['title']), 0, 80) ?: 'Сетевая гонка'),
     'class_id' => '',
     'class_name' => '',
     'track' => $track,
     'mode' => ((string) ($params['mode'] ?? 'angle')) === 'acro' ? 'acro' : 'angle',
-    'format' => 'race',
+    'format' => $isTournament ? 'points' : 'race',
     'rated' => $rated,
     'heat_id' => 0,
-    'round' => 0,
-    'label' => 'Сетевая гонка',
+    'round' => $isTournament ? $tournamentRound : 0,
+    'label' => $isTournament
+        ? mb_substr('Заезд ' . $tournamentRound . ' из ' . max(1, (int) ($tournament['rounds'] ?? 1)), 0, 40)
+        : 'Сетевая гонка',
     'finished_at' => $now,
     'reason' => 'finish',
     'rows' => $rows,
 ];
 
 $result = ['status' => 'duplicate', 'event_id' => 0];
-FlyDb::immediateTxn($db, function (PDO $db) use ($event, &$result): void {
+$tournamentStateAfter = $tournamentStateBefore;
+FlyDb::immediateTxn($db, function (PDO $db) use ($event, &$result, &$tournamentStateAfter, $isTournament, $roomId, $tournament, $tournamentRound, $track, $room, $now): void {
     $result = flyResultsInsertEvent($db, $event);
     if ($result['status'] === 'accepted') {
+        if ($isTournament) {
+            $tournamentStateAfter = flyTournamentApplyHeat($db, $roomId, $tournament, $tournamentRound, $track, $event['rows']);
+            /* Финальный зачёт — отдельная запись в истории, чтобы итог турнира
+               было видно и после закрытия комнаты. */
+            if (($tournamentStateAfter['phase'] ?? '') === 'finished') {
+                $finalRows = [];
+                $place = 1;
+                foreach ((array) ($tournamentStateAfter['standings'] ?? []) as $standing) {
+                    $finalRows[] = [
+                        'user_id' => (int) ($standing['user_id'] ?? 0),
+                        'name' => (string) ($standing['name'] ?? 'Участник'),
+                        'class_name' => '',
+                        'place' => $place++,
+                        'fin' => null,
+                        'time' => 0.0,
+                        'prog' => 0,
+                        'done' => 1,
+                        'failed' => 0,
+                        'points' => (int) ($standing['points'] ?? 0),
+                    ];
+                }
+                if (count($finalRows) >= 2) {
+                    $finalEvent = [
+                        'key' => 'comp:' . $roomId . ':' . (string) ($tournament['id'] ?? '') . ':final',
+                        'source' => 'comp',
+                        'room_id' => $roomId,
+                        'comp_id' => (string) ($tournament['id'] ?? ''),
+                        'title' => mb_substr((trim((string) $room['title']) ?: 'Турнир') . ' · Итог', 0, 80),
+                        'class_id' => '',
+                        'class_name' => '',
+                        'track' => $track,
+                        'mode' => (string) ($event['mode'] ?? 'angle'),
+                        'format' => 'points',
+                        'rated' => 0,
+                        'heat_id' => 0,
+                        'round' => 0,
+                        'label' => 'Итог турнира',
+                        'finished_at' => $now,
+                        'reason' => 'finish',
+                        'rows' => $finalRows,
+                    ];
+                    flyResultsInsertEvent($db, $finalEvent);
+                }
+            }
+        }
         flyRatingRebuild($db);
     }
 });
 
-flyJson([
+$response = [
     'ok' => true,
     'status' => $result['status'],
     'record_key' => $recordKey,
     'rated' => (bool) $rated,
     'track' => $track,
-]);
+];
+if ($isTournament) {
+    $response['tournamentRound'] = $tournamentRound;
+    $response['tournamentState'] = $tournamentStateAfter;
+}
+flyJson($response);
 

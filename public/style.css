@@ -420,6 +420,7 @@
     color:#dcebff;border-radius:5px;padding:2px 6px;font-size:10.5px;font-weight:600;cursor:pointer}
   #specHud .spec-views button:hover{background:rgba(159,208,255,.25)}
   #specHud .spec-views button.sel{background:rgba(57,211,83,.24);border-color:rgba(57,211,83,.7);color:#d8ffe4}
+  #specHud .spec-views button[data-view="leaders"].sel{background:rgba(255,224,102,.22);border-color:rgba(255,224,102,.72);color:#ffe066}
   #specHud .spec-table{display:none;position:absolute;left:14px;top:70px;width:400px;
     padding:8px 10px;border-radius:10px;background:rgba(6,12,20,.84);
     border:1px solid rgba(159,208,255,.35);pointer-events:none;font-size:11px}
@@ -436,6 +437,9 @@
   #specHud .st-row{padding:3px 0;border-bottom:1px solid rgba(159,208,255,.08);
     font-variant-numeric:tabular-nums}
   #specHud .st-row:last-child{border-bottom:0}
+  #specHud .st-row.lead{background:linear-gradient(90deg,rgba(255,224,102,.08),transparent)}
+  #specHud .st-row.leader{background:linear-gradient(90deg,rgba(255,224,102,.18),transparent)}
+  #specHud .st-row.leader .st-name{color:#ffe066;font-weight:700}
   #specHud .st-num{width:18px;height:18px;border-radius:50%;display:inline-flex;
     align-items:center;justify-content:center;font-weight:700;color:#0b0f14;font-size:9px}
   #specHud .dot1{background:#ffe066}

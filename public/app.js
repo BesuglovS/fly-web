@@ -5044,6 +5044,8 @@ let netSpectator = false;
 let specHudBuilt = false;
 let specLastHud = 0;
 const SPEC_FOV = 105;
+const SPEC_LEADER_RADIUS = 28;   // ближайшая группа вокруг лидера, м
+const SPEC_LEADER_MAX = 4;       // лидер + до трёх ближайших
 const specCamL = new THREE.PerspectiveCamera(SPEC_FOV, 1, 0.1, 1200);
 const specCamR = new THREE.PerspectiveCamera(SPEC_FOV, 1, 0.1, 1200);
 const specCamIdle = new THREE.PerspectiveCamera(62, 1, 0.1, 1200);
@@ -5054,7 +5056,7 @@ let specMapCanvas = null;
 let specMapCtx = null;
 let specMapData = null;
 let specMapLegendKey = '';
-let specViewMode = 'overview';
+let specViewMode = 'leaders';
 let specViewKey = '';
 const SPEC_COLORS = ['#ffe066', '#5cd6ff', '#39d353', '#ff7ab8', '#ff9f43', '#b18cff'];
 const specCamOverview = new THREE.PerspectiveCamera(62, 1, 0.1, 2500);
@@ -5074,7 +5076,7 @@ function netUpdateSpectator(){
     guideArrow.visible = false;
     if(changed){
       specHudBuilt = false;
-      specViewMode = 'overview';
+      specViewMode = 'leaders';
       specViewKey = '';
       specCamOverview.userData.init = false;
     }
@@ -5084,7 +5086,7 @@ function netUpdateSpectator(){
     guideArrow.visible = false;   /* updateGuide вернёт, если нужно */
     if(changed && specHudEl) specHudEl.innerHTML = '';
     specHudBuilt = false;
-    specViewMode = 'overview';
+    specViewMode = 'leaders';
     specViewKey = '';
     specCamOverview.userData.init = false;
   }
@@ -5094,6 +5096,30 @@ function specRacers(){
   return [...netRoom.peers.values()]
     .filter(p => (p.role || 'racer') === 'racer')
     .sort((a, b) => (a.slot || 0) - (b.slot || 0) || a.userId - b.userId);
+}
+
+/* Группа лидеров текущего заезда: первый в живом порядке + ближайшие к нему
+   борта в радиусе SPEC_LEADER_RADIUS. Нужна для режима камеры «Лидеры». */
+function specLeaderGroup(racers){
+  const rows = netRaceSortRows();
+  if(!rows.length) return [];
+  const byId = new Map(racers.map(p => [String(p.userId), p]));
+  const leader = rows.map(r => byId.get(String(r.id))).find(p => p && p.obj);
+  if(!leader) return [];
+  const group = [leader];
+  const lp = leader.obj.position;
+  const near = [];
+  for(const p of racers){
+    if(!p || p === leader || !p.obj) continue;
+    const d = p.obj.position.distanceTo(lp);
+    if(d <= SPEC_LEADER_RADIUS) near.push({ p, d });
+  }
+  near.sort((a, b) => a.d - b.d);
+  for(const item of near){
+    if(group.length >= SPEC_LEADER_MAX) break;
+    group.push(item.p);
+  }
+  return group;
 }
 
 function specTelemetry(p, now){
@@ -5265,6 +5291,9 @@ function specMapDraw(racers){
   ctx.fillText('СТАРТ', sq.x - 7, sq.y - 7);
 
   /* Позиции гонщиков; близкие метки разводим по кругу. */
+  const leadSet = specViewMode === 'leaders' && netIsDirector()
+    ? new Set(specLeaderGroup(racers).map(p => String(p.userId)))
+    : null;
   const marks = [];
   for(let i = 0; i < racers.length; i++){
     const p = racers[i];
@@ -5279,6 +5308,7 @@ function specMapDraw(racers){
       ang: Math.atan2(_specMapV.x, _specMapV.z),
       color: SPEC_COLORS[i] || SPEC_COLORS[SPEC_COLORS.length - 1],
       num: i + 1,
+      lead: !!(leadSet && leadSet.has(String(p.userId))),
     });
   }
   const offsets = marks.map(() => ({ x:0, y:0 }));
@@ -5335,6 +5365,14 @@ function specMapDraw(racers){
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
+    if(mk.lead){
+      ctx.beginPath();
+      ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+      ctx.strokeStyle = '#ffe066';
+      ctx.lineWidth = 1.7;
+      ctx.stroke();
+    }
+
     ctx.fillStyle = '#0b0f14';
     ctx.font = '700 9px system-ui, "Segoe UI", Arial, sans-serif';
     ctx.textAlign = 'center';
@@ -5372,8 +5410,13 @@ function specMapUpdate(racers){
 function specTableUpdate(racers, rows, total){
   const body = document.getElementById('specTableBody');
   if(!body) return;
+  const leaderMode = specViewMode === 'leaders';
+  const leadGroup = leaderMode ? specLeaderGroup(racers) : [];
+  const leadSet = new Set(leadGroup.map(p => String(p.userId)));
+  const leaderId = leadGroup[0] ? String(leadGroup[0].userId) : '';
   const title = document.querySelector('#specTable .spec-table-title');
-  if(title) title.textContent = 'ГОНЩИКИ · ' + racers.length + ' / ' + (netRacerLimit() || 6);
+  if(title) title.textContent = (leaderMode ? 'ГОНЩИКИ · ЛИДЕРЫ · ' : 'ГОНЩИКИ · ') +
+    racers.length + ' / ' + (netRacerLimit() || 6);
   if(!racers.length){
     body.innerHTML = '<div class="st-empty">Ожидание гонщиков…</div>';
     return;
@@ -5391,7 +5434,10 @@ function specTableUpdate(racers, rows, total){
     } else if(netRace.phase === 'running') state = 'в гонке';
     const prog = r ? r.prog : 0;
     const time = r ? r.time : 0;
-    return '<div class="st-row">' +
+    const leadCls = leadSet.has(String(p.userId))
+      ? (leaderId === String(p.userId) ? ' leader' : ' lead')
+      : '';
+    return '<div class="st-row' + leadCls + '">' +
       '<span class="st-num dot' + (i + 1) + '">' + (i + 1) + '</span>' +
       '<span class="st-name">' + escapeHtml(p.name || 'Гонщик') + '</span>' +
       '<span class="st-place">' + place + '</span>' +
@@ -5404,7 +5450,7 @@ function specTableUpdate(racers, rows, total){
   }).join('');
 }
 
-/* ---------- переключение «Обзор / FPV гонщика» ---------- */
+/* ---------- переключение «Лидеры / Обзор / FPV гонщика» ---------- */
 function specViewButtonsUpdate(racers){
   const el = document.getElementById('specViews');
   if(!el) return;
@@ -5412,6 +5458,7 @@ function specViewButtonsUpdate(racers){
   if(key !== specViewKey){
     specViewKey = key;
     el.innerHTML = '<button type="button" data-view="overview">Обзор</button>' +
+      '<button type="button" data-view="leaders" title="Следить за лидером и ближайшей группой">Лидеры</button>' +
       racers.map((p, i) =>
         '<button type="button" data-view="' + p.userId + '" title="' +
         escapeHtml(p.name || 'Гонщик') + '">' + (i + 1) + '</button>').join('');
@@ -5422,8 +5469,9 @@ function specViewButtonsUpdate(racers){
       });
     });
   }
-  if(specViewMode !== 'overview' && !racers.some(p => String(p.userId) === String(specViewMode))){
-    specViewMode = 'overview';
+  if(specViewMode !== 'overview' && specViewMode !== 'leaders' &&
+     !racers.some(p => String(p.userId) === String(specViewMode))){
+    specViewMode = 'leaders';
   }
   el.querySelectorAll('button[data-view]').forEach(b => {
     b.classList.toggle('sel', String(b.dataset.view) === String(specViewMode));
@@ -5472,6 +5520,11 @@ function renderDirector(){
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, W, H);
   const racers = specRacers();
+  if(specViewMode === 'leaders'){
+    const group = specLeaderGroup(racers);
+    renderer.render(scene, specOverviewCamera(group.length ? group : racers, W / H));
+    return;
+  }
   const selected = (specViewMode !== 'overview')
     ? racers.find(p => String(p.userId) === String(specViewMode))
     : null;
@@ -5591,6 +5644,7 @@ function specHudUpdate(now){
   const badge = document.getElementById('specBadge');
   const observer = !!(COMP_VIEWER || (netRoom.compSelf && netRoom.compSelf.observer));
   if(badge) badge.textContent = (director ? 'НАБЛЮДАТЕЛЬ · ГОНКА' : 'НАБЛЮДАТЕЛЬ · ПАРНАЯ ГОНКА') +
+    (director && specViewMode === 'leaders' ? ' · ЛИДЕРЫ' : '') +
     (observer ? ' · ТОЛЬКО ПРОСМОТР' : '');
   const leaveBtn = document.getElementById('specLeaveBtn');
   if(leaveBtn) leaveBtn.style.display = observer ? 'none' : '';

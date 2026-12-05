@@ -12,7 +12,7 @@
  * Без auth-web/TURN и без интернета: всё локально, идентификация по имени.
  *
  * Протокол (JSON):
- *   клиент → релей: hello{name,admin?,station?} | lobby | create{title,max,pair?,director?}
+ *   клиент → релей: hello{name,admin?,station?,compadmin?,compview?} | lobby | create{title,max,pair?,director?}
  *                   | join{roomId} | quick | control{map,mode,started,max,title,race?}
  *                   | comp_create{title,classId,className,track,adminName,students[],stations[]}
  *                   | comp_sync | comp_start | comp_finish | comp_next
@@ -52,6 +52,10 @@ const PUBLIC_MAX = 4;                 // больше — только адми�
 const PAIR_MAX = 3;                   // парная гонка: наблюдатель-админ + 2 гонщика
 const DIRECTOR_MAX = 7;               // гонка с наблюдателем: админ + до 6 гонщиков
 const DIRECTOR_RACERS = 6;
+/* Соревнование: к комнате организатора могут подключаться наблюдатели
+   (только просмотр). Они занимают отдельные слоты, не отнимая места у гонщиков. */
+const COMP_VIEWERS_MAX = 8;
+const COMP_ROOM_MAX = DIRECTOR_MAX + COMP_VIEWERS_MAX;
 const ADMIN_KEY = process.env.ADMIN_KEY || ''; // ключ админа (если задан)
 const NAME_MAX = 24;
 const ST_RATE = 40;        // st-сообщений в секунду на клиента
@@ -583,7 +587,7 @@ function compRestoreState() {
     pair: false,
     director: true,
     started: comp.phase !== 'prep',
-    max: DIRECTOR_MAX,
+    max: COMP_ROOM_MAX,
     hostId: 0,
     createdAt: Date.now(),
     members: new Map(),
@@ -1464,6 +1468,16 @@ function compSelfFor(client) {
     heatLabel: '',
   };
   if (!comp) return base;
+  if (client.compViewer) {
+    return Object.assign(base, {
+      role: 'observer',
+      name: comp.adminName || client.name,
+      station: '',
+      allowed: true,
+      observer: true,
+      canControl: false,
+    });
+  }
   if (client.id === comp.adminId) {
     return Object.assign(base, {
       role: 'admin',
@@ -1527,36 +1541,74 @@ function compBroadcast() {
   const targets = new Set();
   if (room) for (const c of room.members.values()) targets.add(c);
   for (const c of clients.values()) {
-    if (c.station || (c.isAdmin && c.id === comp.adminId)) targets.add(c);
+    if (c.station || c.compViewer || (c.isAdmin && c.id === comp.adminId)) targets.add(c);
   }
   for (const c of targets) compSendState(c);
+}
+function compViewerCount(room) {
+  if (!room) return 0;
+  let n = 0;
+  for (const c of room.members.values()) if (c.compViewer) n++;
+  return n;
+}
+/* Подключить наблюдателя (только просмотр) к комнате соревнования. */
+function compJoinViewer(client, room, quiet, wantsControl) {
+  client.compViewer = true;
+  client.compWantsControl = !!wantsControl;
+  if (client.roomId === room.id && room.members.has(client.id)) {
+    if (!quiet) compSendState(client);
+    return true;
+  }
+  if (compViewerCount(room) >= COMP_VIEWERS_MAX) {
+    send(client.ws, {
+      t: 'error',
+      code: 'comp_viewers_full',
+      message: 'Достигнут предел наблюдателей (' + COMP_VIEWERS_MAX + ')',
+    });
+    return false;
+  }
+  if (room.members.size >= room.max) {
+    send(client.ws, { t: 'error', code: 'comp_full', message: 'Нет свободного места в соревновании' });
+    return false;
+  }
+  if (!joinRoom(client, room)) {
+    send(client.ws, { t: 'error', code: 'comp_full', message: 'Не удалось войти в соревнование' });
+    return false;
+  }
+  welcome(client.ws, client, room);
+  pushRoom(room);
+  compSendState(client);
+  if (!quiet) compBroadcast();
+  return true;
 }
 function compTryJoin(client, quiet) {
   if (!comp || !comp.roomId) return false;
   const room = rooms.get(comp.roomId);
   if (!room) return false;
+  if (client.compViewer) {
+    /* Явная ссылка наблюдателя: управление не запрашиваем. */
+    return compJoinViewer(client, room, quiet, false);
+  }
   if (client.isAdmin && client.compAdmin && client.id !== comp.adminId) {
-    /* Переподключение доски: новый администратор забирает управление
-       (например, после обновления страницы). Старую вкладку отключаем. */
     const oldAdmin = comp.adminId
       ? [...clients.values()].find((c) => c.id === comp.adminId && c.ws && c.ws.readyState === 1)
       : null;
     if (oldAdmin && oldAdmin.id !== client.id) {
-      room.members.delete(oldAdmin.id);
-      oldAdmin.roomId = 0;
-      oldAdmin.slot = -1;
-      oldAdmin.compHeatId = 0;
-      oldAdmin.compSid = 0;
-      send(oldAdmin.ws, {
-        t: 'error',
-        code: 'comp_admin_replaced',
-        message: 'Доска соревнования открыта в другой вкладке',
-      });
+      /* Организатор уже за доской: это подключение открываем только для
+         просмотра. Если организатор уйдёт — управление перейдёт сюда. */
+      return compJoinViewer(client, room, quiet, true);
+    }
+    /* Переподключение доски: организатор отключён/перезагружает страницу —
+       забираем управление (как и раньше). */
+    if (client.roomId !== room.id && !joinRoom(client, room)) {
+      send(client.ws, { t: 'error', code: 'comp_full', message: 'Нет свободного места в соревновании' });
+      return false;
     }
     comp.adminId = client.id;
+    client.compViewer = false;
+    client.compWantsControl = false;
     if (!comp.adminName) comp.adminName = client.name;
     room.hostId = client.id;
-    if (client.roomId !== room.id) joinRoom(client, room);
     welcome(client.ws, client, room);
     pushRoom(room);
     compSendState(client);
@@ -1566,6 +1618,7 @@ function compTryJoin(client, quiet) {
   }
   if (client.isAdmin && !client.compAdmin && client.id !== comp.adminId) return false;
   if (client.id === comp.adminId) {
+    client.compViewer = false;
     if (!quiet) compSendState(client);
     return true;
   }
@@ -1652,8 +1705,12 @@ function compClose(reason, exceptId) {
   compClearState();
 }
 function compCreate(adminClient, msg) {
-  if (!adminClient || !adminClient.isAdmin) {
-    send(adminClient.ws, { t: 'error', message: 'Создать соревнование может только администратор' });
+  if (!adminClient || !adminClient.isAdmin || !adminClient.compAdmin || adminClient.compViewer) {
+    send(adminClient.ws, {
+      t: 'error',
+      code: 'comp_create_denied',
+      message: 'Создать соревнование может только доска организатора',
+    });
     return;
   }
   if (comp && comp.phase !== 'finished') {
@@ -1783,7 +1840,7 @@ function compCreate(adminClient, msg) {
   room.params = { mode: 'angle', director: true, competition: true, racersMax: COMP_MAX, race: track };
   room.title = title;
   room.started = false;
-  room.max = DIRECTOR_MAX;
+  room.max = COMP_ROOM_MAX;
   comp.roomId = room.id;
   joinRoom(adminClient, room);
 
@@ -1799,7 +1856,7 @@ function compCreate(adminClient, msg) {
   welcome(adminClient.ws, adminClient, room);
   pushRoom(room);
   for (const c of [...clients.values()]) {
-    if (c !== adminClient && c.station) compTryJoin(c, true);
+    if (c !== adminClient && (c.station || c.compViewer)) compTryJoin(c, true);
   }
   compBroadcast();
   broadcastLobby();
@@ -2620,10 +2677,20 @@ function leaveRoom(client) {
   if (isComp) {
     if (wasHost) {
       /* Доска закрыта/обновлена: турнир не уничтожаем, чтобы администратор
-         мог вернуться по той же ссылке. Станции ждут; новый админ забирает
-         управление при подключении. */
+         мог вернуться по той же ссылке. Если на связи есть админ-подключение,
+         ждавшее управления, передаём доску ему. */
       comp.adminId = 0;
       room.hostId = 0;
+      const nextAdmin = [...room.members.values()]
+        .filter((c) => c.compAdmin && c.compWantsControl && c.ws && c.ws.readyState === 1)
+        .sort((a, b) => (a.joined || 0) - (b.joined || 0))[0];
+      if (nextAdmin) {
+        nextAdmin.compViewer = false;
+        nextAdmin.compWantsControl = false;
+        comp.adminId = nextAdmin.id;
+        if (!comp.adminName) comp.adminName = nextAdmin.name;
+        room.hostId = nextAdmin.id;
+      }
       pushRoom(room);
       compBroadcast();
       broadcastLobby();
@@ -2732,6 +2799,8 @@ function makeClient(ws) {
     name: 'Пилот-' + userSeq,
     isAdmin: false,
     compAdmin: false,
+    compViewer: false,
+    compWantsControl: false,
     station: '',
     ws,
     roomId: 0,
@@ -2781,7 +2850,9 @@ wss.on('connection', (ws) => {
       case 'hello': {
         client.name = sanitizeName(msg.name) || client.name;
         client.isAdmin = ADMIN_KEY !== '' && String(msg.admin || '') === ADMIN_KEY;
-        client.compAdmin = !!msg.compadmin && client.isAdmin;
+        client.compViewer = !!msg.compview && client.isAdmin;
+        client.compAdmin = !!msg.compadmin && client.isAdmin && !client.compViewer;
+        client.compWantsControl = false;
         const station = sanitizeStation(msg.station);
         if (station && station !== client.station) {
           for (const other of clients.values()) {
@@ -2797,7 +2868,7 @@ wss.on('connection', (ws) => {
           client.station = station;
         }
         send(ws, { t: 'hello', self: { id: client.id, name: client.name, isAdmin: client.isAdmin, station: client.station } });
-        if (client.station || client.compAdmin) {
+        if (client.station || client.compAdmin || client.compViewer) {
           if (!(comp && compTryJoin(client))) compSendState(client);
         }
         broadcastLobby();
@@ -2927,7 +2998,7 @@ wss.on('connection', (ws) => {
           const out = { t: 'st', id: client.id, p: msg.p, q: msg.q };
           for (const c of room.members.values()) {
             if (c.ws === ws) continue;
-            if (c.id === room.hostId || compClientActive(c, room)) send(c.ws, out);
+            if (c.id === room.hostId || compClientActive(c, room) || c.compViewer) send(c.ws, out);
           }
           break;
         }

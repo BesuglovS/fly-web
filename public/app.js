@@ -1643,6 +1643,8 @@ function netSpawn(slot){
 const NET_QS = new URLSearchParams(location.search);
 const NET_RELAY = NET_QS.has('lan') || NET_QS.has('relay') || location.protocol === 'http:';
 const NET_ADMIN_KEY = NET_QS.get('admin') || '';
+/* Наблюдатель за соревнованием: тот же ADMIN_KEY, но без управления. */
+const COMP_VIEWER = NET_QS.has('compwatch') || NET_QS.has('compview');
 const NET_AUTO_PAIR = NET_QS.has('pair') || NET_QS.get('join') === 'pair';
 const NET_AUTO_DIRECTOR = NET_QS.has('director') || NET_QS.get('join') === 'director';
 /* Компьютеры аудиторий: 109 — 6 машин, 110 — 7, 114 — 24.
@@ -1675,8 +1677,8 @@ function stationSortKeyApp(id){
    (https) не используем, чтобы случайно не включить соревнование. */
 function compStationFromEnv(){
   if(!NET_RELAY) return '';
-  /* На странице администратора метка ПК из localStorage не должна включать режим ученика. */
-  if(NET_QS.has('compadmin') || NET_QS.has('comp') || /(?:^#|&)comp=/.test(String(location.hash || ''))) return '';
+  /* На странице администратора/наблюдателя метка ПК из localStorage не должна включать режим ученика. */
+  if(NET_QS.has('compadmin') || NET_QS.has('comp') || COMP_VIEWER || /(?:^#|&)comp=/.test(String(location.hash || ''))) return '';
   const q = normalizeStation(NET_QS.get('station') || '');
   if(q){
     try{ localStorage.setItem(COMP_STATION_KEY, q); }catch(_){}
@@ -1685,7 +1687,7 @@ function compStationFromEnv(){
   try{ const s = normalizeStation(localStorage.getItem(COMP_STATION_KEY) || ''); return s || ''; }catch(_){ return ''; }
 }
 const NET_STATION = compStationFromEnv();
-const COMP_ADMIN_PAGE = NET_QS.has('compadmin') || NET_QS.has('comp') || /(?:^#|&)comp=/.test(String(location.hash || ''));
+const COMP_ADMIN_PAGE = NET_QS.has('compadmin') || NET_QS.has('comp') || COMP_VIEWER || /(?:^#|&)comp=/.test(String(location.hash || ''));
 const NET_AUTO_COMP = !!(NET_STATION || COMP_ADMIN_PAGE);
 /* Пакет соревнования передаётся с сайта в hash ссылки (не уходит на сервер). */
 function b64UrlEncode(str){
@@ -1813,13 +1815,20 @@ function relayAutoPairTry(){
   relaySend({ t:'join', roomId: room.id });
   return true;
 }
-function relayHello(name){ relaySend({ t:'hello', name: name, admin: NET_ADMIN_KEY, station: NET_STATION, compadmin: COMP_ADMIN_PAGE ? 1 : 0 }); }
+function relayHello(name){ relaySend({ t:'hello', name: name, admin: NET_ADMIN_KEY, station: NET_STATION, compadmin: (COMP_ADMIN_PAGE && !COMP_VIEWER) ? 1 : 0, compview: COMP_VIEWER ? 1 : 0 }); }
 let compSyncSent = false;
 /* Автозапуск соревнования: админ создаёт турнир из пакета в hash, ученик
    просит текущее состояние. Вызывается после hello (ключ администратора уже
    проверен сервером). */
 function compMaybeAuto(){
   if(!NET_AUTO_COMP || !relayHelloSeen) return;
+  if(COMP_VIEWER){
+    if(!compSyncSent){
+      compSyncSent = true;
+      relaySend({ t:'comp_sync' });
+    }
+    return;
+  }
   if(COMP_PAYLOAD){
     if(compCreateSent) return;
     if(!netRoom.isAdmin){
@@ -2086,7 +2095,15 @@ function netRacerLimit(){
   return 0;
 }
 function netSelfIsSpectator(){
+  if(COMP_VIEWER) return !!(netRoom.active && netRoom.info);
+  if(netRoom.compSelf && netRoom.compSelf.observer) return !!(netRoom.active && netRoom.info);
   return !!(netIsSpectate() && netRoom.info && netRoom.selfId === netRoom.info.host_user_id);
+}
+/* Доска только для просмотра: явная ссылка наблюдателя или серверное решение
+   (повторное подключение к доске, когда организатор уже онлайн). */
+function compViewOnly(self){
+  const s = self || netRoom.compSelf;
+  return !!(COMP_VIEWER || (s && (s.observer || s.canControl === false)));
 }
 /* Индекс уровня для сетевой игры: трасса из params.race либо карта/лес/свободный полёт. */
 function netLevelIndex(info){
@@ -2373,6 +2390,15 @@ function compSetupAdminUrl(payload){
   u.hash = 'comp=' + b64UrlEncode(JSON.stringify(payload));
   return u.toString();
 }
+/* Ссылка для наблюдателей: тот же ключ, но без создания турнира и без управления. */
+function compSetupWatchUrl(){
+  let base;
+  try{ base = relayHttpUrlFromAddr(compSetup.relay); }catch(_){ base = 'http://' + compSetup.relay + '/?lan'; }
+  const u = new URL(base);
+  if(compSetup.key) u.searchParams.set('admin', compSetup.key);
+  u.searchParams.set('compwatch', '1');
+  return u.toString();
+}
 function compSetupStationUrls(ids){
   let base;
   try{ base = relayHttpUrlFromAddr(compSetup.relay); }catch(_){ base = 'http://' + compSetup.relay + '/?lan'; }
@@ -2406,6 +2432,11 @@ function compSetupInstructions(key, relay){
       '<p class="cp-hint">Можно один раз открыть на каждом ПК <code>http://' +
         escapeHtml((relay || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '') || 'IP:8080') +
         '/station.html</code> и выбрать R109-xx, R110-xx или R114-xx — метка сохранится в браузере.</p>' +
+    '</details>' +
+    '<details class="cp-details"><summary>Ссылка для наблюдателей (только просмотр)</summary>' +
+      '<div class="cp-links"><div><b>Наблюдатель</b> <code>' + escapeHtml(compSetupWatchUrl()) + '</code></div></div>' +
+      '<p class="cp-hint">Откройте эту ссылку на компьютерах, с которых нужно смотреть турнир. ' +
+        'Управление остаётся на доске организатора; наблюдатели не могут стартовать заезды, менять состав, трассу или компьютеры.</p>' +
     '</details>' +
     '<p class="cp-hint">Логин — централизованный: учитель входит на сайт через портал, ученики не вводят логин и пароль.</p>' +
   '</div>';
@@ -4572,6 +4603,7 @@ function specHudBuild(){
     if(COMP_ADMIN_PAGE) compCloseRequest();
     else netLeave();
   });
+  if(leave && (COMP_VIEWER || (netRoom.compSelf && netRoom.compSelf.observer))) leave.style.display = 'none';
   specHudBuilt = true;
 }
 
@@ -4624,7 +4656,11 @@ function specHudUpdate(now){
 
   if(specHudEl) specHudEl.classList.toggle('director', director);
   const badge = document.getElementById('specBadge');
-  if(badge) badge.textContent = director ? 'НАБЛЮДАТЕЛЬ · ГОНКА' : 'НАБЛЮДАТЕЛЬ · ПАРНАЯ ГОНКА';
+  const observer = !!(COMP_VIEWER || (netRoom.compSelf && netRoom.compSelf.observer));
+  if(badge) badge.textContent = (director ? 'НАБЛЮДАТЕЛЬ · ГОНКА' : 'НАБЛЮДАТЕЛЬ · ПАРНАЯ ГОНКА') +
+    (observer ? ' · ТОЛЬКО ПРОСМОТР' : '');
+  const leaveBtn = document.getElementById('specLeaveBtn');
+  if(leaveBtn) leaveBtn.style.display = observer ? 'none' : '';
 
   if(director){
     specTableUpdate(racers, rows, total);
@@ -4829,19 +4865,24 @@ function compStationNotice(text, isError){
 }
 function compAdminBoot(){
   if(!compPrepEl) return;
+  const viewOnly = compViewOnly();
   document.body.classList.add('comp-admin');
   compAdminEl.innerHTML = '';
   compPrepEl.classList.add('show');
   compPrepEl.innerHTML = '<div class="cp-card cp-boot">' +
-    '<div class="cp-kicker">СОРЕВНОВАНИЕ</div>' +
+    '<div class="cp-kicker">СОРЕВНОВАНИЕ' + (viewOnly ? ' · НАБЛЮДАТЕЛЬ' : '') + '</div>' +
     '<h2>Ожидание турнира</h2>' +
-    '<p>Создайте соревнование на сайте <b>fly.nayanovaacademy.ru</b>: «Сетевая игра» → «🏆 Соревнование». ' +
-      'Сайт откроет эту страницу с составом участников и запустит сетку.</p>' +
+    (viewOnly
+      ? '<p>Режим наблюдателя: управление недоступно. Когда организатор создаст турнир, ' +
+          'здесь автоматически появится обзор заездов и таблица.</p>'
+      : '<p>Создайте соревнование на сайте <b>fly.nayanovaacademy.ru</b>: «Сетевая игра» → «🏆 Соревнование». ' +
+          'Сайт откроет эту страницу с составом участников и запустит сетку.</p>') +
     (compNotice ? '<div class="cp-note ' + (compNoticeOk ? 'ok' : 'err') + '">' + escapeHtml(compNotice) + '</div>' : '') +
     '<p class="cp-muted">Релей: <b>' + escapeHtml(relayTarget || location.host) + '</b>. ' +
       'Компьютеры: ' + COMP_STATIONS.map(escapeHtml).join(', ') + '.</p>' +
     '<div class="cp-foot"><button type="button" data-comp="refresh">🔄 Проверить турнир</button>' +
-      '<a class="cp-linkbtn" href="https://fly.nayanovaacademy.ru/" target="_blank" rel="noopener">Открыть сайт</a></div>' +
+      (viewOnly ? '' : '<a class="cp-linkbtn" href="https://fly.nayanovaacademy.ru/" target="_blank" rel="noopener">Открыть сайт</a>') +
+    '</div>' +
     '</div>';
 }
 function compRaceOptionsHtml(c, selected){
@@ -4858,37 +4899,44 @@ function compNextTrackHeat(c){
   if(c.phase === 'prep') return c.currentHeat || c.nextHeat || null;
   return null;
 }
-function compNextTrackSelectHtml(c){
+function compNextTrackSelectHtml(c, viewOnly){
   const heat = compNextTrackHeat(c);
   if(!heat) return '';
   const cur = heat.track || (c && c.track) || 'utt1';
+  if(viewOnly){
+    return '<div class="cp-track"><span>Трасса следующего заезда: <b>' +
+      escapeHtml(compHeatTrackName(c, heat)) + '</b></span>' +
+      '<span class="cp-muted">Выбирает организатор</span></div>';
+  }
   return '<div class="cp-track"><label>Трасса следующего заезда: ' +
     '<select id="cpNextTrack" data-heat-id="' + Number(heat.id) + '">' + compRaceOptionsHtml(c, cur) + '</select></label>' +
     '<span class="cp-muted">Можно менять перед каждым заездом · сейчас ' +
       escapeHtml(compHeatTrackName(c, heat)) + '</span></div>';
 }
-function compRosterHtml(c){
+function compRosterHtml(c, viewOnly){
   const students = (c && c.students) || [];
   const rows = students.map(s =>
     '<div class="cp-roster-row">' +
       '<span>' + escapeHtml(s.name) +
         (s.className && s.className !== c.className ? ' <em>' + escapeHtml(s.className) + '</em>' : '') +
       '</span>' +
-      '<button type="button" class="cp-roster-del" data-comp="remove-student" data-sid="' + Number(s.id) +
-        '" title="Удалить участника из турнира">✕</button>' +
+      (viewOnly ? '' : '<button type="button" class="cp-roster-del" data-comp="remove-student" data-sid="' + Number(s.id) +
+        '" title="Удалить участника из турнира">✕</button>') +
     '</div>').join('');
   return '<details class="cp-details" open><summary>Участники · ' + students.length +
-    ' <em class="cp-muted">(добавление/удаление между заездами)</em></summary>' +
+    (viewOnly ? '' : ' <em class="cp-muted">(добавление/удаление между заездами)</em>') + '</summary>' +
     '<div class="cp-roster">' + (rows || '<p class="cp-muted">Нет участников.</p>') + '</div>' +
-    '<div class="cp-roster-add">' +
-      '<input id="cpNewStudent" type="text" maxlength="60" placeholder="Фамилия и имя" value="' +
-        escapeHtml(compDraftName) + '">' +
-      '<input id="cpNewClass" type="text" maxlength="60" placeholder="Класс (необязательно)" value="' +
-        escapeHtml(compDraftClass) + '">' +
-      '<button type="button" data-comp="add-student">＋ Добавить</button>' +
-    '</div>' +
-    '<p class="cp-hint">Новый участник попадёт в ещё не сыгранные заезды. Удалённый исчезнет из ' +
-      'будущих заездов; уже сыгранные результаты остаются в истории и на сайте.</p>' +
+    (viewOnly
+      ? '<p class="cp-hint">Состав участников меняет организатор между заездами.</p>'
+      : '<div class="cp-roster-add">' +
+          '<input id="cpNewStudent" type="text" maxlength="60" placeholder="Фамилия и имя" value="' +
+            escapeHtml(compDraftName) + '">' +
+          '<input id="cpNewClass" type="text" maxlength="60" placeholder="Класс (необязательно)" value="' +
+            escapeHtml(compDraftClass) + '">' +
+          '<button type="button" data-comp="add-student">＋ Добавить</button>' +
+        '</div>' +
+        '<p class="cp-hint">Новый участник попадёт в ещё не сыгранные заезды. Удалённый исчезнет из ' +
+          'будущих заездов; уже сыгранные результаты остаются в истории и на сайте.</p>') +
     '</details>';
 }
 function compStationPickerHtml(c){
@@ -4911,6 +4959,7 @@ function compStationPickerHtml(c){
 }
 function compAssignGrid(c, heat, opts){
   if(!heat) return '<p class="cp-muted">Заезд не назначен.</p>';
+  const readOnly = !!(opts && opts.readOnly);
   const map = heat.assignments || {};
   const byStation = {};
   const stationOf = {};
@@ -4936,7 +4985,7 @@ function compAssignGrid(c, heat, opts){
       '<span class="cp-pc ' + (s.connected ? 'on' : 'off') + '">' +
         (s.connected ? '● подключён' : '○ нет связи') + '</span>' +
       '<select class="cp-assign-sel" data-admin-assign="' + escapeHtml(s.id) + '" data-heat-id="' + Number(heat.id) + '"' +
-        (s.connected ? '' : ' disabled title="Компьютер не подключён"') + '>' +
+        (s.connected && !readOnly ? '' : ' disabled title="' + (readOnly ? 'Только просмотр' : 'Компьютер не подключён') + '"') + '>' +
         options + '</select>' +
     '</div>';
   }).join('');
@@ -4944,9 +4993,11 @@ function compAssignGrid(c, heat, opts){
   const freeStations = stations.filter(s => s.connected && !assigned.has(s.id));
   const lacking = participants.filter(sid => !map[sid]).map(sid => compStudentNameById(c, sid));
   return '<div class="cp-assign">' + rows + '</div>' +
-    (freeStations.length ? '<p class="cp-muted">Свободные подключённые ПК: ' + freeStations.map(s => escapeHtml(s.id)).join(', ') + '.</p>' : '') +
-    (lacking.length ? '<p class="cp-warn">Не назначены на компьютеры: ' + lacking.map(escapeHtml).join(', ') + '. Выберите их в списках выше.</p>' : '') +
-    '<p class="cp-hint">Для каждого компьютера выберите ученика этого заезда. Если компьютер уже занят, участники поменяются местами. «— свободно —» освобождает компьютер.</p>';
+    (readOnly
+      ? '<p class="cp-hint">Наблюдатель: расстановку участников по компьютерам выполняет организатор.</p>'
+      : (freeStations.length ? '<p class="cp-muted">Свободные подключённые ПК: ' + freeStations.map(s => escapeHtml(s.id)).join(', ') + '.</p>' : '') +
+        (lacking.length ? '<p class="cp-warn">Не назначены на компьютеры: ' + lacking.map(escapeHtml).join(', ') + '. Выберите их в списках выше.</p>' : '') +
+        '<p class="cp-hint">Для каждого компьютера выберите ученика этого заезда. Если компьютер уже занят, участники поменяются местами. «— свободно —» освобождает компьютер.</p>');
 }
 function compResultsHtml(c, heat){
   if(!heat || !heat.results || !heat.results.length) return '<p class="cp-muted">Результатов пока нет.</p>';
@@ -5007,6 +5058,15 @@ function compStationLinks(ids){
     .sort((a, b) => stationSortKeyApp(a) - stationSortKeyApp(b));
   return list.map(id => ({ id, url: base + '/?lan&station=' + encodeURIComponent(id) }));
 }
+/* Ссылка для дополнительных компьютеров-наблюдателей (только просмотр). */
+function compWatchUrl(){
+  let base = '';
+  try{ base = relayHttpUrlFromAddr(relayTarget || location.host); }
+  catch(_){ base = 'http://' + (relayTarget || location.host) + '/?lan'; }
+  base = base.replace(/\/?\?lan$/, '');
+  const key = NET_ADMIN_KEY || '';
+  return base + '/?lan' + (key ? '&admin=' + encodeURIComponent(key) : '') + '&compwatch=1';
+}
 function compIsPicking(c){
   if(!c || c.phase !== 'countdown') return false;
   if(typeof c.picking === 'boolean') return c.picking;
@@ -5037,8 +5097,10 @@ function compAdminRender(c, self){
     return;
   }
   compLoadTrack(c.track, false);
+  const viewOnly = compViewOnly(self);
   const key = [
     c.phase, c.track, (c.tracks || []).join(','),
+    viewOnly ? 1 : 0,
     c.currentHeat && c.currentHeat.id, c.currentHeat && c.currentHeat.track,
     c.currentHeat && (c.currentHeat.participants || []).join(','),
     c.nextHeat && c.nextHeat.id, c.nextHeat && c.nextHeat.track,
@@ -5065,7 +5127,8 @@ function compAdminRender(c, self){
     '<div class="cp-live-sub">' + escapeHtml(compTracksLabel(c)) + ' · ' + (c.rated ? 'РЕЙТИНГОВАЯ' : 'ТРЕНИРОВКА') +
       ' · ' + phaseLabel +
       ' · до ' + (Number(c.heatSize) || 6) + ' в заезде' +
-      (current ? ' · ' + escapeHtml(current.label) : '') + '</div>';
+      (current ? ' · ' + escapeHtml(current.label) : '') +
+      (viewOnly ? ' · НАБЛЮДАТЕЛЬ · ТОЛЬКО ПРОСМОТР' : '') + '</div>';
 
   const topRows = (c.standings || []).slice(0, 8).map(r =>
     '<div class="cp-live-row ' + (r.status || '') + '"><b>' + r.place + '</b><span>' + escapeHtml(r.name) + '</span><em>' + escapeHtml(r.note || '') + '</em></div>').join('');
@@ -5073,7 +5136,7 @@ function compAdminRender(c, self){
     '<div class="cp-live-rows">' + (topRows || '<div class="cp-muted">Нет участников</div>') + '</div>' +
     '<div class="cp-live-actions">' +
       (inRace ? '<button type="button" data-comp="board">' + (compBoardOpen ? 'Скрыть доску' : 'Сетка и положение') + '</button>' : '') +
-      (inRace && !picking ? '<button type="button" data-comp="finish">■ Завершить заезд</button>' : '') +
+      (inRace && !picking && !viewOnly ? '<button type="button" data-comp="finish">■ Завершить заезд</button>' : '') +
     '</div>' +
     (compNotice ? '<div class="cp-note ' + (compNoticeOk ? 'ok' : 'err') + '">' + escapeHtml(compNotice) + '</div>' : '');
 
@@ -5085,27 +5148,32 @@ function compAdminRender(c, self){
     const heat = current;
     body = '<div class="cp-section"><div class="cp-kicker">ЗАЕЗД · ' + escapeHtml(heat ? heat.label : '—') + '</div>' +
       '<h3>' + escapeHtml((c.rounds.find(r => r.heats.some(h => heat && h.id === heat.id)) || {}).name || '') + '</h3>' +
-      compAssignGrid(c, heat) +
+      compAssignGrid(c, heat, { readOnly: viewOnly }) +
       '<div class="cp-participants"><span>Участники:</span> ' +
         ((heat && heat.participants || []).map(sid => '<b class="cp-pill">' + escapeHtml(compStudentNameById(c, sid)) + '</b>').join('')) +
       '</div>' +
-      compRosterHtml(c) +
+      compRosterHtml(c, viewOnly) +
       (c.startedOnce || compHasMultiTracks(c)
         ? '<div class="cp-track"><span>Набор трасс: <b>' +
             escapeHtml((c.tracks && c.tracks.length ? c.tracks.map(compTrackName).join(', ') : compTrackName(c.track))) + '</b></span>' +
             (compHasMultiTracks(c) ? '<span class="cp-muted">В «накоплении очков» трассы чередуются; следующую можно выбрать вручную.</span>' : '') +
-          '</div>' + compNextTrackSelectHtml(c)
-        : '<div class="cp-track"><label>Трасса: <select id="cpTrack">' + compRaceOptionsHtml(c) + '</select></label>' +
-          '<span class="cp-muted">Трассу можно будет менять перед каждым заездом</span></div>') +
+          '</div>' + compNextTrackSelectHtml(c, viewOnly)
+        : '<div class="cp-track">' + (viewOnly
+            ? '<span>Трасса: <b>' + escapeHtml(compTrackName(c.track)) + '</b></span><span class="cp-muted">Выбирает организатор</span>'
+            : '<label>Трасса: <select id="cpTrack">' + compRaceOptionsHtml(c) + '</select></label>' +
+              '<span class="cp-muted">Трассу можно будет менять перед каждым заездом</span>') + '</div>') +
       '<div class="cp-track"><label><input type="checkbox" id="cpRated"' + (c.rated ? ' checked' : '') +
-        (c.startedOnce ? ' disabled' : '') + '> Рейтинговая гонка</label>' +
+        (c.startedOnce || viewOnly ? ' disabled' : '') + '> Рейтинговая гонка</label>' +
         '<span class="cp-muted">' + (c.startedOnce
           ? 'Тип зафиксирован после первого заезда'
-          : 'Тренировка не влияет на рейтинг, но сохраняется в истории') + '</span></div>' +
+          : (viewOnly ? 'Тип турнира задаёт организатор'
+            : 'Тренировка не влияет на рейтинг, но сохраняется в истории')) + '</span></div>' +
       '<div class="cp-foot">' +
-        '<button class="cp-primary" type="button" data-comp="start"' + (heat && heat.assignmentsReady ? '' : ' disabled') + '>▶ Начать заезд</button>' +
+        (viewOnly
+          ? '<span class="cp-muted">Старт заезда выполняет организатор со своей доски.</span>'
+          : '<button class="cp-primary" type="button" data-comp="start"' + (heat && heat.assignmentsReady ? '' : ' disabled') + '>▶ Начать заезд</button>') +
         '<button type="button" data-comp="refresh">Обновить</button>' +
-        '<button class="cp-danger" type="button" data-comp="close">Закрыть соревнование</button>' +
+        (viewOnly ? '' : '<button class="cp-danger" type="button" data-comp="close">Закрыть соревнование</button>') +
       '</div></div>';
   } else if(c.phase === 'heat_done'){
     const last = c.lastHeat;
@@ -5113,21 +5181,23 @@ function compAdminRender(c, self){
     body = '<div class="cp-section"><div class="cp-kicker">ЗАЕЗД ЗАВЕРШЁН · ' + escapeHtml(last ? last.label : '') +
       (compHasMultiTracks(c) && last && last.track ? ' · ' + escapeHtml(compTrackName(last.track)) : '') + '</div>' +
       compResultsHtml(c, last) +
-      compRosterHtml(c) +
+      compRosterHtml(c, viewOnly) +
       (next ? '<h3>Следующий заезд · ' + escapeHtml(next.label) + ' · ' + escapeHtml(compHeatTrackName(c, next)) + '</h3>' +
-        compNextTrackSelectHtml(c) +
-        compAssignGrid(c, next) : '<p class="cp-muted">Следующего заезда нет — финал завершён.</p>') +
+        compNextTrackSelectHtml(c, viewOnly) +
+        compAssignGrid(c, next, { readOnly: viewOnly }) : '<p class="cp-muted">Следующего заезда нет — финал завершён.</p>') +
       '<div class="cp-foot">' +
-        '<button class="cp-primary" type="button" data-comp="next">' + (next ? 'Готовить следующий заезд →' : 'Показать итог') + '</button>' +
+        (viewOnly
+          ? '<span class="cp-muted">Следующий заезд запускает организатор.</span>'
+          : '<button class="cp-primary" type="button" data-comp="next">' + (next ? 'Готовить следующий заезд →' : 'Показать итог') + '</button>') +
         '<button type="button" data-comp="refresh">Обновить</button>' +
-        '<button class="cp-danger" type="button" data-comp="close">Закрыть соревнование</button>' +
+        (viewOnly ? '' : '<button class="cp-danger" type="button" data-comp="close">Закрыть соревнование</button>') +
       '</div></div>';
   } else if(c.phase === 'finished'){
     body = '<div class="cp-section"><div class="cp-kicker">СОРЕВНОВАНИЕ ЗАВЕРШЕНО</div>' +
       '<h3>Итоговое положение</h3>' + compStandingsHtml(c, true) +
       '<div class="cp-foot">' +
         '<a class="cp-linkbtn" href="https://fly.nayanovaacademy.ru/" target="_blank" rel="noopener">На сайт</a>' +
-        '<button class="cp-danger" type="button" data-comp="close">Закрыть соревнование</button>' +
+        (viewOnly ? '' : '<button class="cp-danger" type="button" data-comp="close">Закрыть соревнование</button>') +
       '</div></div>';
   } else {
     body = '<div class="cp-section"><div class="cp-kicker">' + (picking ? 'ПОДГОТОВКА К СТАРТУ' : 'ЗАЕЗД ИДЁТ') + '</div>' +
@@ -5137,25 +5207,28 @@ function compAdminRender(c, self){
         : 'Трансляция — на доске наблюдателя. Ниже — сетка и текущее положение.') + '</p>' +
       '<h3>Положение</h3>' + compStandingsHtml(c, false) +
       '<div class="cp-foot"><button type="button" data-comp="board">Скрыть доску</button>' +
-        (picking ? '' : '<button class="cp-danger" type="button" data-comp="finish">■ Завершить заезд</button>') +
+        (picking || viewOnly ? '' : '<button class="cp-danger" type="button" data-comp="finish">■ Завершить заезд</button>') +
       '</div></div>';
   }
 
   compPrepEl.innerHTML = '<div class="cp-card">' +
-    '<div class="cp-head"><div><div class="cp-kicker">СОРЕВНОВАНИЕ</div>' +
+    '<div class="cp-head"><div><div class="cp-kicker">СОРЕВНОВАНИЕ' + (viewOnly ? ' · НАБЛЮДАТЕЛЬ' : '') + '</div>' +
       '<h2>' + escapeHtml(c.title || 'Турнир') + '</h2>' +
       '<div class="cp-sub">' + escapeHtml(c.className || 'Класс') + ' · ' + escapeHtml(compFormatName(c.format)) + ' · ' + escapeHtml(compTracksLabel(c)) + ' · ' + escapeHtml(compModeName(c.mode)) + ' · ' + phaseLabel + '</div></div>' +
       (inRace ? '<button type="button" class="cp-x" data-comp="board" title="Свернуть доску">✕</button>' : '') + '</div>' +
     (compNotice ? '<div class="cp-note ' + (compNoticeOk ? 'ok' : 'err') + '">' + escapeHtml(compNotice) + '</div>' : '') +
     body +
-    ((c.phase === 'prep' || c.phase === 'heat_done') ? compStationPickerHtml(c) : '') +
+    ((c.phase === 'prep' || c.phase === 'heat_done') && !viewOnly ? compStationPickerHtml(c) : '') +
     '<details class="cp-details"><summary>Рейтинг</summary>' + compRatingHtml(c) + '</details>' +
     '<details class="cp-details"><summary>Текущее турнирное положение</summary>' + compStandingsHtml(c, c.phase === 'finished') + '</details>' +
     '<details class="cp-details"><summary>Турнирная сетка</summary>' + compBracketHtml(c) + '</details>' +
-    '<details class="cp-details"><summary>Ссылки для компьютеров 109/110/114</summary>' +
+    '<details class="cp-details"><summary>Ссылки для компьютеров 109/110/114 и наблюдателей</summary>' +
       '<div class="cp-links">' + compStationLinks(c.stationIds).map(x =>
-        '<div><b>' + escapeHtml(x.id) + '</b> <code>' + escapeHtml(x.url) + '</code></div>').join('') + '</div>' +
-      '<button type="button" data-comp="copy-links">Скопировать все ссылки</button></details>' +
+        '<div><b>' + escapeHtml(x.id) + '</b> <code>' + escapeHtml(x.url) + '</code></div>').join('') +
+        '<div><b>Наблюдатель</b> <code>' + escapeHtml(compWatchUrl()) + '</code></div></div>' +
+      '<button type="button" data-comp="copy-links">Скопировать все ссылки</button> ' +
+      '<button type="button" data-comp="copy-watch">Ссылка наблюдателя</button>' +
+      '<p class="cp-hint">Ссылка наблюдателя открывает турнир без управления — её можно открыть на нескольких компьютерах.</p></details>' +
     '</div>';
 }
 function compBeginHeat(c, self){
@@ -5490,6 +5563,7 @@ function compHandleClosed(message){
 }
 function compCloseRequest(){
   if(!COMP_ADMIN_PAGE) return;
+  if(compViewOnly()){ compAdminNotice('Режим наблюдателя: закрыть турнир может только организатор.', false); return; }
   if(!relayReady){ compAdminNotice('Релей не подключён. Закрыть соревнование нельзя.', false); return; }
   if(!confirm('Закрыть соревнование для всех участников?')) return;
   relaySend({ t:'comp_close' });
@@ -5500,6 +5574,10 @@ function compAdminClick(e){
   const action = btn.dataset.comp;
   if(action === 'refresh'){ compNotice = ''; relaySend({ t:'comp_sync' }); return; }
   if(!relayReady){ compAdminNotice('Релей не подключён. Проверьте, что сервер запущен, и обновите страницу.', false); return; }
+  if(compViewOnly() && ['start','finish','next','close','save-stations','clear-stations','add-student','remove-student'].indexOf(action) >= 0){
+    compAdminNotice('Режим наблюдателя: управление доступно только организатору.', false);
+    return;
+  }
   if(action === 'start') relaySend({ t:'comp_start' });
   else if(action === 'finish'){
     if(confirm('Завершить текущий заезд и зафиксировать результаты?')) relaySend({ t:'comp_finish' });
@@ -5536,15 +5614,25 @@ function compAdminClick(e){
   }
   else if(action === 'board'){ compBoardOpen = !compBoardOpen; compAdminRender(netRoom.comp, netRoom.compSelf); }
   else if(action === 'copy-links'){
-    const text = compStationLinks(netRoom.comp && netRoom.comp.stationIds).map(x => x.url).join('\n');
+    const text = compStationLinks(netRoom.comp && netRoom.comp.stationIds).map(x => x.url)
+      .concat([compWatchUrl()]).join('\n');
     if(navigator.clipboard && navigator.clipboard.writeText){
       navigator.clipboard.writeText(text).then(()=> compAdminNotice('Ссылки скопированы', true)).catch(()=> window.prompt('Ссылки для компьютеров', text));
     } else {
       window.prompt('Ссылки для компьютеров', text);
     }
   }
+  else if(action === 'copy-watch'){
+    const text = compWatchUrl();
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(()=> compAdminNotice('Ссылка наблюдателя скопирована', true)).catch(()=> window.prompt('Ссылка наблюдателя', text));
+    } else {
+      window.prompt('Ссылка наблюдателя', text);
+    }
+  }
 }
 function compAdminChange(e){
+  if(compViewOnly()) return;
   if(e.target && e.target.id === 'cpTrack'){
     relaySend({ t:'comp_set_track', track: e.target.value });
     compNotice = '';
@@ -5576,7 +5664,7 @@ function compAdminChange(e){
   }
 }
 function compAdminInput(e){
-  if(!e.target) return;
+  if(!e.target || compViewOnly()) return;
   if(e.target.id === 'cpNewStudent') compDraftName = e.target.value;
   else if(e.target.id === 'cpNewClass') compDraftClass = e.target.value;
 }

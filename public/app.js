@@ -7461,6 +7461,10 @@ function getRaceAssets(){
     flagGeo:   new THREE.PlaneGeometry(1.05, 0.65),
     coneGeo:   new THREE.ConeGeometry(0.42, 0.95, 10),
     bandGeo:   new THREE.TorusGeometry(0.24, 0.06, 6, 14),
+    unitBox:   new THREE.BoxGeometry(1, 1, 1),
+    unitPlane: new THREE.PlaneGeometry(1, 1),
+    gateNet:   new THREE.MeshBasicMaterial({ color:0x3b9dff, transparent:true, opacity:.13, side:THREE.DoubleSide, depthWrite:false }),
+    gateChecker: new THREE.MeshBasicMaterial({ map:checker, side:THREE.DoubleSide }),
   };
   return raceAssets;
 }
@@ -7471,32 +7475,38 @@ function buildRaceGate(g, idx){
   g.raceGate = true;
   g.baseColor = 0xffb03a;
   g.mat = new THREE.MeshStandardMaterial({ color:g.baseColor, emissive:0xff7a00, emissiveIntensity:.35, roughness:.45, metalness:.15 });
-  g.netMat = new THREE.MeshBasicMaterial({ color:0x3b9dff, transparent:true, opacity:.13, side:THREE.DoubleSide, depthWrite:false });
   const grp = new THREE.Group();
-  const postGeo = new THREE.BoxGeometry(t, r*2 + t*2, t);
-  const barGeo  = new THREE.BoxGeometry(r*2 + t*2, t, t);
-  const parts = [[postGeo,-(r+t/2),0],[postGeo,(r+t/2),0],[barGeo,0,(r+t/2)],[barGeo,0,-(r+t/2)]];
-  for(const [geo,x,y] of parts){
-    const m = new THREE.Mesh(geo, g.mat);
-    m.position.set(x, y, 0); m.castShadow = true; grp.add(m);
-  }
-  const gGeo = new THREE.BoxGeometry(t*1.25, t*1.25, t*1.25);
+  /* Рама — 8 одинаковых боксов в одном InstancedMesh: одна отрисовка на
+     ворота вместо четырёх стоек/перекладин и четырёх косынок. */
+  const frame = new THREE.InstancedMesh(A.unitBox, g.mat, 8);
+  frame.castShadow = true; frame.receiveShadow = false;
+  const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), sc4 = new THREE.Vector3(), tr4 = new THREE.Vector3();
+  const setPart = (i, x, y, sx, sy, sz)=>{
+    tr4.set(x, y, 0); sc4.set(sx, sy, sz); m4.compose(tr4, q4, sc4); frame.setMatrixAt(i, m4);
+  };
+  const span = r*2 + t*2;
+  setPart(0, -(r+t/2), 0, t, span, t);
+  setPart(1,  (r+t/2), 0, t, span, t);
+  setPart(2, 0,  (r+t/2), span, t, t);
+  setPart(3, 0, -(r+t/2), span, t, t);
+  let gi = 4;
   for(const sx of [-1,1]) for(const sy of [-1,1]){
-    const gu = new THREE.Mesh(gGeo, g.mat);
-    gu.position.set(sx*(r-t*0.1), sy*(r-t*0.1), 0); grp.add(gu);
+    setPart(gi++, sx*(r-t*0.1), sy*(r-t*0.1), t*1.25, t*1.25, t*1.25);
   }
-  const net = new THREE.Mesh(new THREE.PlaneGeometry(r*2, r*2), g.netMat);
+  frame.instanceMatrix.needsUpdate = true;
+  grp.add(frame);
+  const net = new THREE.Mesh(A.unitPlane, A.gateNet);
+  net.scale.set(r*2, r*2, 1);
   net.renderOrder = 2; grp.add(net);
-  const banner = new THREE.Mesh(
-    new THREE.PlaneGeometry(r*2 + t*2, 0.7),
-    new THREE.MeshBasicMaterial({ map:A.checker, side:THREE.DoubleSide })
-  );
+  const banner = new THREE.Mesh(A.unitPlane, A.gateChecker);
+  banner.scale.set(r*2 + t*2, 0.7, 1);
   banner.position.set(0, r + t + 0.45, 0.03); grp.add(banner);
   const label = makeTextTexture(String(idx+1), 128, 128, null, '#ffe066', 'bold 80px sans-serif');
   const plate = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.95, 0.95),
+    A.unitPlane,
     new THREE.MeshBasicMaterial({ map:label, transparent:true, depthWrite:false, side:THREE.DoubleSide })
   );
+  plate.scale.set(0.95, 0.95, 1);
   /* номер развёрнут навстречу пилоту (локальный −Z — откуда он летит) */
   plate.position.set(0, r + t + 1.2, -0.05);
   plate.rotation.y = Math.PI;
@@ -7542,14 +7552,16 @@ function buildRaceProps(lv){
   buildStartGantry();
   const gates = lv.gates || [];
   const A = getRaceAssets();
-  const flagMats = [A.flagRed, A.flagWhite];
+  const flagsRed = [], flagsWhite = [], cones = [];
   let fi = 0;
   for(const g of gates){
     if(g.type !== 'ring') continue;
     const off = (g.r||3) + 1.4, th = g.faceYaw || 0;
     const ox = Math.cos(th)*off, oz = -Math.sin(th)*off;
-    makeFlag(g.pos[0]-ox, g.pos[2]-oz, flagMats[fi%2]);
-    makeFlag(g.pos[0]+ox, g.pos[2]+oz, flagMats[(fi+1)%2]);
+    const left = { x:g.pos[0]-ox, z:g.pos[2]-oz };
+    const right = { x:g.pos[0]+ox, z:g.pos[2]+oz };
+    (fi % 2 === 0 ? flagsRed : flagsWhite).push(left);
+    (fi % 2 === 0 ? flagsWhite : flagsRed).push(right);
     fi++;
   }
   for(let i=1;i<gates.length;i++){
@@ -7557,13 +7569,42 @@ function buildRaceProps(lv){
     const dx = b[0]-a[0], dz = b[2]-a[2];
     const len = Math.hypot(dx, dz);
     if(len < 2) continue;
-    const steps = Math.max(1, Math.floor(len/9));
+    const steps = Math.max(1, Math.floor(len/7));
     for(let s=1;s<steps;s++){
       const u = s/steps;
       const x = a[0]+dx*u, z = a[2]+dz*u;
       if(Math.hypot(x, z) < 6) continue;
-      makeCone(x, z);
+      cones.push({ x, z });
     }
+  }
+
+  const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), sc4 = new THREE.Vector3(1,1,1), tr4 = new THREE.Vector3();
+  const makeFlags = (list, mat) => {
+    if(!list.length) return;
+    const poles = new THREE.InstancedMesh(A.poleGeo, A.pole, list.length);
+    const cloth = new THREE.InstancedMesh(A.flagGeo, mat, list.length);
+    poles.castShadow = true; cloth.castShadow = false;
+    list.forEach((f, i)=>{
+      tr4.set(f.x, 1.6, f.z); m4.compose(tr4, q4, sc4); poles.setMatrixAt(i, m4);
+      tr4.set(f.x + 0.58, 2.75, f.z); m4.compose(tr4, q4, sc4); cloth.setMatrixAt(i, m4);
+    });
+    poles.instanceMatrix.needsUpdate = cloth.instanceMatrix.needsUpdate = true;
+    levelRoot.add(poles); levelRoot.add(cloth);
+  };
+  makeFlags(flagsRed, A.flagRed);
+  makeFlags(flagsWhite, A.flagWhite);
+
+  if(cones.length){
+    const coneInst = new THREE.InstancedMesh(A.coneGeo, A.cone, cones.length);
+    const bandInst = new THREE.InstancedMesh(A.bandGeo, A.coneBand, cones.length);
+    coneInst.castShadow = true; bandInst.castShadow = false;
+    const bandQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0), Math.PI/2);
+    cones.forEach((c, i)=>{
+      tr4.set(c.x, 0.48, c.z); m4.compose(tr4, q4, sc4); coneInst.setMatrixAt(i, m4);
+      tr4.set(c.x, 0.46, c.z); m4.compose(tr4, bandQ, sc4); bandInst.setMatrixAt(i, m4);
+    });
+    coneInst.instanceMatrix.needsUpdate = bandInst.instanceMatrix.needsUpdate = true;
+    levelRoot.add(coneInst); levelRoot.add(bandInst);
   }
 }
 
@@ -7690,6 +7731,7 @@ function buildForest(){
   const pts = [];
   for(let i = 0; i <= 200; i++){ const p = forestPath(i/200); pts.push([p.x, p.z]); }
   buildForestTrees(pts, 900);
+  buildLoopProps(forestPath, forestTerrain);
 
   /* --- стартовая арка «СТАРТ · ФИНИШ» на дороге, по рельефу --- */
   const t0 = -1/80, sp = forestPath(t0), stg = forestTangent(t0);
@@ -7804,7 +7846,59 @@ function buildLoopGates(pathFn, n, terrainFn){
     gates.push({ type:'ring', pos:[p.x, GROUND_REST + base + clr, p.z], r:3.0,
                  faceYaw: Math.atan2(tg.x, tg.z) });
   }
+  buildLoopProps(pathFn, terrainFn);
   return gates;
+}
+/* Дорожная обстановка кольцевых трасс: стопки покрышек и вешки.
+   Всё инстансами — 3 draw call на трассу вместо сотен отдельных мешей. */
+function buildLoopProps(pathFn, terrainFn){
+  const tireGeo = new THREE.TorusGeometry(0.55, 0.17, 6, 12);
+  const tireMat = new THREE.MeshStandardMaterial({ color:0x17191c, roughness:.95 });
+  const stackCount = 12;
+  const tires = new THREE.InstancedMesh(tireGeo, tireMat, stackCount * 3);
+  tires.castShadow = true; tires.receiveShadow = false;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+  const flat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0), Math.PI/2);
+  let k = 0;
+  for(let i = 0; i < stackCount; i++){
+    const t = 0.03 + (i + 0.5) / stackCount * 0.94;
+    const p = pathFn(t), tg = loopTangent(pathFn, t);
+    const side = i % 2 ? 1 : -1;
+    const x = p.x + tg.z * side * 8.2;
+    const z = p.z - tg.x * side * 8.2;
+    const base = terrainFn ? terrainFn(x, z) : 0;
+    for(let layer = 0; layer < 3; layer++){
+      tr.set(x, base + 0.18 + layer * 0.34, z);
+      m.compose(tr, flat, sc);
+      tires.setMatrixAt(k++, m);
+    }
+  }
+  tires.instanceMatrix.needsUpdate = true;
+  levelRoot.add(tires);
+
+  const postGeo = new THREE.CylinderGeometry(0.045, 0.07, 0.95, 5);
+  const postMat = new THREE.MeshStandardMaterial({ color:0xf2f2f2, roughness:.55 });
+  const bandGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.13, 5);
+  const bandMat = new THREE.MeshStandardMaterial({ color:0xff3b30, emissive:0x7a120c, emissiveIntensity:.25, roughness:.5 });
+  const perSide = 18;
+  const posts = new THREE.InstancedMesh(postGeo, postMat, perSide * 2);
+  const bands = new THREE.InstancedMesh(bandGeo, bandMat, perSide * 2);
+  posts.castShadow = false; bands.castShadow = false;
+  k = 0;
+  for(let i = 0; i < perSide; i++){
+    const t = 0.02 + (i + 0.5) / perSide * 0.96;
+    const p = pathFn(t), tg = loopTangent(pathFn, t);
+    for(const side of [-1, 1]){
+      const x = p.x + tg.z * side * 6.4;
+      const z = p.z - tg.x * side * 6.4;
+      const base = terrainFn ? terrainFn(x, z) : 0;
+      tr.set(x, base + 0.475, z); m.compose(tr, q, sc); posts.setMatrixAt(k, m);
+      tr.set(x, base + 0.78, z); m.compose(tr, q, sc); bands.setMatrixAt(k, m);
+      k++;
+    }
+  }
+  posts.instanceMatrix.needsUpdate = bands.instanceMatrix.needsUpdate = true;
+  levelRoot.add(posts); levelRoot.add(bands);
 }
 function trackLoopPoints(pathFn, n){
   const pts = [];
@@ -8009,6 +8103,7 @@ function buildCityBuildings(pts){
   const tints = [0xaab2bf, 0x939dad, 0xb8b0a3, 0x8792a4, 0xc0b6a9, 0x9aa4b6];
   const mats = tints.map(c => new THREE.MeshStandardMaterial({ map:facade, color:c, roughness:.85 }));
   const roofMat = new THREE.MeshStandardMaterial({ color:0x3b4048, roughness:.95 });
+  const roofDetails = [];
   const placed = [];
   const n = 170;
   for(let i = 0; i < n; i++){
@@ -8027,14 +8122,39 @@ function buildCityBuildings(pts){
                         Math.abs(z - o.z) < (d + o.d)/2 + 4)) continue;
     placed.push({ x, z, w, d });
     const mat = mats[(rnd()*mats.length)|0];
-    const box = new THREE.Mesh(
-      new THREE.BoxGeometry(w, h, d),
-      [mat, mat, roofMat, roofMat, mat, mat]   /* бока — фасад, верх/низ — крыша */
-    );
+    /* Один материал на здание вместо массива из шести: 1 draw call на корпус
+       плюс отдельная крыша. Раньше BoxGeometry с material[] давал до 6 вызовов. */
+    const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
     box.position.set(x, h/2, z);
     box.castShadow = true; box.receiveShadow = true;
     levelRoot.add(box);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 0.38, d + 0.35), roofMat);
+    roof.position.set(x, h + 0.19, z);
+    roof.castShadow = true; roof.receiveShadow = true;
+    levelRoot.add(roof);
+    if(h > 14 && rnd() < 0.58){
+      roofDetails.push({
+        x: x + (rnd() - 0.5) * w * 0.55,
+        z: z + (rnd() - 0.5) * d * 0.55,
+        y: h + 0.38,
+      });
+    }
     addSolid(x, h/2, z, w, h, d);
+  }
+  /* Вентиляция/кондиционеры на крышах — один InstancedMesh на весь город. */
+  if(roofDetails.length){
+    const acGeo = new THREE.BoxGeometry(1.15, 0.65, 0.85);
+    const acMat = new THREE.MeshStandardMaterial({ color:0x9aa3ad, roughness:.78, metalness:.2 });
+    const ac = new THREE.InstancedMesh(acGeo, acMat, roofDetails.length);
+    ac.castShadow = false; ac.receiveShadow = true;
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+    roofDetails.forEach((d, i)=>{
+      tr.set(d.x, d.y + 0.325, d.z);
+      m.compose(tr, q, sc);
+      ac.setMatrixAt(i, m);
+    });
+    ac.instanceMatrix.needsUpdate = true;
+    levelRoot.add(ac);
   }
 }
 
@@ -9444,6 +9564,8 @@ function buildStadium(lv){
   const backGeo = new THREE.BoxGeometry(1, 1, 0.5);
   const seatA = new THREE.MeshStandardMaterial({ color:0x2f6fb5, roughness:.85 });
   const seatB = new THREE.MeshStandardMaterial({ color:0x24517f, roughness:.85 });
+  const crowd = [];
+  const crowdColors = [0xd94a4a, 0x3b9dff, 0x39d353, 0xf2c94c, 0xf4f7fb, 0x9b59b6, 0xf2994a, 0x2c3e50];
   function addStand(len, px, pz, rotY){
     const grp = new THREE.Group();
     for(let i = 0; i < T; i++){
@@ -9467,11 +9589,53 @@ function buildStadium(lv){
     const c = Math.abs(Math.cos(rotY)), s = Math.abs(Math.sin(rotY));
     stadiumSolid(px + Math.sin(rotY)*totalD/2, totalH/2, pz + Math.cos(rotY)*totalD/2,
                  c*len + s*totalD, totalH, s*len + c*totalD);
+
+    /* Зрители: инстансовые капсулы + головы, без теней. */
+    const seats = Math.max(2, Math.floor(len / 3.1));
+    for(let row = 0; row < T; row++){
+      const seatY = baseY + (row + 1) * rise + 0.06;
+      for(let j = 0; j < seats; j++){
+        if(rnd() < 0.34) continue;
+        const lx = -len/2 + (j + 0.5) * (len / seats);
+        const lz = row * dep + dep * 0.5;
+        const wx = px + Math.cos(rotY)*lx + Math.sin(rotY)*lz;
+        const wz = pz - Math.sin(rotY)*lx + Math.cos(rotY)*lz;
+        crowd.push({
+          x: wx, z: wz,
+          y: seatY + 0.52,
+          s: 0.88 + rnd() * 0.24,
+          color: crowdColors[(rnd() * crowdColors.length) | 0],
+        });
+      }
+    }
   }
   addStand(HD*2, cx+HW+2.6, cz, Math.PI/2);
   addStand(HD*2, cx-HW-2.6, cz, -Math.PI/2);
   addStand(HW*2, cx, cz+HD+2.6, 0);
   addStand(HW*2, cx, cz-HD-2.6, Math.PI);
+
+  /* Зрители — два InstancedMesh на весь стадион, без теней. */
+  if(crowd.length){
+    const bodyGeo = new THREE.CylinderGeometry(0.15, 0.18, 0.55, 6);
+    const bodyMat = new THREE.MeshStandardMaterial({ color:0xffffff, roughness:.88 });
+    const headGeo = new THREE.SphereGeometry(0.135, 6, 5);
+    const headMat = new THREE.MeshStandardMaterial({ color:0xd8b08a, roughness:.9 });
+    const bodies = new THREE.InstancedMesh(bodyGeo, bodyMat, crowd.length);
+    const heads = new THREE.InstancedMesh(headGeo, headMat, crowd.length);
+    bodies.castShadow = false; heads.castShadow = false;
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+    const col = new THREE.Color();
+    crowd.forEach((p, i)=>{
+      sc.set(p.s, p.s, p.s);
+      tr.set(p.x, p.y, p.z); m.compose(tr, q, sc); bodies.setMatrixAt(i, m);
+      tr.set(p.x, p.y + 0.43 * p.s, p.z); m.compose(tr, q, sc); heads.setMatrixAt(i, m);
+      col.setHex(p.color); bodies.setColorAt(i, col);
+    });
+    bodies.instanceMatrix.needsUpdate = true;
+    heads.instanceMatrix.needsUpdate = true;
+    if(bodies.instanceColor) bodies.instanceColor.needsUpdate = true;
+    levelRoot.add(bodies); levelRoot.add(heads);
+  }
 
   /* --- козырёк над трибунами с опорами --- */
   const roofY = baseY + T*rise + 3.4;

@@ -45,7 +45,7 @@ const PUBDIR = path.join(__dirname, '..', 'public');
 const MAPS = ['meadow', 'city', 'canyon', 'forest'];
 const MODES = ['angle', 'acro'];
 /* Гоночные трассы: стадионные UTT и лесная. ID общие с public/app.js. */
-const RACES = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village', 'quarry', 'port', 'alpine'];
+const RACES = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village', 'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry'];
 const MAX_OPTIONS = [2, 4, 6, 8];
 const MAX_HARD = 8;
 const PUBLIC_MAX = 4;                 // больше — только администратор
@@ -136,6 +136,7 @@ const COMP_TIMEOUT = {             // страховка на случай «з�
   utt1: 130000, utt2: 110000, utt5: 120000, utt4: 120000,
   forest: 330000, city: 350000, village: 370000,
   quarry: 390000, port: 350000, alpine: 410000,
+  metro: 140000, skyport: 135000, foundry: 140000,
 };
 /* Турнир сохраняется между перезапусками релея (каталог data/ в .gitignore). */
 const COMP_STATE_DIR = path.join(__dirname, 'data');

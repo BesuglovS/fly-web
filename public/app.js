@@ -136,7 +136,52 @@ const sky = new THREE.Mesh(
 scene.add(sky);
 
 /* ---------- Свет ---------- */
-scene.add(new THREE.HemisphereLight(0xdff0ff, 0x3a5a3a, 1.05));
+const hemi = new THREE.HemisphereLight(0xdff0ff, 0x3a5a3a, 1.05);
+scene.add(hemi);
+const LEVEL_ATMOS = {
+  default: {
+    fog:0xaec9e6, fogNear:120, fogFar:320,
+    skyTop:0x2b6fd6, skyBottom:0xdcecff,
+    sun:0xfff3d6, sunIntensity:1.9,
+    hemiSky:0xdff0ff, hemiGround:0x3a5a3a, hemiIntensity:1.05,
+  },
+  metro: {
+    fog:0x0b131c, fogNear:28, fogFar:190,
+    skyTop:0x07111c, skyBottom:0x172836,
+    sun:0xa9ccff, sunIntensity:0.55,
+    hemiSky:0x8fb0cc, hemiGround:0x26323a, hemiIntensity:0.78,
+  },
+  skyport: {
+    fog:0x2f415c, fogNear:80, fogFar:320,
+    skyTop:0x16305a, skyBottom:0xc08060,
+    sun:0xffc080, sunIntensity:1.15,
+    hemiSky:0xb0d2ff, hemiGround:0x313a48, hemiIntensity:0.95,
+  },
+  foundry: {
+    fog:0x251c18, fogNear:38, fogFar:220,
+    skyTop:0x121a28, skyBottom:0x70402a,
+    sun:0xff9a60, sunIntensity:0.9,
+    hemiSky:0xb08a70, hemiGround:0x2a1c16, hemiIntensity:0.8,
+  },
+};
+function applyLevelAtmosphere(lv){
+  const a = LEVEL_ATMOS[(lv && lv.atmosphere) || 'default'] || LEVEL_ATMOS.default;
+  if(scene.fog){
+    scene.fog.color.setHex(a.fog);
+    scene.fog.near = a.fogNear;
+    scene.fog.far = a.fogFar;
+  }
+  const u = sky.material && sky.material.uniforms;
+  if(u && u.top && u.bottom){
+    u.top.value.setHex(a.skyTop);
+    u.bottom.value.setHex(a.skyBottom);
+  }
+  sun.color.setHex(a.sun);
+  sun.intensity = a.sunIntensity;
+  hemi.color.setHex(a.hemiSky);
+  hemi.groundColor.setHex(a.hemiGround);
+  hemi.intensity = a.hemiIntensity;
+}
 const sun = new THREE.DirectionalLight(0xfff3d6, 1.9);
 sun.position.set(60, 90, 40);
 sun.castShadow = true;
@@ -220,6 +265,7 @@ function rnd(){ seed = (seed*1664525 + 1013904223) % 4294967296; return seed/429
 /* Корень для объектов текущего уровня (перестраивается при загрузке) */
 const levelRoot = new THREE.Group();
 scene.add(levelRoot);
+let levelDyn = null;   // анимации движущихся объектов текущей трассы
 
 /* ============================================================
    Модель БПЛА — с чёткой ориентацией
@@ -1959,6 +2005,9 @@ const NET_RACE_NAMES = {
   quarry: 'Каменный карьер',
   port: 'Порт',
   alpine: 'Зимний перевал',
+  metro: 'Метро-депо',
+  skyport: 'Небесный порт',
+  foundry: 'Кибер-завод',
 };
 /* Адрес релея по умолчанию: машина в локальной сети школы. */
 const NET_RELAY_DEFAULT = '10.12.114.100:8080';
@@ -7406,6 +7455,7 @@ function disposeTree(node){
   });
 }
 function clearLevelRoot(){
+  levelDyn = null;
   for(let i=levelRoot.children.length-1;i>=0;i--){
     const c = levelRoot.children[i];
     disposeTree(c);
@@ -7527,8 +7577,8 @@ function getRaceAssets(){
 function buildRaceGate(g, idx){
   const r = g.r, t = 0.28, A = getRaceAssets();
   g.raceGate = true;
-  g.baseColor = 0xffb03a;
-  g.mat = new THREE.MeshStandardMaterial({ color:g.baseColor, emissive:0xff7a00, emissiveIntensity:.35, roughness:.45, metalness:.15 });
+  g.baseColor = g.baseColor || 0xffb03a;
+  g.mat = new THREE.MeshStandardMaterial({ color:g.baseColor, emissive:g.baseColor, emissiveIntensity:.35, roughness:.45, metalness:.15 });
   const grp = new THREE.Group();
   /* Рама — 8 одинаковых боксов в одном InstancedMesh: одна отрисовка на
      ворота вместо четырёх стоек/перекладин и четырёх косынок. */
@@ -7884,6 +7934,9 @@ const TRACK_LOOPS = {
   quarry:  { path: quarryPath,  tangent: quarryTangent,  terrain: quarryTerrain },
   port:    { path: portPath,    tangent: portTangent,    terrain: null },
   alpine:  { path: alpinePath,  tangent: alpineTangent,  terrain: alpineTerrain },
+  metro:   { path: metroPath,   tangent: metroTangent,   terrain: null },
+  skyport: { path: skyportPath, tangent: skyportTangent, terrain: null },
+  foundry: { path: foundryPath, tangent: foundryTangent, terrain: null },
 };
 
 function loopStart(pathFn, terrainFn){
@@ -8995,6 +9048,500 @@ function buildAlpine(){
   buildLoopStartArch(alpinePath, alpineTerrain, 0x4a3a2a);
 }
 
+/* ============================================================
+   КОМПАКТНЫЕ МНОГОУРОВНЕВЫЕ ТРАССЫ
+   Метро-депо, небесный порт и кибер-завод. Общие помощники ниже
+   используют InstancedMesh и не создают тяжёлых коллайдеров на пути.
+   ============================================================ */
+function metroPath(t){
+  const a = t * Math.PI * 2;
+  return { x: Math.cos(a)*54 + Math.sin(3*a)*7, z: Math.sin(a)*42 + Math.cos(2*a)*5 };
+}
+function skyportPath(t){
+  const a = t * Math.PI * 2;
+  return { x: Math.cos(a)*64 + Math.sin(2*a)*8, z: Math.sin(a)*45 + Math.cos(3*a)*6 };
+}
+function foundryPath(t){
+  const a = t * Math.PI * 2;
+  return { x: Math.cos(a)*52 + Math.sin(3*a)*5, z: Math.sin(a)*44 + Math.cos(2*a)*7 };
+}
+function metroTangent(t){ return loopTangent(metroPath, t); }
+function skyportTangent(t){ return loopTangent(skyportPath, t); }
+function foundryTangent(t){ return loopTangent(foundryPath, t); }
+
+function buildCompactGates(pathFn, heights, colors){
+  return heights.map((h, i) => {
+    const t = i / heights.length;
+    const p = pathFn(t), tg = loopTangent(pathFn, t);
+    return {
+      type:'ring', pos:[p.x, GROUND_REST + h, p.z], r:2.9,
+      faceYaw: Math.atan2(tg.x, tg.z),
+      baseColor: colors[i % colors.length],
+    };
+  });
+}
+
+function addSearchlightRig(x, z, y, color, radius, speed, phase, dyn){
+  if(isMobile) return;
+  const light = new THREE.SpotLight(color, 6, radius * 2.6, 0.4, 0.62, 1.1);
+  light.castShadow = false;
+  light.position.set(x, y, z);
+  light.target.position.set(x, 0, z);
+  levelRoot.add(light);
+  levelRoot.add(light.target);
+  dyn.push((t)=>{
+    const a = t * speed + phase;
+    light.position.set(x + Math.cos(a)*radius, y, z + Math.sin(a)*radius);
+    light.target.position.set(x + Math.cos(a + 0.8)*radius*0.3, 0, z + Math.sin(a + 0.8)*radius*0.3);
+    light.target.updateMatrixWorld();
+  });
+}
+
+function addCarTraffic(pathFn, opts, dyn){
+  const count = opts.count || 8;
+  const y = opts.y != null ? opts.y : 0.35;
+  const lane = opts.lane || 2.4;
+  const bodyMat = new THREE.MeshStandardMaterial({ color:0xffffff, roughness:.45, metalness:.35 });
+  const body = new THREE.InstancedMesh(new THREE.BoxGeometry(1.65, .52, 3.2), bodyMat, count);
+  body.castShadow = false;
+  const head = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, .13, .08),
+    new THREE.MeshBasicMaterial({ color:0xffe6a8 }), count);
+  const tail = new THREE.InstancedMesh(new THREE.BoxGeometry(1.05, .11, .08),
+    new THREE.MeshBasicMaterial({ color:0xff3328 }), count);
+  head.castShadow = false; tail.castShadow = false;
+  const palette = opts.colors || [0xd94a4a, 0x3b9dff, 0xe8eef7, 0x39d353, 0xf2c94c, 0x8e9aa6];
+  const cars = [];
+  const col = new THREE.Color();
+  for(let i = 0; i < count; i++){
+    cars.push({
+      t: (i + 0.5) / count,
+      speed: (opts.speed || 0.012) * (0.72 + rnd() * 0.55),
+      lane: (i % 2 ? 1 : -1) * lane,
+    });
+    col.setHex(palette[(rnd() * palette.length) | 0]);
+    body.setColorAt(i, col);
+  }
+  if(body.instanceColor) body.instanceColor.needsUpdate = true;
+  levelRoot.add(body); levelRoot.add(head); levelRoot.add(tail);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+  dyn.push((elapsed, dt)=>{
+    for(let i = 0; i < cars.length; i++){
+      const c = cars[i];
+      c.t = (c.t + c.speed * dt) % 1;
+      const p = pathFn(c.t), tg = loopTangent(pathFn, c.t);
+      const x = p.x + tg.z * c.lane, z = p.z - tg.x * c.lane;
+      const yaw = Math.atan2(tg.x, tg.z);
+      q.setFromAxisAngle(Y_AXIS, yaw);
+      tr.set(x, y + .28, z); m.compose(tr, q, sc); body.setMatrixAt(i, m);
+      const fx = Math.sin(yaw), fz = Math.cos(yaw);
+      tr.set(x + fx*1.62, y + .40, z + fz*1.62); m.compose(tr, q, sc); head.setMatrixAt(i, m);
+      tr.set(x - fx*1.58, y + .38, z - fz*1.58); m.compose(tr, q, sc); tail.setMatrixAt(i, m);
+    }
+    body.instanceMatrix.needsUpdate = head.instanceMatrix.needsUpdate = tail.instanceMatrix.needsUpdate = true;
+  });
+}
+
+function addLinearTrain(ax, az, bx, bz, y, color, dyn){
+  const dx = bx - ax, dz = bz - az;
+  const yaw = Math.atan2(dx, dz);
+  const group = new THREE.Group();
+  group.rotation.y = yaw;
+  const bodyMat = new THREE.MeshStandardMaterial({ color:0x26313a, roughness:.48, metalness:.55 });
+  const winMat = new THREE.MeshBasicMaterial({ color });
+  for(let i = 0; i < 3; i++){
+    const car = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.7, 7.2), bodyMat);
+    car.position.z = (i - 1) * 7.7;
+    car.castShadow = true;
+    group.add(car);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(.06, 1.1, 5.5), winMat);
+    win.position.set(1.28, .35, car.position.z);
+    group.add(win);
+    const win2 = win.clone();
+    win2.position.x = -1.28;
+    group.add(win2);
+  }
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(1.7, .16, .12), new THREE.MeshBasicMaterial({ color:0xffffff }));
+  nose.position.set(0, .7, 11.7);
+  group.add(nose);
+  levelRoot.add(group);
+  const len = Math.max(0.001, Math.hypot(dx, dz));
+  dyn.push((elapsed)=>{
+    let u = (elapsed * 0.035) % 2;
+    let dir = 1;
+    if(u > 1){ u = 2 - u; dir = -1; }
+    group.position.set(ax + dx * u, y + 1.35, az + dz * u);
+    group.rotation.y = yaw + (dir < 0 ? Math.PI : 0);
+  });
+}
+
+function addElevatorRig(x, z, y0, y1, color, dyn, phase){
+  const material = new THREE.MeshStandardMaterial({ color:0x6f8ca3, roughness:.25, metalness:.45, transparent:true, opacity:.72 });
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.3, 2.2), material);
+  const strip = new THREE.Mesh(new THREE.BoxGeometry(2.0, .1, .06),
+    new THREE.MeshStandardMaterial({ color, emissive:color, emissiveIntensity:1.3 }));
+  strip.position.set(0, .9, 1.13);
+  cab.add(strip);
+  cab.position.set(x, y0, z);
+  cab.castShadow = true;
+  levelRoot.add(cab);
+  dyn.push((elapsed)=>{
+    const u = (Math.sin(elapsed * .55 + (phase || 0)) + 1) / 2;
+    cab.position.y = y0 + (y1 - y0) * u;
+  });
+}
+
+function addCompactBuildings(pathFn, pts, opts){
+  const n = opts.count || 40;
+  const radius = opts.radius || LOOP_PATH_R;
+  const facade = opts.facade || makeCityFacadeTexture();
+  const tints = opts.tints || [0xaab2bf, 0x939dad, 0xb8b0a3, 0x8792a4];
+  const mats = tints.map(c => new THREE.MeshStandardMaterial({ map:facade, color:c, roughness:.85 }));
+  const roofMat = new THREE.MeshStandardMaterial({ color:opts.roof || 0x30363e, roughness:.95 });
+  const placed = [];
+  const roofDetails = [];
+  const signs = [];
+  for(let i = 0; i < n; i++){
+    const p = pathFn((i + 0.5) / n), tg = loopTangent(pathFn, (i + 0.5) / n);
+    const side = (i % 2) ? 1 : -1;
+    const nx = tg.z * side, nz = -tg.x * side;
+    const off = (opts.offMin || 18) + rnd() * ((opts.offMax || 34) - (opts.offMin || 18));
+    const x = p.x + nx * off + tg.x * (rnd() - .5) * 8;
+    const z = p.z + nz * off + tg.z * (rnd() - .5) * 8;
+    const w = (opts.wMin || 7) + rnd() * ((opts.wMax || 14) - (opts.wMin || 7));
+    const d = (opts.dMin || 7) + rnd() * ((opts.dMax || 14) - (opts.dMin || 7));
+    const h = (opts.hMin || 10) + rnd() * ((opts.hMax || 30) - (opts.hMin || 10));
+    if(Math.hypot(x, z) > radius) continue;
+    if(distToRoad(pts, x, z) < Math.hypot(w, d) * .5 + (opts.clear || 12)) continue;
+    if(placed.some(o => Math.abs(x-o.x) < (w+o.w)/2 + 2 && Math.abs(z-o.z) < (d+o.d)/2 + 2)) continue;
+    placed.push({ x, z, w, d });
+    const mat = mats[(rnd() * mats.length) | 0];
+    const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    box.position.set(x, h/2, z);
+    box.castShadow = true; box.receiveShadow = true;
+    levelRoot.add(box);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(w + .3, .35, d + .3), roofMat);
+    roof.position.set(x, h + .18, z);
+    roof.castShadow = true;
+    levelRoot.add(roof);
+    if(opts.solids) addSolid(x, h/2, z, w, h, d);
+    if(opts.ac && rnd() < .55){
+      roofDetails.push({ x:x + (rnd()-.5)*w*.5, y:h + .35, z:z + (rnd()-.5)*d*.5 });
+    }
+    if(opts.neon && rnd() < .38){
+      signs.push({
+        x:x + nx*(w*.5 + .08), y:h*.55 + rnd()*h*.25, z:z + nz*(w*.5 + .08),
+        yaw:Math.atan2(nx, nz), w:1.8 + rnd()*2.6, h:.22 + rnd()*.45,
+        color:opts.signColors ? opts.signColors[(rnd()*opts.signColors.length)|0] : 0x00d4ff,
+      });
+    }
+  }
+  if(roofDetails.length){
+    const ac = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, .6, .8),
+      new THREE.MeshStandardMaterial({ color:0x9aa3ad, roughness:.8, metalness:.2 }), roofDetails.length);
+    ac.castShadow = false;
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+    roofDetails.forEach((d, i)=>{ tr.set(d.x, d.y + .3, d.z); m.compose(tr, q, sc); ac.setMatrixAt(i, m); });
+    ac.instanceMatrix.needsUpdate = true;
+    levelRoot.add(ac);
+  }
+  if(signs.length){
+    const signGeo = new THREE.BoxGeometry(1, 1, .06);
+    const signMat = new THREE.MeshBasicMaterial({ color:0xffffff });
+    const inst = new THREE.InstancedMesh(signGeo, signMat, signs.length);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+    const col = new THREE.Color();
+    signs.forEach((s, i)=>{
+      tr.set(s.x, s.y, s.z); q.setFromAxisAngle(Y_AXIS, s.yaw); sc.set(s.w, s.h, 1);
+      m.compose(tr, q, sc); inst.setMatrixAt(i, m);
+      col.setHex(s.color); inst.setColorAt(i, col);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    if(inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    levelRoot.add(inst);
+  }
+}
+
+function addBillboard(text, x, y, z, yaw, color, bg){
+  const tex = makeTextTexture(text, 512, 128, bg || '#08121c', color || '#9fe8ff', 'bold 64px sans-serif');
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(10, 2.5),
+    new THREE.MeshBasicMaterial({ map:tex, transparent:true, side:THREE.DoubleSide })
+  );
+  mesh.position.set(x, y, z);
+  mesh.rotation.y = yaw || 0;
+  levelRoot.add(mesh);
+  return mesh;
+}
+
+/* ============================================================
+   ТРАССА 1: МЕТРО-ДЕПО
+   ============================================================ */
+function buildMetro(){
+  seed = 710001;
+  const pts = trackLoopPoints(metroPath, 220);
+  buildTrackBackdrop(0x161d24, -0.02);
+  buildLoopRoad(metroPath, 4.8, 0.10, 0x303941, makePavementTexture(), 0.4, null);
+  buildLoopStartArch(metroPath, null, 0x2b313c);
+
+  const wallMat = new THREE.MeshStandardMaterial({ color:0x5a6672, roughness:.9, metalness:.06 });
+  const columnMat = new THREE.MeshStandardMaterial({ color:0x6b7885, roughness:.76, metalness:.18 });
+  const neonMat = new THREE.MeshStandardMaterial({ color:0x21c7ff, emissive:0x21c7ff, emissiveIntensity:1.35 });
+  const beamMat = new THREE.MeshStandardMaterial({ color:0x2a333c, roughness:.65, metalness:.35 });
+  const segs = 28;
+  const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 24, 5.7), wallMat, segs * 2);
+  const strips = new THREE.InstancedMesh(new THREE.BoxGeometry(.12, .14, 5.2), neonMat, segs * 2);
+  const cols = new THREE.InstancedMesh(new THREE.CylinderGeometry(.4, .55, 24, 8), columnMat, segs);
+  const beams = new THREE.InstancedMesh(new THREE.BoxGeometry(20, .4, .5), beamMat, 15);
+  walls.castShadow = true; cols.castShadow = true;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+  for(let i = 0; i < segs; i++){
+    const t = (i + .5) / segs, p = metroPath(t), tg = metroTangent(t);
+    const yaw = Math.atan2(tg.x, tg.z);
+    q.setFromAxisAngle(Y_AXIS, yaw);
+    for(const side of [-1, 1]){
+      const nx = tg.z * side, nz = -tg.x * side;
+      tr.set(p.x + nx*9, 12, p.z + nz*9); m.compose(tr, q, sc); walls.setMatrixAt(i*2 + (side > 0 ? 1 : 0), m);
+      tr.set(p.x + nx*8.15, 3.4, p.z + nz*8.15); m.compose(tr, q, sc); strips.setMatrixAt(i*2 + (side > 0 ? 1 : 0), m);
+    }
+    tr.set(p.x + tg.z*6.8, 12, p.z - tg.x*6.8); m.compose(tr, q, sc); cols.setMatrixAt(i, m);
+  }
+  for(let i = 0; i < 15; i++){
+    const t = (i + .5) / 15, p = metroPath(t), tg = metroTangent(t);
+    tr.set(p.x, 26.5, p.z); q.setFromAxisAngle(Y_AXIS, Math.atan2(tg.x, tg.z)); m.compose(tr, q, sc); beams.setMatrixAt(i, m);
+  }
+  walls.instanceMatrix.needsUpdate = strips.instanceMatrix.needsUpdate = true;
+  cols.instanceMatrix.needsUpdate = beams.instanceMatrix.needsUpdate = true;
+  levelRoot.add(walls); levelRoot.add(strips); levelRoot.add(cols); levelRoot.add(beams);
+
+  addBillboard('МЕТРО · ЛИНИЯ 7', 0, 10, -78, 0, '#9fe8ff');
+  addBillboard('ВЫХОД →', 72, 7, 0, Math.PI/2, '#ffd23f');
+
+  const dyn = [];
+  addLinearTrain(-82, -58, 82, -58, .55, 0x5fe3ff, dyn);
+  addLinearTrain(-82, 58, 82, 58, .55, 0xffb03a, dyn);
+  addElevatorRig(0, -28, 3, 15, 0x39d353, dyn, 0);
+  addSearchlightRig(-68, -54, 20, 0x9fe8ff, 30, .45, 0, dyn);
+  addSearchlightRig(68, 54, 20, 0xffd23f, 30, .38, 2, dyn);
+  dyn.push((t)=>{ neonMat.emissiveIntensity = 1.05 + .35 * Math.sin(t * 3.2); });
+  levelDyn = { update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+}
+
+/* ============================================================
+   ТРАССА 2: НЕБЕСНЫЙ ПОРТ
+   ============================================================ */
+function addSkyportPlane(dyn, opts){
+  const group = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color:0xdce7f2, roughness:.4, metalness:.35 });
+  const darkMat = new THREE.MeshStandardMaterial({ color:0x28313b, roughness:.6, metalness:.3 });
+  const windowMat = new THREE.MeshBasicMaterial({ color:0x9fe8ff });
+  const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(.55, .72, 8.5, 10), bodyMat);
+  fuselage.rotation.x = Math.PI / 2; fuselage.castShadow = true; group.add(fuselage);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(9.2, .14, 1.8), bodyMat);
+  wing.position.z = .6; wing.castShadow = true; group.add(wing);
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(3.4, .12, .8), bodyMat);
+  tail.position.set(0, .5, -3.6); group.add(tail);
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(.12, 1.4, 1.1), bodyMat);
+  fin.position.set(0, .8, -3.8); group.add(fin);
+  const win = new THREE.Mesh(new THREE.BoxGeometry(.12, .22, 5.4), windowMat);
+  win.position.set(0, .38, .1); group.add(win);
+  for(const sx of [-1, 1]){
+    const eng = new THREE.Mesh(new THREE.CylinderGeometry(.3, .3, 1.2, 8), darkMat);
+    eng.rotation.x = Math.PI / 2; eng.position.set(sx*3.0, -.1, .7); group.add(eng);
+  }
+  group.position.set(opts.x, opts.y || .8, opts.z);
+  group.rotation.y = opts.yaw || Math.PI/2;
+  levelRoot.add(group);
+  dyn.push((t)=>{
+    const u = (t * (opts.speed || .025) + (opts.phase || 0)) % 1;
+    const x = opts.x + (opts.dx || 120) * (u - .5);
+    group.position.x = x;
+    group.position.y = (opts.y || .8) + (opts.takeoff ? Math.max(0, u - .3) * opts.takeoff : 0);
+  });
+}
+
+function buildSkyport(){
+  seed = 810002;
+  const pts = trackLoopPoints(skyportPath, 220);
+  buildTrackBackdrop(0x39434d, 0);
+  buildLoopRoad(skyportPath, 5.6, .12, 0x424b55, makePavementTexture(), .38, null);
+  buildLoopStartArch(skyportPath, null, 0x42515f);
+
+  const concrete = new THREE.MeshStandardMaterial({ color:0x7b8794, roughness:.85 });
+  const dark = new THREE.MeshStandardMaterial({ color:0x3a4652, roughness:.55, metalness:.35 });
+  const glass = new THREE.MeshStandardMaterial({ color:0x9fdcff, emissive:0x174c6a, emissiveIntensity:.45, roughness:.2, metalness:.35 });
+  const terminal = new THREE.Mesh(new THREE.BoxGeometry(46, 12, 14), concrete);
+  terminal.position.set(-108, 6, 0); terminal.castShadow = true; terminal.receiveShadow = true; levelRoot.add(terminal);
+  addSolid(-108, 6, 0, 46, 12, 14);
+  for(let i = 0; i < 5; i++){
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(7, 2.2, .12), glass);
+    strip.position.set(-126 + i*9, 7.2, 7.1); levelRoot.add(strip);
+  }
+  const terminalRoof = new THREE.Mesh(new THREE.BoxGeometry(47, .4, 15), dark);
+  terminalRoof.position.set(-108, 12.2, 0); levelRoot.add(terminalRoof);
+  for(const [x,z] of [[-42,-100],[32,-100],[88,58]]){
+    const h = 9 + rnd()*3;
+    const hangar = new THREE.Mesh(new THREE.BoxGeometry(24, h, 17), dark);
+    hangar.position.set(x, h/2, z); hangar.castShadow = true; levelRoot.add(hangar);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(25, .45, 18), concrete);
+    roof.position.set(x, h + .2, z); levelRoot.add(roof);
+    addSolid(x, h/2, z, 24, h, 17);
+  }
+  const tower = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3.1, 22, 12), concrete);
+  tower.position.set(61, 11, 61); tower.castShadow = true; levelRoot.add(tower);
+  const cab = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 3.6, 3.2, 12), glass);
+  cab.position.set(61, 22.2, 61); levelRoot.add(cab);
+  addSolid(61, 11, 61, 6, 22, 6);
+  const beaconMat = new THREE.MeshStandardMaterial({ color:0xff3b30, emissive:0xff3b30, emissiveIntensity:1.4 });
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(.32, 8, 6), beaconMat);
+  beacon.position.set(61, 24.2, 61); levelRoot.add(beacon);
+
+  const runway = new THREE.Mesh(new THREE.BoxGeometry(150, .12, 15), dark);
+  runway.position.set(0, .05, -82); levelRoot.add(runway);
+  const dashMat = new THREE.MeshBasicMaterial({ color:0xe8f2ff });
+  const dash = new THREE.InstancedMesh(new THREE.BoxGeometry(3.5, .03, .35), dashMat, 18);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+  for(let i = 0; i < 18; i++){ tr.set(-72 + i*8.5, .13, -82); m.compose(tr, q, sc); dash.setMatrixAt(i, m); }
+  dash.instanceMatrix.needsUpdate = true; levelRoot.add(dash);
+  const edgeMat = new THREE.MeshStandardMaterial({ color:0x38bfff, emissive:0x38bfff, emissiveIntensity:1.5 });
+  const edges = new THREE.InstancedMesh(new THREE.BoxGeometry(.28, .18, .28), edgeMat, 32);
+  for(let i = 0; i < 16; i++){
+    tr.set(-72 + i*9.6, .18, -90); m.compose(tr, q, sc); edges.setMatrixAt(i*2, m);
+    tr.set(-72 + i*9.6, .18, -74); m.compose(tr, q, sc); edges.setMatrixAt(i*2+1, m);
+  }
+  edges.instanceMatrix.needsUpdate = true; levelRoot.add(edges);
+
+  const containerGeo = new THREE.BoxGeometry(6, 2.6, 2.6);
+  const containerMat = new THREE.MeshStandardMaterial({ color:0xffffff, roughness:.7 });
+  const containers = new THREE.InstancedMesh(containerGeo, containerMat, 14);
+  const ccol = new THREE.Color();
+  const palette = [0xd94a4a, 0x3b9dff, 0x39d353, 0xf2c94c, 0x9b59b6];
+  for(let i = 0; i < 14; i++){
+    tr.set(-25 + (i % 7)*7, 1.3 + ((i/7)|0)*2.7, 72 + ((i/7)|0)*2.8);
+    m.compose(tr, q, sc); containers.setMatrixAt(i, m);
+    ccol.setHex(palette[i % palette.length]); containers.setColorAt(i, ccol);
+  }
+  containers.instanceMatrix.needsUpdate = true;
+  if(containers.instanceColor) containers.instanceColor.needsUpdate = true;
+  levelRoot.add(containers);
+
+  addBillboard('SKYPORT · NORTH', -24, 5, 77, 0, '#9fe8ff');
+  addBillboard('TAXI →', 48, 5, -66, Math.PI, '#ffe066');
+
+  const dyn = [];
+  addSkyportPlane(dyn, { x:-36, z:-82, y:1.0, dx:110, speed:.028, phase:0 });
+  addSkyportPlane(dyn, { x:48, z:-78, y:1.0, dx:100, speed:.022, phase:.45, takeoff:10 });
+  addCarTraffic(skyportPath, { count:5, y:.24, lane:8.2, speed:.008, colors:[0xd94a4a, 0xe8eef7, 0x3b9dff] }, dyn);
+  addElevatorRig(61, 61, 3, 19, 0x39d353, dyn, 1.2);
+  addSearchlightRig(-40, -50, 23, 0x9fe8ff, 36, .32, .5, dyn);
+  addSearchlightRig(44, 54, 23, 0xffd23f, 34, .28, 2.2, dyn);
+  dyn.push((t)=>{ edgeMat.emissiveIntensity = 1.0 + .6 * Math.sin(t * 4.0); });
+  levelDyn = { update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+}
+
+/* ============================================================
+   ТРАССА 3: КИБЕР-ЗАВОД
+   ============================================================ */
+function buildFoundry(){
+  seed = 910003;
+  const pts = trackLoopPoints(foundryPath, 220);
+  buildTrackBackdrop(0x211b16, 0);
+  buildLoopRoad(foundryPath, 5.2, .12, 0x3a332a, makePavementTexture(), .42, null);
+  buildLoopStartArch(foundryPath, null, 0x4b3a2a);
+
+  const steel = new THREE.MeshStandardMaterial({ color:0x5b666f, roughness:.55, metalness:.55 });
+  const dark = new THREE.MeshStandardMaterial({ color:0x343a42, roughness:.65, metalness:.4 });
+  const hot = new THREE.MeshStandardMaterial({ color:0xff5a1f, emissive:0xff3b00, emissiveIntensity:1.6, roughness:.4 });
+  const hotSoft = new THREE.MeshStandardMaterial({ color:0xffa54a, emissive:0xff6a00, emissiveIntensity:.9, roughness:.5 });
+  const tanks = new THREE.InstancedMesh(new THREE.CylinderGeometry(3.2, 3.8, 13, 12), steel, 9);
+  tanks.castShadow = true;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+  for(let i = 0; i < 9; i++){
+    const a = i * Math.PI * 2 / 9 + .25;
+    const x = Math.cos(a) * 28, z = Math.sin(a) * 24;
+    tr.set(x, 6.5, z); m.compose(tr, q, sc); tanks.setMatrixAt(i, m);
+    addSolid(x, 6.5, z, 7.6, 13, 7.6);
+  }
+  tanks.instanceMatrix.needsUpdate = true; levelRoot.add(tanks);
+  const furnace = new THREE.Mesh(new THREE.CylinderGeometry(7, 8.5, 17, 16), dark);
+  furnace.position.set(0, 8.5, 0); furnace.castShadow = true; levelRoot.add(furnace);
+  for(let i = 0; i < 3; i++){
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(7.2, .28, 6, 20), hot);
+    ring.rotation.x = Math.PI / 2; ring.position.set(0, 3 + i*4.5, 0); levelRoot.add(ring);
+  }
+  const chimney = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.3, 20, 10), steel);
+  chimney.position.set(0, 27, 0); chimney.castShadow = true; levelRoot.add(chimney);
+  addSolid(0, 8.5, 0, 16, 17, 16);
+
+  const vent = new THREE.Mesh(new THREE.BoxGeometry(160, .6, .6), steel);
+  vent.position.set(0, 18, 0); levelRoot.add(vent);
+  const catwalk = new THREE.InstancedMesh(new THREE.BoxGeometry(6, .25, 1.2), steel, 22);
+  for(let i = 0; i < 22; i++){
+    const t = (i + .5) / 22, p = foundryPath(t), tg = foundryTangent(t);
+    tr.set(p.x + tg.z*9.5, 11.5, p.z - tg.x*9.5); q.setFromAxisAngle(Y_AXIS, Math.atan2(tg.x, tg.z));
+    m.compose(tr, q, sc); catwalk.setMatrixAt(i, m);
+  }
+  catwalk.instanceMatrix.needsUpdate = true; levelRoot.add(catwalk);
+
+  const glow = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, .08, 4.2), hotSoft, 34);
+  for(let i = 0; i < 34; i++){
+    const t = (i + .5) / 34, p = foundryPath(t), tg = foundryTangent(t);
+    tr.set(p.x + tg.z*4.5, .16, p.z - tg.x*4.5); q.setFromAxisAngle(Y_AXIS, Math.atan2(tg.x, tg.z));
+    m.compose(tr, q, sc); glow.setMatrixAt(i, m);
+  }
+  glow.instanceMatrix.needsUpdate = true; levelRoot.add(glow);
+
+  addBillboard('FOUNDRY 09', -4, 8, 76, 0, '#ffb45a');
+  addBillboard('ОПАСНАЯ ЗОНА', 72, 7, -8, Math.PI/2, '#ff5a3c');
+
+  const dyn = [];
+  const crane = new THREE.Group();
+  const craneMat = steel;
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(.8, 16, .8), craneMat); leg.position.set(-11, 8, 0); crane.add(leg);
+  const leg2 = leg.clone(); leg2.position.x = 11; crane.add(leg2);
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(25, 1, 1.2), craneMat); beam.position.set(0, 16, 0); crane.add(beam);
+  const trolley = new THREE.Mesh(new THREE.BoxGeometry(2, 1.2, 2), dark); trolley.position.set(0, 15, 0); crane.add(trolley);
+  const hook = new THREE.Mesh(new THREE.CylinderGeometry(.08, .08, 5, 6), dark); hook.position.set(0, 12, 0); crane.add(hook);
+  crane.position.set(-54, 0, -7); levelRoot.add(crane);
+  dyn.push((t)=>{
+    crane.position.z = -4 + Math.sin(t * .35) * 3.5;
+    trolley.position.x = Math.sin(t * .55) * 8;
+    hook.position.x = trolley.position.x;
+  });
+
+  const conveyorMat = new THREE.MeshStandardMaterial({ color:0x59636e, roughness:.7 });
+  const boxes = new THREE.InstancedMesh(new THREE.BoxGeometry(1.3, .9, 1.3), conveyorMat, 10);
+  const boxPos = [];
+  for(let i = 0; i < 10; i++) boxPos.push({ t: i / 10 });
+  levelRoot.add(boxes);
+  dyn.push((t)=>{
+    for(let i = 0; i < 10; i++){
+      const u = (boxPos[i].t + t * .03) % 1;
+      tr.set(42 + u * 0, 12 + Math.sin(u * Math.PI) * .3, -48 + u * 42);
+      m.compose(tr, q, sc); boxes.setMatrixAt(i, m);
+    }
+    boxes.instanceMatrix.needsUpdate = true;
+  });
+
+  const armBaseMat = steel;
+  for(const side of [-1, 1]){
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.4, 1.2, 10), armBaseMat);
+    base.position.set(side*22, .6, -28); levelRoot.add(base);
+    const arm = new THREE.Group();
+    const segment = new THREE.Mesh(new THREE.BoxGeometry(1.2, .8, 7), hotSoft);
+    segment.position.z = 3.2; arm.add(segment);
+    const jaw = new THREE.Mesh(new THREE.BoxGeometry(1.4, .6, 1.8), dark);
+    jaw.position.z = 6.8; arm.add(jaw);
+    arm.position.set(side*22, 1.4, -28);
+    levelRoot.add(arm);
+    dyn.push((t)=>{ arm.rotation.y = Math.sin(t * .7 + side) * .8; });
+  }
+
+  addSearchlightRig(-44, -34, 18, 0xff8a50, 30, .3, 0, dyn);
+  addSearchlightRig(44, 34, 18, 0x8fe0ff, 30, .34, 1.5, dyn);
+  dyn.push((t)=>{ hot.emissiveIntensity = 1.2 + .55 * Math.sin(t * 2.5); });
+  levelDyn = { update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+}
+
 /* --- описания уровней (возрастающая сложность) --- */
 const LEVELS = [
   {
@@ -9305,6 +9852,45 @@ const LEVELS = [
     raceId:'alpine',
     timeLimit:320,
     gates: buildLoopGates(alpinePath, 40, alpineTerrain),
+  },
+  {
+    name:'Метро-депо (20 ворот)',
+    brief:'Компактная многоуровневая гонка в подземном депо: платформы, колонны, поезда и неоновые линии. Держитесь света.',
+    start: loopStart(metroPath, null),
+    terrain:'metro',
+    atmosphere:'metro',
+    race:true,
+    raceId:'metro',
+    timeLimit:110,
+    gates: buildCompactGates(metroPath,
+      [4,4,5,6,8,10,12,14,16,18,20,22,20,18,16,14,12,10,8,6],
+      [0xffb03a,0x39d353,0x00d4ff,0xff5ad0]),
+  },
+  {
+    name:'Небесный порт (20 ворот)',
+    brief:'Ночной vertiport: перрон, грузовые галереи, крышная полоса и диспетчерская башня. Между самолётами, огнями и трамваем.',
+    start: loopStart(skyportPath, null),
+    terrain:'skyport',
+    atmosphere:'skyport',
+    race:true,
+    raceId:'skyport',
+    timeLimit:105,
+    gates: buildCompactGates(skyportPath,
+      [4,5,6,8,10,12,14,16,18,20,24,28,30,28,24,20,16,12,8,5],
+      [0xffb03a,0x00d4ff,0xff5ad0,0x39d353]),
+  },
+  {
+    name:'Кибер-завод (20 ворот)',
+    brief:'Многоуровневый промышленный комплекс: литейный пол, трубы и мостки, крышные силосы, краны и раскалённый металл.',
+    start: loopStart(foundryPath, null),
+    terrain:'foundry',
+    atmosphere:'foundry',
+    race:true,
+    raceId:'foundry',
+    timeLimit:110,
+    gates: buildCompactGates(foundryPath,
+      [4,6,8,10,12,14,16,18,20,22,26,28,30,28,24,20,16,12,8,5],
+      [0xffb03a,0xff5a3c,0x00d4ff,0x39d353]),
   },
   {
     name:'Свободный полёт',
@@ -9759,8 +10345,10 @@ function buildStadium(lv){
 /* --- сборка сцены уровня --- */
 function buildLevelScene(lv){
   clearLevelRoot();
+  applyLevelAtmosphere(lv);
   const customTrack = lv.terrain === 'forest' || lv.terrain === 'city' || lv.terrain === 'village'
-    || lv.terrain === 'quarry' || lv.terrain === 'port' || lv.terrain === 'alpine';
+    || lv.terrain === 'quarry' || lv.terrain === 'port' || lv.terrain === 'alpine'
+    || lv.terrain === 'metro' || lv.terrain === 'skyport' || lv.terrain === 'foundry';
   terrainFn = (lv.terrain === 'forest') ? forestTerrain
             : (lv.terrain === 'quarry') ? quarryTerrain
             : (lv.terrain === 'alpine') ? alpineTerrain : null;
@@ -9772,6 +10360,9 @@ function buildLevelScene(lv){
   else if(lv.terrain === 'quarry') buildQuarry();
   else if(lv.terrain === 'port') buildPort();
   else if(lv.terrain === 'alpine') buildAlpine();
+  else if(lv.terrain === 'metro') buildMetro();
+  else if(lv.terrain === 'skyport') buildSkyport();
+  else if(lv.terrain === 'foundry') buildFoundry();
   else if(lv.race) buildStadium(lv);
   else if(lv.free) buildMapDecor(cfg.map);
   else if(lv.map) buildMapDecor(lv.map, lv.gates);
@@ -10097,6 +10688,7 @@ function animate(){
   const dt = Math.min(0.05, clock.getDelta());
   qTime += dt; qFrames++;
   gpUpdate();
+  if(levelDyn) levelDyn.update(dt, performance.now());
   /* Сетевой старт: до «GO» физика и таймер стоят, идёт отсчёт. */
   const frozen = netRace.active && (netRace.phase === 'waiting' || netRace.phase === 'countdown');
   if(frozen){

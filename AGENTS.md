@@ -20,14 +20,16 @@
   рыскание, висение, слалом, развороты, точная посадка, полоса препятствий,
   восьмёрка, коридор, гонка на время (timeLimit), диагонали, узкие ворота
   (constraints.maxRoll), отказ мотора (emergency), свободный полёт).
-- **Гонки на время** (`race:true`): 10 трасс — 4 по мотивам MultiGP
+- **Гонки на время** (`race:true`): 13 трасс — 4 по мотивам MultiGP
   Universal Time Trial — «Серпантин» (UTT-1), «Цунами» (UTT-2, вертикальные
   ворота), «Спираль» (UTT-5 Nautilus), «Высокое напряжение» (UTT-4), плюс
   длинные кольцевые трассы с 40 воротами: лесная «Лесная дорога» (рельеф),
   «Городская трасса» (кварталы, фонари, асфальт), «Деревенская дорога»
   (избы, заборы, поля, церковь), «Каменный карьер» (террасы, скалы, техника),
   «Порт» (контейнеры, краны, вода) и «Зимний перевал» (снежные холмы, шале,
-  канатная дорога): `timeLimit`
+  канатная дорога), плюс три компактные многоуровневые трассы с ночным
+  освещением и движущимися объектами: «Метро-депо» (`metro`), «Небесный порт»
+  (`skyport`) и «Кибер-завод» (`foundry`): `timeLimit`
   (звёзды по времени); 4 трассы UTT проходят внутри **стадиона** (`buildStadium`,
   `map:'stadium'`): тёмное поле с разметкой/логотипом, борта, LED-борта, трибуны
   с козырьком, мачты прожекторов и табло с названием трассы. Габариты арены
@@ -70,6 +72,16 @@
    ёлки со снежными шапками (`buildScatterTrees(..., {snow:true})`), шале
    (`buildAlpineChalets`) и канатная дорога (`buildAlpineCableCar`).
    У всех трёх — свои `TIME`-лимиты, мини-карта и сетевой спавн.
+- **Компактные многоуровневые трассы** (`terrain:'metro'/'skyport'/'foundry'`):
+  по 20 ворот, 95–110 с, свои `raceId` и `TRACK_LOOPS` (`metroPath`,
+  `skyportPath`, `foundryPath`). Строятся через `buildMetro()` (высокий зал,
+  колонны, поезда, лифт), `buildSkyport()` (терминал, ангары, вышка, полоса,
+  самолёты, багажный транспорт) и `buildFoundry()` (ёмкости, печь, мостки,
+  кран, конвейер, роборуки). Атмосфера — `applyLevelAtmosphere(lv)` и
+  `LEVEL_ATMOS` (ночной неон/сумерки/цех); движущиеся объекты и прожекторы
+  обновляет `levelDyn` в общем цикле (`levelDyn = { update(dt) }`), поэтому они
+  живут и в обычном полёте, и в режиме наблюдателя. Для них добавлены новые
+  ID в `RACES` релея, `FLY_RACES` PHP и `COMP_TIMEOUT`.
 - **USB-пульт**: Gamepad API (BetaFPV и любой HID), калибровка/назначение осей
   и кнопок, config в localStorage; статус в HUD.
 - **Клавиатура**: WASD + стрелки; **Shift + ↑/↓** — наклон камеры к БПЛА
@@ -91,8 +103,8 @@
   трафик P2P; синхронизация 20 Гц (позиция + кватернион), аппарат соперника —
   клон меша с подписью имени (sprite/CanvasTexture). Ручных кодов нет.
 - **Парная гонка 1×1 (админ)**: админ создаёт комнату с `params.pair` и
-  `params.race` (любая из 10 гоночных трасс:
-  `utt1/utt2/utt5/utt4/forest/city/village/quarry/port/alpine`).
+  `params.race` (любая из 13 гоночных трасс:
+  `utt1/utt2/utt5/utt4/forest/city/village/quarry/port/alpine/metro/skyport/foundry`).
   В комнате 3 слота: админ-наблюдатель (`role:'spectator'`) + 2 гонщика.
   Админ не летит: его клиент получает `st` обоих бортов и рисует сплит-скрин
   FPV (две камеры 105°) + статистику (место, ворота, время, скорость, высота),
@@ -302,7 +314,8 @@ AGENTS.md               # этот файл
    напр. BetaFPV) — кнопка в `#gpModal`, `navigator.hid.requestDevice({filters:[]})`,
    разбор `device.collections`, синтетический пэд `WEBHID_PAD_INDEX=1000` вливается
    в тот же `gamepad.axes/buttons` (калибровка общая); авто-реконнект через `getDevices()`.
-5. **Уровни**: `LEVELS` (15 упражнений + 10 трасс-гонок `race:true`); ворота
+5. **Уровни**: `LEVELS` (15 упражнений + 13 трасс-гонок `race:true`, включая
+   компактные `metro`/`skyport`/`foundry` с ночной атмосферой и `levelDyn`); ворота
    `ring|hover|heading|altitude|land`; ограничения
    `constraints.{maxAlt,maxSpeed,maxRoll}` / `timeLimit` / `emergency`;
    у трасс есть `map:'stadium'` и `race`; `buildLevelScene` зовёт по приоритету:
@@ -363,7 +376,7 @@ AGENTS.md               # этот файл
    не создаёт `RTCPeerConnection` (борт сразу виден).
    `players.slot` (0..3, наименьший свободный) — персональная точка спавна:
    `netSpawn(slot)` возвращает `{x,y,z}` — для плоских карт прежняя сетка `NET_SPAWNS`
-   у нуля, для кольцевых трасс (`TRACK_LOOPS`: forest/city/village/quarry/port/alpine) —
+   у нуля, для кольцевых трасс (`TRACK_LOOPS`: forest/city/village/quarry/port/alpine/metro/skyport/foundry) —
    точки вдоль дороги у старта на высоте местного рельефа (`GROUND_REST + terrain`,
    для плоских — `GROUND_REST`); при старте борта стоят рядом, а не в одной точке.
    `loadLevel()` сбрасывает дрон в `lv.start`, поэтому после него
@@ -374,7 +387,7 @@ AGENTS.md               # этот файл
    прямо в цикле при `frozen`, иначе до старта она бы не переключалась.
    **Парная гонка** (`params.pair`, создаёт только админ): размер комнаты
    фиксирован `FLY_PAIR_MAX=3` (наблюдатель + 2 гонщика), хост — `spectator`.
-   `params.race` (`utt1/utt2/utt5/utt4/forest/city/village/quarry/port/alpine`) выбирает трассу; `applyNetGame`
+   `params.race` (`utt1/utt2/utt5/utt4/forest/city/village/quarry/port/alpine/metro/skyport/foundry`) выбирает трассу; `applyNetGame`
    грузит уровень по `raceId` (а не только `map/forest`), `netLevelIndex()` —
    единая точка выбора. Гонщику клон админа не рисуется (`role:'spectator'`),
    админ не отправляет `st`/`race`. Клиент админа: `netSpectator` (в паре —

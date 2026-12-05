@@ -9109,6 +9109,7 @@ function addCarTraffic(pathFn, opts, dyn){
   const tail = new THREE.InstancedMesh(new THREE.BoxGeometry(1.05, .11, .08),
     new THREE.MeshBasicMaterial({ color:0xff3328 }), count);
   head.castShadow = false; tail.castShadow = false;
+  body.frustumCulled = false; head.frustumCulled = false; tail.frustumCulled = false;
   const palette = opts.colors || [0xd94a4a, 0x3b9dff, 0xe8eef7, 0x39d353, 0xf2c94c, 0x8e9aa6];
   const cars = [];
   const col = new THREE.Color();
@@ -9300,10 +9301,10 @@ function buildMetro(){
     q.setFromAxisAngle(Y_AXIS, yaw);
     for(const side of [-1, 1]){
       const nx = tg.z * side, nz = -tg.x * side;
-      tr.set(p.x + nx*9, 12, p.z + nz*9); m.compose(tr, q, sc); walls.setMatrixAt(i*2 + (side > 0 ? 1 : 0), m);
+      tr.set(p.x + nx*9, 12.02, p.z + nz*9); m.compose(tr, q, sc); walls.setMatrixAt(i*2 + (side > 0 ? 1 : 0), m);
       tr.set(p.x + nx*8.15, 3.4, p.z + nz*8.15); m.compose(tr, q, sc); strips.setMatrixAt(i*2 + (side > 0 ? 1 : 0), m);
     }
-    tr.set(p.x + tg.z*6.8, 12, p.z - tg.x*6.8); m.compose(tr, q, sc); cols.setMatrixAt(i, m);
+    tr.set(p.x + tg.z*6.8, 12.02, p.z - tg.x*6.8); m.compose(tr, q, sc); cols.setMatrixAt(i, m);
   }
   for(let i = 0; i < 15; i++){
     const t = (i + .5) / 15, p = metroPath(t), tg = metroTangent(t);
@@ -9377,13 +9378,13 @@ function buildSkyport(){
     strip.position.set(-126 + i*9, 7.2, 7.1); levelRoot.add(strip);
   }
   const terminalRoof = new THREE.Mesh(new THREE.BoxGeometry(47, .4, 15), dark);
-  terminalRoof.position.set(-108, 12.2, 0); levelRoot.add(terminalRoof);
+  terminalRoof.position.set(-108, 12.35, 0); levelRoot.add(terminalRoof);
   for(const [x,z] of [[-42,-100],[32,-100],[88,58]]){
     const h = 9 + rnd()*3;
     const hangar = new THREE.Mesh(new THREE.BoxGeometry(24, h, 17), dark);
     hangar.position.set(x, h/2, z); hangar.castShadow = true; levelRoot.add(hangar);
     const roof = new THREE.Mesh(new THREE.BoxGeometry(25, .45, 18), concrete);
-    roof.position.set(x, h + .2, z); levelRoot.add(roof);
+    roof.position.set(x, h + .35, z); levelRoot.add(roof);
     addSolid(x, h/2, z, 24, h, 17);
   }
   const tower = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3.1, 22, 12), concrete);
@@ -9400,13 +9401,13 @@ function buildSkyport(){
   const dashMat = new THREE.MeshBasicMaterial({ color:0xe8f2ff });
   const dash = new THREE.InstancedMesh(new THREE.BoxGeometry(3.5, .03, .35), dashMat, 18);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
-  for(let i = 0; i < 18; i++){ tr.set(-72 + i*8.5, .13, -82); m.compose(tr, q, sc); dash.setMatrixAt(i, m); }
+  for(let i = 0; i < 18; i++){ tr.set(-72 + i*8.5, .16, -82); m.compose(tr, q, sc); dash.setMatrixAt(i, m); }
   dash.instanceMatrix.needsUpdate = true; levelRoot.add(dash);
   const edgeMat = new THREE.MeshStandardMaterial({ color:0x38bfff, emissive:0x38bfff, emissiveIntensity:1.5 });
   const edges = new THREE.InstancedMesh(new THREE.BoxGeometry(.28, .18, .28), edgeMat, 32);
   for(let i = 0; i < 16; i++){
-    tr.set(-72 + i*9.6, .18, -90); m.compose(tr, q, sc); edges.setMatrixAt(i*2, m);
-    tr.set(-72 + i*9.6, .18, -74); m.compose(tr, q, sc); edges.setMatrixAt(i*2+1, m);
+    tr.set(-72 + i*9.6, .22, -90); m.compose(tr, q, sc); edges.setMatrixAt(i*2, m);
+    tr.set(-72 + i*9.6, .22, -74); m.compose(tr, q, sc); edges.setMatrixAt(i*2+1, m);
   }
   edges.instanceMatrix.needsUpdate = true; levelRoot.add(edges);
 
@@ -9434,7 +9435,7 @@ function buildSkyport(){
   addElevatorRig(61, 61, 3, 19, 0x39d353, dyn, 1.2);
   addSearchlightRig(-40, -50, 23, 0x9fe8ff, 36, .32, .5, dyn);
   addSearchlightRig(44, 54, 23, 0xffd23f, 34, .28, 2.2, dyn);
-  dyn.push((t)=>{ edgeMat.emissiveIntensity = 1.0 + .6 * Math.sin(t * 4.0); });
+  dyn.push((t)=>{ edgeMat.emissiveIntensity = 1.0 + .22 * Math.sin(t * 1.8); });
   levelDyn = { update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
@@ -9458,18 +9459,18 @@ function buildFoundry(){
   for(let i = 0; i < 9; i++){
     const a = i * Math.PI * 2 / 9 + .25;
     const x = Math.cos(a) * 28, z = Math.sin(a) * 24;
-    tr.set(x, 6.5, z); m.compose(tr, q, sc); tanks.setMatrixAt(i, m);
+    tr.set(x, 6.55, z); m.compose(tr, q, sc); tanks.setMatrixAt(i, m);
     addSolid(x, 6.5, z, 7.6, 13, 7.6);
   }
   tanks.instanceMatrix.needsUpdate = true; levelRoot.add(tanks);
   const furnace = new THREE.Mesh(new THREE.CylinderGeometry(7, 8.5, 17, 16), dark);
-  furnace.position.set(0, 8.5, 0); furnace.castShadow = true; levelRoot.add(furnace);
+  furnace.position.set(0, 8.55, 0); furnace.castShadow = true; levelRoot.add(furnace);
   for(let i = 0; i < 3; i++){
     const ring = new THREE.Mesh(new THREE.TorusGeometry(7.2, .28, 6, 20), hot);
     ring.rotation.x = Math.PI / 2; ring.position.set(0, 3 + i*4.5, 0); levelRoot.add(ring);
   }
   const chimney = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.3, 20, 10), steel);
-  chimney.position.set(0, 27, 0); chimney.castShadow = true; levelRoot.add(chimney);
+  chimney.position.set(0, 27.25, 0); chimney.castShadow = true; levelRoot.add(chimney);
   addSolid(0, 8.5, 0, 16, 17, 16);
 
   const vent = new THREE.Mesh(new THREE.BoxGeometry(160, .6, .6), steel);
@@ -9485,7 +9486,7 @@ function buildFoundry(){
   const glow = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, .08, 4.2), hotSoft, 34);
   for(let i = 0; i < 34; i++){
     const t = (i + .5) / 34, p = foundryPath(t), tg = foundryTangent(t);
-    tr.set(p.x + tg.z*4.5, .16, p.z - tg.x*4.5); q.setFromAxisAngle(Y_AXIS, Math.atan2(tg.x, tg.z));
+    tr.set(p.x + tg.z*4.5, .20, p.z - tg.x*4.5); q.setFromAxisAngle(Y_AXIS, Math.atan2(tg.x, tg.z));
     m.compose(tr, q, sc); glow.setMatrixAt(i, m);
   }
   glow.instanceMatrix.needsUpdate = true; levelRoot.add(glow);
@@ -9496,7 +9497,7 @@ function buildFoundry(){
   const dyn = [];
   const crane = new THREE.Group();
   const craneMat = steel;
-  const leg = new THREE.Mesh(new THREE.BoxGeometry(.8, 16, .8), craneMat); leg.position.set(-11, 8, 0); crane.add(leg);
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(.8, 16, .8), craneMat); leg.position.set(-11, 8.05, 0); crane.add(leg);
   const leg2 = leg.clone(); leg2.position.x = 11; crane.add(leg2);
   const beam = new THREE.Mesh(new THREE.BoxGeometry(25, 1, 1.2), craneMat); beam.position.set(0, 16, 0); crane.add(beam);
   const trolley = new THREE.Mesh(new THREE.BoxGeometry(2, 1.2, 2), dark); trolley.position.set(0, 15, 0); crane.add(trolley);
@@ -9510,6 +9511,7 @@ function buildFoundry(){
 
   const conveyorMat = new THREE.MeshStandardMaterial({ color:0x59636e, roughness:.7 });
   const boxes = new THREE.InstancedMesh(new THREE.BoxGeometry(1.3, .9, 1.3), conveyorMat, 10);
+  boxes.frustumCulled = false;
   const boxPos = [];
   for(let i = 0; i < 10; i++) boxPos.push({ t: i / 10 });
   levelRoot.add(boxes);
@@ -9525,20 +9527,20 @@ function buildFoundry(){
   const armBaseMat = steel;
   for(const side of [-1, 1]){
     const base = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.4, 1.2, 10), armBaseMat);
-    base.position.set(side*22, .6, -28); levelRoot.add(base);
+    base.position.set(side*22, .65, -28); levelRoot.add(base);
     const arm = new THREE.Group();
     const segment = new THREE.Mesh(new THREE.BoxGeometry(1.2, .8, 7), hotSoft);
     segment.position.z = 3.2; arm.add(segment);
     const jaw = new THREE.Mesh(new THREE.BoxGeometry(1.4, .6, 1.8), dark);
     jaw.position.z = 6.8; arm.add(jaw);
-    arm.position.set(side*22, 1.4, -28);
+    arm.position.set(side*22, 1.45, -28);
     levelRoot.add(arm);
     dyn.push((t)=>{ arm.rotation.y = Math.sin(t * .7 + side) * .8; });
   }
 
   addSearchlightRig(-44, -34, 18, 0xff8a50, 30, .3, 0, dyn);
   addSearchlightRig(44, 34, 18, 0x8fe0ff, 30, .34, 1.5, dyn);
-  dyn.push((t)=>{ hot.emissiveIntensity = 1.2 + .55 * Math.sin(t * 2.5); });
+  dyn.push((t)=>{ hot.emissiveIntensity = 1.2 + .22 * Math.sin(t * 1.4); });
   levelDyn = { update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 

@@ -7075,17 +7075,25 @@ function bounceOff(n){
   state.vel.copy(_colT).addScaledVector(n, vn2);
 }
 
-/* отскок от прямоугольного препятствия (AABB, ось наименьшего проникновения) */
+/* отскок от прямоугольного препятствия (AABB или OBB с o.yaw,
+   ось наименьшего проникновения в локальных осях препятствия) */
 function resolveObstacle(o){
   const [w,h,d] = o.size;
   const hx = w/2 + DRONE_R, hy = h/2 + DRONE_R, hz = d/2 + DRONE_R;
   const dx = state.pos.x - o.pos[0], dy = state.pos.y - o.pos[1], dz = state.pos.z - o.pos[2];
-  if(Math.abs(dx) >= hx || Math.abs(dy) >= hy || Math.abs(dz) >= hz) return;
-  const px = hx - Math.abs(dx), py = hy - Math.abs(dy), pz = hz - Math.abs(dz);
-  let nx = 0, ny = 0, nz = 0, pen;
-  if(px <= py && px <= pz){ pen = px; nx = dx < 0 ? -1 : 1; }
+  const yaw = o.yaw || 0;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  /* мировые координаты → локальные оси препятствия */
+  const lx = dx*cy - dz*sy;
+  const lz = dx*sy + dz*cy;
+  if(Math.abs(lx) >= hx || Math.abs(dy) >= hy || Math.abs(lz) >= hz) return;
+  const px = hx - Math.abs(lx), py = hy - Math.abs(dy), pz = hz - Math.abs(lz);
+  let nlx = 0, ny = 0, nlz = 0, pen;
+  if(px <= py && px <= pz){ pen = px; nlx = lx < 0 ? -1 : 1; }
   else if(py <= pz)      { pen = py; ny = dy < 0 ? -1 : 1; }
-  else                   { pen = pz; nz = dz < 0 ? -1 : 1; }
+  else                   { pen = pz; nlz = lz < 0 ? -1 : 1; }
+  const nx = nlx*cy + nlz*sy;
+  const nz = -nlx*sy + nlz*cy;
   state.pos.x += nx*pen; state.pos.y += ny*pen; state.pos.z += nz*pen;
   _colN.set(nx, ny, nz);
   bounceOff(_colN);
@@ -7498,6 +7506,7 @@ function clearLevelRoot(){
     levelRoot.remove(c);
   }
   raceAssets = null;   /* общие материалы/геометрии трасс пересоздаются на новый уровень */
+  vehicleAssets = null;/* геометрии/материалы машин пересоздаются на новый уровень */
   stadiumSolids = [];  /* объёмные коллайдеры стадиона пересобираются на новый уровень */
   trackSolids = [];    /* коллайдеры городских/деревенских построек */
   forestTrees = [];    /* деревья лесной/городской/деревенской трасс */
@@ -7570,6 +7579,7 @@ function buildObstacle(o){
    Общий кэш материалов/геометрий живёт в пределах одной сборки уровня:
    clearLevelRoot() сбрасывает его, а disposeTree() освобождает ресурсы. */
 let raceAssets = null;
+let vehicleAssets = null;
 function makeTextTexture(text, w, h, bg, fg, font){
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const g = c.getContext('2d');
@@ -7895,12 +7905,19 @@ function buildForest(){
   levelRoot.add(arch);
 
   /* Фоновое движение: машины по грунтовке, дроны над кронами, птицы. */
-  const dyn = [];
-  addCarTraffic(forestPath, { count:4, y:.1, lane:3.0, speed:.013, yFn:forestTerrain, colors:[0x6b7a4a, 0x8a6a3a, 0x556b2f] }, dyn);
+  const dyn = [], dynSolids = [];
+  addCarTraffic(forestPath, { count:4, y:.1, lane:2.6, speed:.013, yFn:forestTerrain, vehicle:'pickup', colors:[0x6b7a4a, 0x8a6a3a, 0x556b2f] }, dyn);
   addAmbientDrone(forestPath, { offset:-6, height:16, speed:.013, phase:.12, body:0xcfd8e2, led:0xff3b30, terrain:forestTerrain }, dyn);
   addAmbientDrone(forestPath, { offset:7, height:26, speed:.016, phase:.47, body:0xb9c6d2, led:0x39d353, terrain:forestTerrain }, dyn);
   addBirdFlock(forestPath, { count:8, height:15, spread:4, speed:.021, terrain:forestTerrain, color:0x22282b }, dyn);
-  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  /* Подвижные препятствия на траектории. */
+  addLoopHazard(forestPath, forestTerrain, .1375, { kind:'log', len:9, body:0x6b4a2f, speed:.42, phase:.3, travel:4.4 }, dyn, dynSolids);
+  addLoopHazard(forestPath, forestTerrain, .2875, { kind:'hook', len:3.4, body:0x5a3d26, speed:.46, phase:1.5, amp:.95 }, dyn, dynSolids);
+  addLoopHazard(forestPath, forestTerrain, .4375, { kind:'platform', w:3.6, h:1.1, d:2.4, body:0x6b4a2f, speed:.4, phase:2.6, travel:4.4 }, dyn, dynSolids);
+  addLoopHazard(forestPath, forestTerrain, .5875, { kind:'drone', speed:.75, phase:.8, body:0xcfd8e2, led:0x39d353, travel:5.0, bob:true }, dyn, dynSolids);
+  addLoopHazard(forestPath, forestTerrain, .7375, { kind:'log', len:8, body:0x7a5534, motion:'shuttle', speed:.5, phase:1.2, travel:4.2 }, dyn, dynSolids);
+  addLoopHazard(forestPath, forestTerrain, .8875, { kind:'shutter', w:7.6, h:2.8, d:1.0, body:0x5a4028, cycle:5.4, phase:.9 }, dyn, dynSolids);
+  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -8000,6 +8017,23 @@ function buildLoopGates(pathFn, n, terrainFn){
   buildLoopProps(pathFn, terrainFn);
   return gates;
 }
+/* Высота полётной линии между воротами: интерполируем клиренс соседних
+   ворот, чтобы подвижные помехи стояли ровно на траектории. */
+function loopFlightHeight(pathFn, terrainFn, t, n){
+  n = n || 40;
+  const gx = t * n, i0 = Math.floor(gx) % n, i1 = (i0 + 1) % n;
+  const f = gx - Math.floor(gx);
+  const altAt = (i)=>{
+    const p = pathFn((i % n) / n);
+    const clr = Math.max(4, 4 + 1.6*Math.sin(i*0.9) + 0.8*Math.sin(i*2.3));
+    return (terrainFn ? terrainFn(p.x, p.z) : 0) + clr;
+  };
+  return altAt(i0) * (1 - f) + altAt(i1) * f;
+}
+function addLoopHazard(pathFn, terrainFn, t, opts, dyn, dynSolids){
+  opts = Object.assign({ span:15, travel:4.2 }, opts);
+  addCrossingHazard(pathFn, t, loopFlightHeight(pathFn, terrainFn, t), opts, dyn, dynSolids);
+}
 /* Дорожная обстановка кольцевых трасс: стопки покрышек и вешки.
    Всё инстансами — 3 draw call на трассу вместо сотен отдельных мешей. */
 function buildLoopProps(pathFn, terrainFn){
@@ -8056,8 +8090,8 @@ function trackLoopPoints(pathFn, n){
   for(let i = 0; i <= n; i++){ const p = pathFn(i/n); pts.push([p.x, p.z]); }
   return pts;
 }
-function addSolid(x, y, z, w, h, d){
-  trackSolids.push({ pos:[x, y, z], size:[w, h, d] });
+function addSolid(x, y, z, w, h, d, yaw){
+  trackSolids.push({ pos:[x, y, z], size:[w, h, d], yaw: yaw || 0 });
 }
 
 /* --- текстуры дорог/тротуаров/полей --- */
@@ -8361,12 +8395,20 @@ function buildCity(){
   buildLoopStartArch(cityPath, null, 0x2b313c);
 
   /* Фоновое движение: городской трафик, дроны над кварталами, птицы. */
-  const dyn = [];
-  addCarTraffic(cityPath, { count:8, y:.05, lane:3.0, speed:.02, colors:[0xd94a4a, 0x3b9dff, 0xe8eef7, 0x39d353, 0xf2c94c, 0x8e9aa6] }, dyn);
+  const dyn = [], dynSolids = [];
+  addCarTraffic(cityPath, { count:5, y:.05, lane:2.3, speed:.02, vehicle:'car', colors:[0xd94a4a, 0x3b9dff, 0xe8eef7, 0x39d353, 0xf2c94c, 0x8e9aa6] }, dyn);
+  addCarTraffic(cityPath, { count:3, y:.05, lane:2.8, speed:.016, vehicle:'van', colors:[0xe8eef7, 0x8e9aa6, 0x2f6fb0] }, dyn);
   addAmbientDrone(cityPath, { offset:-7, height:26, speed:.014, phase:.2, body:0xd6e0ea, led:0x00d4ff }, dyn);
   addAmbientDrone(cityPath, { offset:8, height:40, speed:.011, phase:.65, body:0xcfd8e2, led:0xff3b30 }, dyn);
   addBirdFlock(cityPath, { count:6, height:18, spread:4, speed:.02, color:0x3a3f44 }, dyn);
-  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  /* Подвижные препятствия на траектории. */
+  addLoopHazard(cityPath, null, .1375, { kind:'truck', variant:'boxTruck', body:0x2f6fb0, accent:0xe8eef7, speed:.5, phase:.4, travel:4.4 }, dyn, dynSolids);
+  addLoopHazard(cityPath, null, .2875, { kind:'train', len:7, h:2.4, d:2.4, body:0x2f3d49, win:0x9fe8ff, cycle:7, duty:.32, phase:1.1 }, dyn, dynSolids);
+  addLoopHazard(cityPath, null, .4375, { kind:'shutter', w:7.6, h:2.8, d:1.0, body:0x4a5560, cycle:5.0, phase:.6 }, dyn, dynSolids);
+  addLoopHazard(cityPath, null, .5875, { kind:'drone', speed:.8, phase:.9, body:0xb9c6d2, led:0x00d4ff, travel:5.2, bob:true }, dyn, dynSolids);
+  addLoopHazard(cityPath, null, .7375, { kind:'hook', len:3.4, body:0x8a5a2b, speed:.5, phase:2.0, amp:.9 }, dyn, dynSolids);
+  addLoopHazard(cityPath, null, .8875, { kind:'cargo', w:3.4, h:1.4, d:2.2, body:0xd9a62e, speed:.5, phase:3.1, travel:4.4 }, dyn, dynSolids);
+  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* --- двускатная крыша: призма с коньком вдоль Z --- */
@@ -8570,12 +8612,20 @@ function buildVillage(){
   buildLoopStartArch(villagePath, null, 0x4a3a2a);
 
   /* Фоновое движение: телеги/тракторы, дроны, птицы над полями. */
-  const dyn = [];
-  addCarTraffic(villagePath, { count:5, y:.05, lane:2.4, speed:.012, colors:[0xc9a227, 0x8a6a3a, 0xd9ceb8, 0x6b7a4a] }, dyn);
+  const dyn = [], dynSolids = [];
+  addCarTraffic(villagePath, { count:3, y:.05, lane:2.0, speed:.012, vehicle:'pickup', colors:[0xc9a227, 0x8a6a3a, 0x6b7a4a] }, dyn);
+  addCarTraffic(villagePath, { count:2, y:.05, lane:2.2, speed:.011, vehicle:'van', colors:[0xd9ceb8, 0x8a6a3a] }, dyn);
   addAmbientDrone(villagePath, { offset:-6, height:14, speed:.015, phase:.3, body:0xd6e0ea, led:0xff3b30 }, dyn);
   addAmbientDrone(villagePath, { offset:7, height:22, speed:.012, phase:.72, body:0xcfd8e2, led:0x39d353 }, dyn);
   addBirdFlock(villagePath, { count:6, height:12, spread:4, speed:.019, color:0x33383c }, dyn);
-  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  /* Подвижные препятствия на траектории. */
+  addLoopHazard(villagePath, null, .1375, { kind:'truck', variant:'pickup', body:0x6b5a3a, accent:0xc9a227, speed:.42, phase:.2, travel:4.2 }, dyn, dynSolids);
+  addLoopHazard(villagePath, null, .2875, { kind:'bag', len:6, body:0x6b7a4a, speed:.4, phase:1.0, travel:4.2 }, dyn, dynSolids);
+  addLoopHazard(villagePath, null, .4375, { kind:'shutter', w:7.2, h:2.6, d:1.0, body:0x6b4a2f, cycle:5.6, phase:.7 }, dyn, dynSolids);
+  addLoopHazard(villagePath, null, .5875, { kind:'drone', speed:.7, phase:.5, body:0xd6e0ea, led:0xffb03a, travel:4.8, bob:true }, dyn, dynSolids);
+  addLoopHazard(villagePath, null, .7375, { kind:'hook', len:3.2, body:0x6b4a2f, speed:.44, phase:1.8, amp:.95 }, dyn, dynSolids);
+  addLoopHazard(villagePath, null, .8875, { kind:'platform', w:3.4, h:1.2, d:2.2, body:0xc9a227, speed:.38, phase:2.7, travel:4.2 }, dyn, dynSolids);
+  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -8733,22 +8783,16 @@ function buildQuarryRocks(pts){
 }
 
 function makeQuarryTruck(x, y, z, yaw, bodyMat, darkMat){
-  const g = new THREE.Group();
-  const bed = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.2, 7.2), bodyMat);
-  bed.position.y = 2.0; bed.castShadow = true; g.add(bed);
-  const cab = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.3, 2.6), bodyMat);
-  cab.position.set(0, 3.4, 2.2); cab.castShadow = true; g.add(cab);
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.7, 7.8), darkMat);
-  chassis.position.y = 0.75; g.add(chassis);
-  for(const sx of [-1.7, 1.7]){
-    for(const sz of [-2.5, 2.5]){
-      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 0.5, 10), darkMat);
-      wheel.rotation.z = Math.PI/2; wheel.position.set(sx, 0.85, sz); g.add(wheel);
-    }
-  }
-  g.position.set(x, y, z); g.rotation.y = yaw;
-  levelRoot.add(g);
-  addSolid(x, y + 2.2, z, 7.2, 4.4, 7.2);
+  const v = makeVehicle('dumpTruck', {
+    color: bodyMat.color.getHex(),
+    accent: darkMat.color.getHex(),
+    detail: true,
+    shadow: true,
+  });
+  v.grp.position.set(x, y, z);
+  v.grp.rotation.y = yaw;
+  levelRoot.add(v.grp);
+  addSolid(x, y + v.dims.h/2, z, v.dims.w, v.dims.h, v.dims.len, yaw);
 }
 
 function makeQuarryExcavator(x, y, z, yaw, bodyMat, darkMat){
@@ -8759,6 +8803,8 @@ function makeQuarryExcavator(x, y, z, yaw, bodyMat, darkMat){
   body.position.y = 2.6; body.castShadow = true; g.add(body);
   const cab = new THREE.Mesh(new THREE.BoxGeometry(1.8, 2.0, 2.0), darkMat);
   cab.position.set(-1.0, 4.1, 0.4); cab.castShadow = true; g.add(cab);
+  const cabWin = new THREE.Mesh(new THREE.BoxGeometry(1.5, .9, .05), getVehicleAssets().mat.glass);
+  cabWin.position.set(-1.0, 4.35, 1.42); g.add(cabWin);
   const boom = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.75, 8.0), bodyMat);
   boom.position.set(1.3, 4.4, 4.2); boom.rotation.x = -0.45; boom.castShadow = true; g.add(boom);
   const stick = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, 5.0), bodyMat);
@@ -8803,8 +8849,8 @@ function buildQuarry(){
   buildLoopStartArch(quarryPath, quarryTerrain, 0x4a3a2a);
 
   /* Фоновое движение: самосвалы по террасам, дроны, пыль из-под колёс. */
-  const dyn = [];
-  addCarTraffic(quarryPath, { count:5, y:.1, lane:3.0, speed:.012, yFn:quarryTerrain, colors:[0xd9a62e, 0x8c8c8c, 0xc98b2f] }, dyn);
+  const dyn = [], dynSolids = [];
+  addCarTraffic(quarryPath, { count:5, y:.1, lane:1.8, speed:.012, yFn:quarryTerrain, vehicle:'dumpTruck', colors:[0xd9a62e, 0x8c8c8c, 0xc98b2f] }, dyn);
   addAmbientDrone(quarryPath, { offset:-8, height:16, speed:.013, phase:.36, body:0xcfd8e2, led:0xffb03a, terrain:quarryTerrain }, dyn);
   addAmbientDrone(quarryPath, { offset:9, height:28, speed:.011, phase:.74, body:0xd6e0ea, led:0x00d4ff, terrain:quarryTerrain }, dyn);
   for(const [du, dside] of [[.22, 10], [.7, -10]]){
@@ -8813,7 +8859,14 @@ function buildQuarry(){
     addSteamPlume(dx, quarryTerrain(dx, dz) + 1.2, dz,
       { height:8, size:1.3, count:10, rate:.22, drift:7, color:0xb9a482, opacity:.16 }, dyn);
   }
-  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  /* Подвижные препятствия на траектории. */
+  addLoopHazard(quarryPath, quarryTerrain, .1375, { kind:'press', w:3.2, h:1.8, d:2.6, body:0x8c8c8c, cycle:5.0, phase:.3, rod:.16 }, dyn, dynSolids);
+  addLoopHazard(quarryPath, quarryTerrain, .2875, { kind:'rock', r:1.5, body:0x7c7367, motion:'drop', cycle:5.2, phase:1.6 }, dyn, dynSolids);
+  addLoopHazard(quarryPath, quarryTerrain, .4375, { kind:'truck', variant:'dumpTruck', body:0xd9a62e, accent:0x6b6f75, speed:.45, phase:.7, travel:4.4 }, dyn, dynSolids);
+  addLoopHazard(quarryPath, quarryTerrain, .5875, { kind:'train', len:7, h:2.4, d:2.4, body:0x5a4a3a, win:0xffb03a, cycle:7, duty:.32, phase:2.2 }, dyn, dynSolids);
+  addLoopHazard(quarryPath, quarryTerrain, .7375, { kind:'hook', len:3.4, body:0x8c8c8c, speed:.46, phase:1.1, amp:.95 }, dyn, dynSolids);
+  addLoopHazard(quarryPath, quarryTerrain, .8875, { kind:'cargo', w:3.2, h:1.6, d:2.4, body:0x8a7a5a, speed:.48, phase:3.0, travel:4.2 }, dyn, dynSolids);
+  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ---------- ПОРТ ---------- */
@@ -9004,14 +9057,22 @@ function buildPort(){
   buildLoopStartArch(portPath, null, 0x2b313c);
 
   /* Фоновое движение: контейнеровозы, дроны, чайки и корабли на рейде. */
-  const dyn = [];
-  addCarTraffic(portPath, { count:6, y:.05, lane:4.5, speed:.016, colors:[0xd9a62e, 0x3b9dff, 0xd94a4a, 0xe8eef7] }, dyn);
+  const dyn = [], dynSolids = [];
+  addCarTraffic(portPath, { count:4, y:.05, lane:4.5, speed:.016, vehicle:'boxTruck', colors:[0xd9a62e, 0x3b9dff, 0xd94a4a, 0xe8eef7] }, dyn);
+  addCarTraffic(portPath, { count:2, y:.05, lane:4.5, speed:.018, vehicle:'van', colors:[0xe8eef7, 0x2f6fb0] }, dyn);
   addAmbientDrone(portPath, { offset:-9, height:18, speed:.013, phase:.28, body:0xd6e0ea, led:0x00d4ff }, dyn);
   addAmbientDrone(portPath, { offset:10, height:32, speed:.011, phase:.68, body:0xcfd8e2, led:0xffb03a }, dyn);
   addBirdFlock(portPath, { count:8, height:15, spread:6, speed:.022, color:0xd8dee4 }, dyn);
   addShip(-150, -215, { len:26, wid:7, range:150, speed:.012, phase:.3 }, dyn);
   addShip(175, -190, { len:18, wid:6, range:120, speed:.009, phase:2.1, yaw:Math.PI }, dyn);
-  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  /* Подвижные препятствия на траектории. */
+  addLoopHazard(portPath, null, .1375, { kind:'cargo', w:3.2, h:2.0, d:2.2, body:0x3b9dff, speed:.5, phase:.3, travel:4.4 }, dyn, dynSolids);
+  addLoopHazard(portPath, null, .2875, { kind:'train', len:8, h:2.6, d:2.6, body:0x5a3328, win:0xffb03a, cycle:7.5, duty:.3, phase:1.4 }, dyn, dynSolids);
+  addLoopHazard(portPath, null, .4375, { kind:'hook', len:3.4, body:0xd9a62e, speed:.5, phase:2.3, amp:.95 }, dyn, dynSolids);
+  addLoopHazard(portPath, null, .5875, { kind:'shutter', w:7.6, h:2.8, d:1.0, body:0x4a5560, cycle:5.2, phase:.8 }, dyn, dynSolids);
+  addLoopHazard(portPath, null, .7375, { kind:'truck', variant:'boxTruck', body:0xa83a3a, accent:0x3b9dff, speed:.5, phase:3.2, travel:4.4 }, dyn, dynSolids);
+  addLoopHazard(portPath, null, .8875, { kind:'drone', speed:.8, phase:.6, body:0xcfd8e2, led:0xffb03a, travel:5.0, bob:true }, dyn, dynSolids);
+  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ---------- ЗИМНИЙ ПЕРЕВАЛ ---------- */
@@ -9131,8 +9192,8 @@ function buildAlpine(){
   buildLoopStartArch(alpinePath, alpineTerrain, 0x4a3a2a);
 
   /* Фоновое движение: ратраки по снегу, дроны, орлы и ветроуказатели. */
-  const dyn = [];
-  addCarTraffic(alpinePath, { count:4, y:.12, lane:2.8, speed:.01, yFn:alpineTerrain, colors:[0xe8eef7, 0x9aa6b2, 0xd9a62e] }, dyn);
+  const dyn = [], dynSolids = [];
+  addCarTraffic(alpinePath, { count:4, y:.12, lane:1.8, speed:.01, yFn:alpineTerrain, vehicle:'snowcat', colors:[0xe8eef7, 0x9aa6b2, 0xd9a62e] }, dyn);
   addAmbientDrone(alpinePath, { offset:-8, height:20, speed:.013, phase:.22, body:0xd6e0ea, led:0x00d4ff, terrain:alpineTerrain }, dyn);
   addAmbientDrone(alpinePath, { offset:9, height:32, speed:.011, phase:.58, body:0xcfd8e2, led:0xff3b30, terrain:alpineTerrain }, dyn);
   addBirdFlock(alpinePath, { count:6, height:24, spread:6, speed:.017, terrain:alpineTerrain, color:0x3a3f44 }, dyn);
@@ -9141,7 +9202,14 @@ function buildAlpine(){
     const wx = wpp.x + wtg.z*wside, wz = wpp.z - wtg.x*wside;
     addWindsock(wx, alpineTerrain(wx, wz), wz, { yaw:.4, phase:wp }, dyn);
   }
-  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  /* Подвижные препятствия на траектории. */
+  addLoopHazard(alpinePath, alpineTerrain, .1375, { kind:'truck', variant:'snowcat', body:0xdbe6ee, accent:0x4a6a86, speed:.4, phase:.3, travel:4.2 }, dyn, dynSolids);
+  addLoopHazard(alpinePath, alpineTerrain, .2875, { kind:'rock', r:1.4, body:0xdfe8ef, motion:'drop', cycle:5.4, phase:1.5 }, dyn, dynSolids);
+  addLoopHazard(alpinePath, alpineTerrain, .4375, { kind:'shutter', w:7.6, h:2.8, d:1.0, body:0x8a6a4a, cycle:5.2, phase:.9 }, dyn, dynSolids);
+  addLoopHazard(alpinePath, alpineTerrain, .5875, { kind:'drone', speed:.7, phase:.4, body:0xd6e0ea, led:0x00d4ff, travel:4.8, bob:true }, dyn, dynSolids);
+  addLoopHazard(alpinePath, alpineTerrain, .7375, { kind:'hook', len:3.4, body:0x8a5a2b, speed:.45, phase:2.1, amp:.95 }, dyn, dynSolids);
+  addLoopHazard(alpinePath, alpineTerrain, .8875, { kind:'cargo', w:3.2, h:1.4, d:2.2, body:0xc9d6e0, speed:.45, phase:3.0, travel:4.2 }, dyn, dynSolids);
+  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -9229,19 +9297,346 @@ function addSearchlightRig(x, z, y, color, radius, speed, phase, dyn){
   });
 }
 
+/* ============================================================
+   Транспорт: общий low-poly конструктор машин.
+   ============================================================ */
+function getVehicleAssets(){
+  if(vehicleAssets) return vehicleAssets;
+  const A = {
+    geo: {
+      box: new THREE.BoxGeometry(1, 1, 1),
+      wheel: new THREE.CylinderGeometry(1, 1, 1, 10),
+    },
+    mat: {
+      tire: new THREE.MeshStandardMaterial({ color:0x14181c, roughness:.95 }),
+      rim: new THREE.MeshStandardMaterial({ color:0x9aa4ae, roughness:.35, metalness:.65 }),
+      glass: new THREE.MeshStandardMaterial({
+        color:0x1d2b37, roughness:.18, metalness:.4,
+        emissive:0x0a141c, emissiveIntensity:.3,
+      }),
+      dark: new THREE.MeshStandardMaterial({ color:0x2b333c, roughness:.8, metalness:.25 }),
+      chrome: new THREE.MeshStandardMaterial({ color:0xadb8c2, roughness:.35, metalness:.7 }),
+      head: new THREE.MeshBasicMaterial({ color:0xfff0b8 }),
+      tail: new THREE.MeshBasicMaterial({ color:0xff3328 }),
+    },
+    bodyCache: new Map(),
+  };
+  A.geo.wheelX = new THREE.CylinderGeometry(1, 1, 1, 10);
+  A.geo.wheelX.rotateZ(Math.PI / 2);
+  A.body = (color)=>{
+    const key = color | 0;
+    if(!A.bodyCache.has(key)){
+      A.bodyCache.set(key, new THREE.MeshStandardMaterial({ color:key, roughness:.55, metalness:.28 }));
+    }
+    return A.bodyCache.get(key);
+  };
+  vehicleAssets = A;
+  return A;
+}
+
+/* Машина строится «вперёд по +Z», колёса стоят на y=0.
+   Возвращает { grp, wheels, dims } — wheels крутятся в анимации. */
+function makeVehicle(type, opts){
+  opts = opts || {};
+  const types = ['car', 'van', 'pickup', 'boxTruck', 'dumpTruck', 'snowcat', 'cart'];
+  if(!types.includes(type)) type = 'car';
+  const A = getVehicleAssets();
+  const grp = new THREE.Group();
+  grp.userData.vehicle = type;
+  const wheels = [];
+  const body = A.body(opts.color != null ? opts.color : 0x8e9aa6);
+  const accent = A.body(opts.accent != null ? opts.accent : (opts.color != null ? opts.color : 0x5a6673));
+  const detail = opts.detail !== false;
+  const shadow = !!opts.shadow;
+  const box = (mat, w, h, d, x, y, z, rotX, rotY, rotZ)=>{
+    const m = new THREE.Mesh(A.geo.box, mat);
+    m.scale.set(w, h, d);
+    m.position.set(x, y, z);
+    if(rotX) m.rotation.x = rotX;
+    if(rotY) m.rotation.y = rotY;
+    if(rotZ) m.rotation.z = rotZ;
+    m.castShadow = shadow; m.receiveShadow = shadow;
+    grp.add(m);
+    return m;
+  };
+  const wheel = (x, z, r, width)=>{
+    const wg = new THREE.Group();
+    wg.position.set(x, r, z);
+    wg.rotation.z = Math.PI / 2;
+    const spin = new THREE.Group();
+    wg.add(spin);
+    const tire = new THREE.Mesh(A.geo.wheel, A.mat.tire);
+    tire.scale.set(r, width, r);
+    tire.castShadow = shadow;
+    spin.add(tire);
+    if(detail){
+      const rim = new THREE.Mesh(A.geo.wheel, A.mat.rim);
+      rim.scale.set(r*.52, width*1.04, r*.52);
+      spin.add(rim);
+      const hub = new THREE.Mesh(A.geo.wheel, A.mat.dark);
+      hub.scale.set(r*.24, width*1.06, r*.24);
+      spin.add(hub);
+    }
+    grp.add(wg);
+    wheels.push(spin);
+  };
+  const lights = (zFront, zBack, y, halfW)=>{
+    for(const sx of [-1, 1]){
+      box(A.mat.head, .28, .12, .05, sx*halfW, y, zFront);
+      box(A.mat.tail, .26, .11, .05, sx*halfW, y, zBack);
+    }
+  };
+
+  if(type === 'car'){
+    const len = 4.1, wid = 1.78, hgt = 1.38;
+    box(body, 1.72, .5, 3.8, 0, .72, 0);
+    box(body, 1.46, .55, 1.75, 0, 1.2, -.2);
+    box(A.mat.glass, 1.32, .38, .06, 0, 1.23, .7);
+    box(A.mat.glass, 1.32, .34, .06, 0, 1.2, -1.08);
+    box(A.mat.glass, .05, .32, 1.35, -.72, 1.2, -.2);
+    box(A.mat.glass, .05, .32, 1.35, .72, 1.2, -.2);
+    box(A.mat.dark, 1.8, .16, .3, 0, .48, 1.9);
+    box(A.mat.dark, 1.8, .16, .3, 0, .48, -1.9);
+    box(A.mat.chrome, 1.15, .14, .06, 0, .72, 1.92);
+    lights(1.94, -1.94, .75, .58);
+    for(const sx of [-1, 1]) for(const sz of [1.3, -1.3]) wheel(sx*.79, sz, .34, .22);
+    if(detail){
+      box(A.mat.dark, .14, .12, .3, -.94, 1.3, .75);
+      box(A.mat.dark, .14, .12, .3, .94, 1.3, .75);
+    }
+    return { grp, wheels, dims:{ len, w:wid, h:hgt } };
+  }
+  if(type === 'van'){
+    const len = 4.9, wid = 2.0, hgt = 2.15;
+    box(body, 1.92, 1.55, 4.6, 0, 1.03, 0);
+    box(body, 1.84, .55, 2.1, 0, 1.95, .9);
+    box(A.mat.glass, 1.56, .46, .06, 0, 1.45, 2.32);
+    box(A.mat.glass, .05, .38, 1.9, -.98, 1.42, -.55);
+    box(A.mat.glass, .05, .38, 1.9, .98, 1.42, -.55);
+    box(A.mat.dark, 1.9, .16, .28, 0, .5, 2.34);
+    box(A.mat.dark, 1.9, .16, .28, 0, .5, -2.34);
+    box(A.mat.dark, .06, .5, .06, 0, 1.35, -2.33);
+    lights(2.36, -2.36, .82, .66);
+    for(const sx of [-1, 1]) for(const sz of [1.55, -1.55]) wheel(sx*.9, sz, .38, .24);
+    return { grp, wheels, dims:{ len, w:wid, h:hgt } };
+  }
+  if(type === 'pickup'){
+    const len = 5.0, wid = 1.96, hgt = 1.82;
+    box(body, 1.86, .55, 4.7, 0, .72, 0);
+    box(body, 1.72, .62, 1.9, 0, 1.24, .75);
+    box(A.mat.glass, 1.46, .44, .06, 0, 1.3, 1.68);
+    box(A.mat.glass, .05, .36, 1.35, -.83, 1.28, .7);
+    box(A.mat.glass, .05, .36, 1.35, .83, 1.28, .7);
+    box(body, .14, .55, 2.0, -.88, .95, -1.05);
+    box(body, .14, .55, 2.0, .88, .95, -1.05);
+    box(body, 1.76, .14, .14, 0, .98, -2.05);
+    box(A.mat.dark, 1.9, .16, .3, 0, .5, 2.32);
+    box(A.mat.dark, 1.9, .16, .3, 0, .5, -2.32);
+    lights(2.34, -2.34, .78, .7);
+    for(const sx of [-1, 1]) for(const sz of [1.55, -1.5]) wheel(sx*.87, sz, .4, .25);
+    return { grp, wheels, dims:{ len, w:wid, h:hgt } };
+  }
+  if(type === 'boxTruck'){
+    const len = 6.2, wid = 2.25, hgt = 2.95;
+    box(A.mat.dark, 1.8, .3, 5.6, 0, .48, 0);
+    box(body, 2.1, 1.55, 1.95, 0, 1.38, 2.0);
+    box(A.mat.glass, 1.8, .52, .06, 0, 1.66, 2.94);
+    box(A.mat.glass, .05, .42, 1.15, -1.06, 1.52, 2.0);
+    box(A.mat.glass, .05, .42, 1.15, 1.06, 1.52, 2.0);
+    box(accent, 2.16, 2.15, 3.15, 0, 1.75, -1.0);
+    box(A.mat.dark, 2.22, .08, .1, 0, .72, -2.58);
+    box(A.mat.dark, 2.1, .16, .3, 0, .48, 3.05);
+    box(A.mat.chrome, 1.5, .34, .06, 0, .86, 3.06);
+    lights(3.08, -2.62, .82, .78);
+    for(const sx of [-1, 1]){
+      wheel(sx*.92, 2.05, .52, .3);
+      wheel(sx*.92, -1.15, .52, .3);
+      wheel(sx*.92, -2.3, .52, .3);
+    }
+    if(detail){
+      for(const sx of [-1, 1]){
+        for(let i = 0; i < 4; i++) box(A.mat.dark, .05, 1.9, .1, sx*1.09, 1.75, -1.9 + i*.62);
+        box(A.mat.dark, .06, 1.9, .06, sx*1.09, 1.75, -1.0);
+      }
+      box(A.mat.dark, 1.8, .16, .08, 0, 1.85, -2.6);
+      box(A.mat.chrome, .1, .1, 1.4, -1.12, 1.55, 2.0);
+      box(A.mat.chrome, .1, .1, 1.4, 1.12, 1.55, 2.0);
+    }
+    return { grp, wheels, dims:{ len, w:wid, h:hgt } };
+  }
+  if(type === 'dumpTruck'){
+    const len = 6.7, wid = 2.5, hgt = 3.05;
+    box(A.mat.dark, 2.0, .35, 6.0, 0, .55, 0);
+    box(body, 2.25, 1.8, 2.05, 0, 1.55, 2.15);
+    box(A.mat.glass, 1.88, .58, .06, 0, 1.85, 3.14);
+    box(A.mat.glass, .05, .46, 1.2, -1.14, 1.68, 2.15);
+    box(A.mat.glass, .05, .46, 1.2, 1.14, 1.68, 2.15);
+    box(accent, 2.3, .9, 3.5, 0, 1.35, -1.1);
+    box(accent, .18, 1.3, 3.3, -1.12, 1.85, -1.1, 0, 0, -.18);
+    box(accent, .18, 1.3, 3.3, 1.12, 1.85, -1.1, 0, 0, .18);
+    box(A.mat.dark, 2.4, .2, .3, 0, .6, 3.25);
+    lights(3.27, -2.9, .85, .84);
+    for(const sx of [-1, 1]){
+      wheel(sx*1.02, 2.2, .64, .34);
+      wheel(sx*1.02, -1.2, .64, .34);
+      wheel(sx*1.02, -2.45, .64, .34);
+    }
+    if(detail){
+      box(A.mat.dark, 2.0, .3, .3, 0, 2.9, -2.85);
+      box(A.mat.chrome, .12, .12, 1.5, -1.22, 1.8, 2.15);
+      box(A.mat.chrome, .12, .12, 1.5, 1.22, 1.8, 2.15);
+    }
+    return { grp, wheels, dims:{ len, w:wid, h:hgt } };
+  }
+  if(type === 'snowcat'){
+    const len = 5.5, wid = 2.55, hgt = 2.7;
+    box(A.mat.dark, 1.9, .6, 5.0, 0, .65, 0);
+    box(body, 2.2, 1.7, 2.3, 0, 1.6, 1.2);
+    box(A.mat.glass, 1.85, .55, .06, 0, 1.9, 2.38);
+    box(A.mat.glass, .05, .45, 1.2, -1.12, 1.7, 1.2);
+    box(A.mat.glass, .05, .45, 1.2, 1.12, 1.7, 1.2);
+    box(A.mat.dark, .65, .9, 4.4, -.95, .45, 0);
+    box(A.mat.dark, .65, .9, 4.4, .95, .45, 0);
+    box(A.mat.chrome, 2.3, .18, .18, 0, 1.0, 2.45);
+    box(body, 2.4, 1.0, .2, 0, .9, 2.55, .25, 0, 0);
+    box(A.mat.dark, 2.2, .16, .3, 0, .5, 2.65);
+    lights(2.7, -2.45, .85, .86);
+    if(detail){
+      box(A.mat.dark, .14, .5, .5, -1.3, 1.2, 2.15);
+      box(A.mat.dark, .14, .5, .5, 1.3, 1.2, 2.15);
+    }
+    return { grp, wheels, dims:{ len, w:wid, h:hgt } };
+  }
+  /* cart */
+  {
+    const len = 3.3, wid = 1.5, hgt = 1.75;
+    box(A.mat.dark, 1.25, .22, 3.0, 0, .42, 0);
+    box(body, 1.15, .5, 1.3, 0, .82, 1.05);
+    box(body, .9, .8, .8, 0, 1.25, -1.0);
+    box(A.mat.glass, .7, .3, .05, 0, 1.42, -.58);
+    box(A.mat.dark, 1.2, .14, .2, 0, .38, 1.62);
+    box(A.mat.dark, .35, .35, .35, 0, .35, 1.35);
+    lights(1.62, -1.65, .62, .42);
+    for(const sx of [-1, 1]) for(const sz of [.95, -1.0]) wheel(sx*.55, sz, .3, .2);
+    return { grp, wheels, dims:{ len, w:wid, h:hgt } };
+  }
+}
+
+/* Упрощённые части для инстанс-трафика: [material, w,h,d, x,y,z]. */
+function trafficSpec(type){
+  const parts = [];
+  const P = (mat, w, h, d, x, y, z)=>parts.push([mat, w, h, d, x, y, z]);
+  const light = (zf, zb, y, halfW)=>{
+    P('head', .28, .12, .05, -halfW, y, zf);
+    P('head', .28, .12, .05,  halfW, y, zf);
+    P('tail', .26, .11, .05, -halfW, y, zb);
+    P('tail', .26, .11, .05,  halfW, y, zb);
+  };
+  let wheels = null;
+  if(type === 'van'){
+    P('body', 1.92, 1.55, 4.6, 0, 1.03, 0);
+    P('body', 1.84, .55, 2.1, 0, 1.95, .9);
+    P('glass', 1.56, .46, .06, 0, 1.45, 2.32);
+    P('glass', 1.56, .4, .06, 0, 1.45, -2.32);
+    P('glass', .05, .38, 1.9, -.98, 1.42, -.55);
+    P('glass', .05, .38, 1.9, .98, 1.42, -.55);
+    P('dark', 1.9, .16, .28, 0, .5, 2.34);
+    P('dark', 1.9, .16, .28, 0, .5, -2.34);
+    light(2.36, -2.36, .82, .66);
+    wheels = { r:.38, w:.24, xs:[-.9, .9], zs:[1.55, -1.55] };
+  } else if(type === 'pickup'){
+    P('body', 1.86, .55, 4.7, 0, .72, 0);
+    P('body', 1.72, .62, 1.9, 0, 1.24, .75);
+    P('body', .14, .55, 2.0, -.88, .95, -1.05);
+    P('body', .14, .55, 2.0, .88, .95, -1.05);
+    P('body', 1.76, .14, .14, 0, .98, -2.05);
+    P('glass', 1.46, .44, .06, 0, 1.3, 1.68);
+    P('glass', .05, .36, 1.35, -.83, 1.28, .7);
+    P('glass', .05, .36, 1.35, .83, 1.28, .7);
+    P('dark', 1.9, .16, .3, 0, .5, 2.32);
+    P('dark', 1.9, .16, .3, 0, .5, -2.32);
+    light(2.34, -2.34, .78, .7);
+    wheels = { r:.4, w:.25, xs:[-.87, .87], zs:[1.55, -1.5] };
+  } else if(type === 'boxTruck'){
+    P('body', 2.1, 1.55, 1.95, 0, 1.38, 2.0);
+    P('accent', 2.16, 2.15, 3.15, 0, 1.75, -1.0);
+    P('glass', 1.8, .52, .06, 0, 1.66, 2.94);
+    P('glass', .05, .42, 1.15, -1.06, 1.52, 2.0);
+    P('glass', .05, .42, 1.15, 1.06, 1.52, 2.0);
+    P('dark', 1.8, .3, 5.6, 0, .48, 0);
+    P('dark', 2.1, .16, .3, 0, .48, 3.05);
+    light(3.08, -2.62, .82, .78);
+    wheels = { r:.52, w:.3, xs:[-.92, .92], zs:[2.05, -1.15, -2.3] };
+  } else if(type === 'dumpTruck'){
+    P('body', 2.25, 1.8, 2.05, 0, 1.55, 2.15);
+    P('accent', 2.3, .9, 3.5, 0, 1.35, -1.1);
+    P('accent', .18, 1.3, 3.3, -1.12, 1.85, -1.1);
+    P('accent', .18, 1.3, 3.3, 1.12, 1.85, -1.1);
+    P('glass', 1.88, .58, .06, 0, 1.85, 3.14);
+    P('glass', .05, .46, 1.2, -1.14, 1.68, 2.15);
+    P('glass', .05, .46, 1.2, 1.14, 1.68, 2.15);
+    P('dark', 2.0, .35, 6.0, 0, .55, 0);
+    P('dark', 2.4, .2, .3, 0, .6, 3.25);
+    light(3.27, -2.9, .85, .84);
+    wheels = { r:.64, w:.34, xs:[-1.02, 1.02], zs:[2.2, -1.2, -2.45] };
+  } else if(type === 'snowcat'){
+    P('body', 2.2, 1.7, 2.3, 0, 1.6, 1.2);
+    P('body', 2.4, 1.0, .2, 0, .9, 2.55);
+    P('dark', .65, .9, 4.4, -.95, .45, 0);
+    P('dark', .65, .9, 4.4, .95, .45, 0);
+    P('dark', 1.9, .6, 5.0, 0, .65, 0);
+    P('glass', 1.85, .55, .06, 0, 1.9, 2.38);
+    P('glass', .05, .45, 1.2, -1.12, 1.7, 1.2);
+    P('glass', .05, .45, 1.2, 1.12, 1.7, 1.2);
+    light(2.7, -2.45, .85, .86);
+  } else if(type === 'cart'){
+    P('body', 1.15, .5, 1.3, 0, .82, 1.05);
+    P('body', .9, .8, .8, 0, 1.25, -1.0);
+    P('glass', .7, .3, .05, 0, 1.42, -.58);
+    P('dark', 1.25, .22, 3.0, 0, .42, 0);
+    P('dark', 1.2, .14, .2, 0, .38, 1.62);
+    light(1.62, -1.65, .62, .42);
+    wheels = { r:.3, w:.2, xs:[-.55, .55], zs:[.95, -1.0] };
+  } else {
+    P('body', 1.72, .5, 3.8, 0, .72, 0);
+    P('body', 1.46, .55, 1.75, 0, 1.2, -.2);
+    P('glass', 1.32, .38, .06, 0, 1.23, .7);
+    P('glass', 1.32, .34, .06, 0, 1.2, -1.08);
+    P('glass', .05, .32, 1.35, -.72, 1.2, -.2);
+    P('glass', .05, .32, 1.35, .72, 1.2, -.2);
+    P('dark', 1.8, .16, .3, 0, .48, 1.9);
+    P('dark', 1.8, .16, .3, 0, .48, -1.9);
+    light(1.94, -1.94, .75, .58);
+    wheels = { r:.34, w:.22, xs:[-.79, .79], zs:[1.3, -1.3] };
+  }
+  return { parts, wheels };
+}
+
 function addCarTraffic(pathFn, opts, dyn){
+  const A = getVehicleAssets();
   const count = opts.count || 8;
-  const y = opts.y != null ? opts.y : 0.35;
+  const y = opts.y != null ? opts.y : 0.05;
   const lane = opts.lane || 2.4;
-  const bodyMat = new THREE.MeshStandardMaterial({ color:0xffffff, roughness:.45, metalness:.35 });
-  const body = new THREE.InstancedMesh(new THREE.BoxGeometry(1.65, .52, 3.2), bodyMat, count);
-  body.castShadow = false;
-  const head = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, .13, .08),
-    new THREE.MeshBasicMaterial({ color:0xffe6a8 }), count);
-  const tail = new THREE.InstancedMesh(new THREE.BoxGeometry(1.05, .11, .08),
-    new THREE.MeshBasicMaterial({ color:0xff3328 }), count);
-  head.castShadow = false; tail.castShadow = false;
-  body.frustumCulled = false; head.frustumCulled = false; tail.frustumCulled = false;
+  const spec = trafficSpec(opts.vehicle || 'car');
+  const groups = {};
+  for(const p of spec.parts){ (groups[p[0]] || (groups[p[0]] = [])).push(p); }
+  const mats = {
+    body: new THREE.MeshStandardMaterial({ color:0xffffff, roughness:.55, metalness:.28 }),
+    accent: new THREE.MeshStandardMaterial({ color:opts.accent != null ? opts.accent : 0x5a6673, roughness:.6, metalness:.2 }),
+    glass: A.mat.glass, dark: A.mat.dark, head: A.mat.head, tail: A.mat.tail,
+  };
+  const meshes = {};
+  for(const key in groups){
+    const mesh = new THREE.InstancedMesh(A.geo.box, mats[key], count * groups[key].length);
+    mesh.castShadow = false; mesh.frustumCulled = false;
+    levelRoot.add(mesh); meshes[key] = mesh;
+  }
+  const wheelN = spec.wheels ? spec.wheels.xs.length * spec.wheels.zs.length : 0;
+  const wheelMesh = spec.wheels
+    ? new THREE.InstancedMesh(A.geo.wheelX, A.mat.tire, count * wheelN)
+    : null;
+  if(wheelMesh){ wheelMesh.castShadow = false; wheelMesh.frustumCulled = false; levelRoot.add(wheelMesh); }
+
   const palette = opts.colors || [0xd94a4a, 0x3b9dff, 0xe8eef7, 0x39d353, 0xf2c94c, 0x8e9aa6];
   const cars = [];
   const col = new THREE.Color();
@@ -9250,13 +9645,22 @@ function addCarTraffic(pathFn, opts, dyn){
       t: (i + 0.5) / count,
       speed: (opts.speed || 0.012) * (0.72 + rnd() * 0.55),
       lane: (i % 2 ? 1 : -1) * lane,
+      color: palette[(rnd() * palette.length) | 0],
+      spin: 0,
     });
-    col.setHex(palette[(rnd() * palette.length) | 0]);
-    body.setColorAt(i, col);
   }
-  if(body.instanceColor) body.instanceColor.needsUpdate = true;
-  levelRoot.add(body); levelRoot.add(head); levelRoot.add(tail);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+  if(meshes.body){
+    const n = groups.body.length;
+    for(let i = 0; i < count; i++){
+      col.setHex(cars[i].color);
+      for(let k = 0; k < n; k++) meshes.body.setColorAt(i*n + k, col);
+    }
+    if(meshes.body.instanceColor) meshes.body.instanceColor.needsUpdate = true;
+  }
+
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion();
+  const qs = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+  const axisX = new THREE.Vector3(1, 0, 0);
   dyn.push((elapsed, dt)=>{
     for(let i = 0; i < cars.length; i++){
       const c = cars[i];
@@ -9264,14 +9668,37 @@ function addCarTraffic(pathFn, opts, dyn){
       const p = pathFn(c.t), tg = loopTangent(pathFn, c.t);
       const x = p.x + tg.z * c.lane, z = p.z - tg.x * c.lane;
       const gy = opts.yFn ? opts.yFn(x, z) : 0;
+      const baseY = y + gy;
       const yaw = Math.atan2(tg.x, tg.z);
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
       q.setFromAxisAngle(Y_AXIS, yaw);
-      tr.set(x, y + gy + .28, z); m.compose(tr, q, sc); body.setMatrixAt(i, m);
-      const fx = Math.sin(yaw), fz = Math.cos(yaw);
-      tr.set(x + fx*1.62, y + gy + .40, z + fz*1.62); m.compose(tr, q, sc); head.setMatrixAt(i, m);
-      tr.set(x - fx*1.58, y + gy + .38, z - fz*1.58); m.compose(tr, q, sc); tail.setMatrixAt(i, m);
+      for(const key in groups){
+        const mesh = meshes[key], arr = groups[key];
+        for(let k = 0; k < arr.length; k++){
+          const p2 = arr[k];
+          v.set(x + p2[4]*cy + p2[6]*sy, baseY + p2[5], z - p2[4]*sy + p2[6]*cy);
+          sc.set(p2[1], p2[2], p2[3]);
+          m.compose(v, q, sc);
+          mesh.setMatrixAt(i*arr.length + k, m);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+      if(wheelMesh && spec.wheels){
+        c.spin += (opts.speed || .012) * dt * 260;
+        qs.setFromAxisAngle(axisX, c.spin);
+        q.multiply(qs);
+        let wi = i * wheelN;
+        for(const wx of spec.wheels.xs){
+          for(const wz of spec.wheels.zs){
+            v.set(x + wx*cy + wz*sy, baseY + spec.wheels.r, z - wx*sy + wz*cy);
+            sc.set(spec.wheels.w, spec.wheels.r, spec.wheels.r);
+            m.compose(v, q, sc);
+            wheelMesh.setMatrixAt(wi++, m);
+          }
+        }
+        wheelMesh.instanceMatrix.needsUpdate = true;
+      }
     }
-    body.instanceMatrix.needsUpdate = head.instanceMatrix.needsUpdate = tail.instanceMatrix.needsUpdate = true;
   });
 }
 
@@ -9668,7 +10095,7 @@ function addShip(x, z, opts, dyn){
    которое ходит по ней. Тело — настоящий AABB-коллайдер (levelDyn.solids),
    поэтому в него можно врезаться; тайминг прохода — часть испытания.
    opts.motion: swing | shuttle | pass | drop | pendulum | door.
-   opts.kind: platform | cargo | ladle | train | bag | press | hook | drone | shutter | billet. */
+   opts.kind: platform | cargo | ladle | train | bag | press | hook | drone | shutter | billet | log | truck | rock. */
 function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
   const p = pathFn(t), tg = loopTangent(pathFn, t);
   const yaw = Math.atan2(tg.x, tg.z) + (opts.skew || 0);
@@ -9679,6 +10106,7 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
   const kind = opts.kind || 'cargo';
   const motion = opts.motion || ({
     train:'pass', billet:'pass', bag:'shuttle', press:'drop', hook:'pendulum', shutter:'door',
+    log:'swing', truck:'shuttle', rock:'drop',
   }[kind] || 'swing');
   const grp = new THREE.Group();
   grp.position.set(p.x, GROUND_REST + height, p.z);
@@ -9836,6 +10264,13 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
     } else if(kind === 'bag'){
       const len = opts.len || 7;
       const palette = [0xd94a4a, 0x3b9dff, 0xf2c94c, 0x39d353];
+      const bagWheelMat = new THREE.MeshStandardMaterial({ color:0x15191d, roughness:.95 });
+      const bagWheel = (x, y, z)=>{
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(.26, .26, .16, 8), bagWheelMat);
+        wheel.rotation.x = Math.PI/2;
+        wheel.position.set(x, y, z);
+        car.add(wheel);
+      };
       const spots = [-len*.36, 0, len*.36];
       spots.forEach((cx, ci)=>{
         const base = new THREE.Mesh(new THREE.BoxGeometry(1.9, .26, 1.5), steel);
@@ -9845,13 +10280,53 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
         c1.position.set(cx, -.2, 0); car.add(c1);
         const c2 = new THREE.Mesh(new THREE.BoxGeometry(.85, .5, .76), caseMat);
         c2.position.set(cx + .06, .38, 0); car.add(c2);
+        for(const wx of [-.65, .65]) for(const wz of [-.5, .5]) bagWheel(cx + wx, -.76, wz);
       });
       const tractor = new THREE.Mesh(new THREE.BoxGeometry(1.4, .95, 1.35), bodyMat);
       tractor.position.set(len/2 + .1, -.2, 0); tractor.castShadow = true; car.add(tractor);
+      for(const wx of [-.45, .45]) for(const wz of [-.45, .45]) bagWheel(len/2 + .1 + wx, -.72, wz);
       const bar = new THREE.Mesh(new THREE.BoxGeometry(.5, .1, .1), steel);
       bar.position.set(len*.5 - .7, -.5, 0); car.add(bar);
       addBeacon(car, len/2 + .1, .5, 0);
       size = sizeFor(len + 1.5, 1.5, 1.5);
+    } else if(kind === 'log'){
+      const len = opts.len || 8, rad = opts.r || .65;
+      const barkMat = new THREE.MeshStandardMaterial({ color:opts.body || 0x6b4a2f, roughness:.95 });
+      const endMat = new THREE.MeshStandardMaterial({ color:0xc9a26b, roughness:.85 });
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad*1.1, len, 10), barkMat);
+      trunk.rotation.z = Math.PI/2; trunk.castShadow = true; car.add(trunk);
+      for(const sx of [-1, 1]){
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(rad*.82, rad*.82, .06, 10), endMat);
+        cap.rotation.z = Math.PI/2; cap.position.x = sx*(len/2 + .03); car.add(cap);
+      }
+      const stub = new THREE.Mesh(new THREE.BoxGeometry(.22, .22, 1.1), barkMat);
+      stub.position.set(-len*.2, rad*.8, .3); stub.rotation.x = .4; car.add(stub);
+      addBeacon(car, -len*.34, rad + .25, 0);
+      size = sizeFor(len, rad*2 + .3, rad*2 + .5);
+    } else if(kind === 'truck'){
+      const v = makeVehicle(opts.variant || 'boxTruck', {
+        color: opts.body || 0x4a5560,
+        accent: opts.accent,
+        detail: true,
+        shadow: true,
+      });
+      /* Машина строится вдоль +Z; у помехи ход поперёк трассы (локальный X). */
+      v.grp.rotation.y = Math.PI / 2;
+      v.grp.position.y = -v.dims.h / 2;
+      car.add(v.grp);
+      addBeacon(car, v.dims.w*.32, v.dims.h/2 + .25, 0);
+      size = sizeFor(v.dims.len, v.dims.h, v.dims.w);
+    } else if(kind === 'rock'){
+      const r = opts.r || 1.3;
+      const rockMat = new THREE.MeshStandardMaterial({
+        color:opts.body || 0x7c7a72, roughness:.95, flatShading:true,
+      });
+      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), rockMat);
+      rock.rotation.set(rnd()*3, rnd()*3, rnd()*3); rock.castShadow = true; car.add(rock);
+      const chip = new THREE.Mesh(new THREE.DodecahedronGeometry(r*.42, 0), rockMat);
+      chip.position.set(r*.7, -r*.45, r*.3); car.add(chip);
+      addBeacon(car, 0, r + .3, 0);
+      size = sizeFor(r*2.2, r*2.2, r*2.2);
     } else if(kind === 'press'){
       const pw = opts.w || 3.2, ph = opts.h || 1.8, pd = opts.d || 2.6;
       const slab = new THREE.Mesh(new THREE.BoxGeometry(pw, ph, pd), bodyMat);
@@ -10045,6 +10520,9 @@ function buildMetro(){
   walls.instanceMatrix.needsUpdate = strips.instanceMatrix.needsUpdate = true;
   cols.instanceMatrix.needsUpdate = beams.instanceMatrix.needsUpdate = true;
   levelRoot.add(walls); levelRoot.add(strips); levelRoot.add(cols); levelRoot.add(beams);
+  /* Стены и колонны — твёрдые OBB-коллайдеры: сквозь них не пролетать. */
+  wallSpots.forEach((w)=>{ addSolid(w.x, 12.02, w.z, 1.1, 24, 5.7, w.yaw); });
+  colSpots.forEach((c)=>{ addSolid(c.x, 17.5, c.z, 1.0, 35, 1.0, c.yaw); });
 
   /* Плотная застройка внутри кольца: кассы, киоски, служебные блоки. */
   const shopFacade = makeCityFacadeTexture();
@@ -10114,7 +10592,7 @@ function buildMetro(){
   addAmbientDrone(metroPath, { offset:4.5, height:19, speed:.011, phase:.42, body:0xb9c6d2, led:0x00d4ff }, dyn);
   addAmbientDrone(metroPath, { offset:-3.0, height:26.5, speed:.017, phase:.73, body:0xcfd8e2, led:0x39d353 }, dyn);
   addAmbientDrone(metroPath, { offset:0, height:4.5, speed:.02, phase:.31, body:0xd6e0ea, led:0xffb03a }, dyn);
-  addCarTraffic(metroPath, { count:6, y:.24, lane:2.1, speed:.012, colors:[0xf2c94c, 0x39d353, 0x00d4ff] }, dyn);
+  addCarTraffic(metroPath, { count:6, y:.24, lane:1.6, speed:.012, vehicle:'cart', colors:[0xf2c94c, 0x39d353, 0x00d4ff] }, dyn);
   for(const [fu, fside] of [[.33, 7], [.66, -7]]){
     const fp = metroPath(fu), ftg = metroTangent(fu);
     const fx = fp.x + ftg.z*fside, fz = fp.z - ftg.x*fside;
@@ -10312,8 +10790,8 @@ function buildSkyport(){
   const dyn = [], dynSolids = [];
   addSkyportPlane(dyn, { x:-36, z:-130, y:1.0, dx:110, speed:.028, phase:0 });
   addSkyportPlane(dyn, { x:48, z:-126, y:1.0, dx:100, speed:.022, phase:.45, takeoff:10 });
-  addCarTraffic(skyportPath, { count:5, y:.24, lane:8.2, speed:.008, colors:[0xd94a4a, 0xe8eef7, 0x3b9dff] }, dyn);
-  addCarTraffic(skyportPath, { count:4, y:.24, lane:11, speed:.013, colors:[0xffd23f, 0xe8eef7, 0x9aa6b2] }, dyn);
+  addCarTraffic(skyportPath, { count:5, y:.24, lane:8.2, speed:.008, vehicle:'car', colors:[0xd94a4a, 0xe8eef7, 0x3b9dff] }, dyn);
+  addCarTraffic(skyportPath, { count:4, y:.24, lane:11, speed:.013, vehicle:'van', colors:[0xffd23f, 0xe8eef7, 0x9aa6b2] }, dyn);
   addElevatorRig(125, 70, 3, 19, 0x39d353, dyn, 1.2);
   addSearchlightRig(-40, -50, 23, 0x9fe8ff, 36, .32, .5, dyn);
   addSearchlightRig(44, 54, 23, 0xffd23f, 34, .28, 2.2, dyn);
@@ -10432,7 +10910,7 @@ function buildFoundry(){
   /* Фоновое движение: дроны-инспекторы, техника внизу, пар и вентиляторы. */
   addAmbientDrone(foundryPath, { offset:-8, height:13, speed:.011, phase:.25, body:0xcfd8e2, led:0xff8a3c }, dyn);
   addAmbientDrone(foundryPath, { offset:9, height:24, speed:.014, phase:.62, body:0xd6e0ea, led:0x00d4ff }, dyn);
-  addCarTraffic(foundryPath, { count:4, y:.24, lane:7.5, speed:.012, colors:[0xffb03a, 0xd97a2f, 0x8e9aa6] }, dyn);
+  addCarTraffic(foundryPath, { count:4, y:.24, lane:2.0, speed:.012, vehicle:'cart', colors:[0xffb03a, 0xd97a2f, 0x8e9aa6] }, dyn);
   addSteamPlume(-18, 37.4, 30, { height:16, size:1.4, count:14, rate:.16, drift:5, color:0xbfc8d2 }, dyn);
   const ventP = foundryPath(.55), vtg = loopTangent(foundryPath, .55);
   addSteamPlume(ventP.x + vtg.z*10, 1.2, ventP.z - vtg.x*10,

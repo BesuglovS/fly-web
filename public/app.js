@@ -7906,7 +7906,7 @@ function buildForest(){
 
   /* Фоновое движение: машины по грунтовке, дроны над кронами, птицы. */
   const dyn = [], dynSolids = [];
-  addCarTraffic(forestPath, { count:4, y:.1, lane:2.6, speed:.013, yFn:forestTerrain, vehicle:'pickup', colors:[0x6b7a4a, 0x8a6a3a, 0x556b2f] }, dyn);
+  addCarTraffic(forestPath, { count:4, y:.22, lane:1.7, speed:.013, yFn:forestTerrain, vehicle:'pickup', colors:[0x6b7a4a, 0x8a6a3a, 0x556b2f] }, dyn);
   addAmbientDrone(forestPath, { offset:-6, height:16, speed:.013, phase:.12, body:0xcfd8e2, led:0xff3b30, terrain:forestTerrain }, dyn);
   addAmbientDrone(forestPath, { offset:7, height:26, speed:.016, phase:.47, body:0xb9c6d2, led:0x39d353, terrain:forestTerrain }, dyn);
   addBirdFlock(forestPath, { count:8, height:15, spread:4, speed:.021, terrain:forestTerrain, color:0x22282b }, dyn);
@@ -8032,7 +8032,19 @@ function loopFlightHeight(pathFn, terrainFn, t, n){
 }
 function addLoopHazard(pathFn, terrainFn, t, opts, dyn, dynSolids){
   opts = Object.assign({ span:15, travel:4.2 }, opts);
-  addCrossingHazard(pathFn, t, loopFlightHeight(pathFn, terrainFn, t), opts, dyn, dynSolids);
+  const p = pathFn(t), tg = loopTangent(pathFn, t);
+  const nx = tg.z, nz = -tg.x;
+  const h = loopFlightHeight(pathFn, terrainFn, t);
+  const railY = opts.railY != null ? opts.railY : 3.6;
+  const span = opts.span;
+  /* Для каждой стойки — своя высота до рельефа под ней. */
+  opts.supportH = [-1, 1].map((side)=>{
+    const x = p.x + nx*side*(span/2 - .4);
+    const z = p.z + nz*side*(span/2 - .4);
+    const ground = terrainFn ? terrainFn(x, z) : 0;
+    return railY + GROUND_REST + h - ground;
+  });
+  addCrossingHazard(pathFn, t, h, opts, dyn, dynSolids);
 }
 /* Дорожная обстановка кольцевых трасс: стопки покрышек и вешки.
    Всё инстансами — 3 draw call на трассу вместо сотен отдельных мешей. */
@@ -8396,8 +8408,8 @@ function buildCity(){
 
   /* Фоновое движение: городской трафик, дроны над кварталами, птицы. */
   const dyn = [], dynSolids = [];
-  addCarTraffic(cityPath, { count:5, y:.05, lane:2.3, speed:.02, vehicle:'car', colors:[0xd94a4a, 0x3b9dff, 0xe8eef7, 0x39d353, 0xf2c94c, 0x8e9aa6] }, dyn);
-  addCarTraffic(cityPath, { count:3, y:.05, lane:2.8, speed:.016, vehicle:'van', colors:[0xe8eef7, 0x8e9aa6, 0x2f6fb0] }, dyn);
+  addCarTraffic(cityPath, { count:5, y:.05, lane:1.8, side:1, speed:.02, vehicle:'car', colors:[0xd94a4a, 0x3b9dff, 0xe8eef7, 0x39d353, 0xf2c94c, 0x8e9aa6] }, dyn);
+  addCarTraffic(cityPath, { count:3, y:.05, lane:1.8, side:-1, speed:.016, vehicle:'van', colors:[0xe8eef7, 0x8e9aa6, 0x2f6fb0] }, dyn);
   addAmbientDrone(cityPath, { offset:-7, height:26, speed:.014, phase:.2, body:0xd6e0ea, led:0x00d4ff }, dyn);
   addAmbientDrone(cityPath, { offset:8, height:40, speed:.011, phase:.65, body:0xcfd8e2, led:0xff3b30 }, dyn);
   addBirdFlock(cityPath, { count:6, height:18, spread:4, speed:.02, color:0x3a3f44 }, dyn);
@@ -8613,8 +8625,8 @@ function buildVillage(){
 
   /* Фоновое движение: телеги/тракторы, дроны, птицы над полями. */
   const dyn = [], dynSolids = [];
-  addCarTraffic(villagePath, { count:3, y:.05, lane:2.0, speed:.012, vehicle:'pickup', colors:[0xc9a227, 0x8a6a3a, 0x6b7a4a] }, dyn);
-  addCarTraffic(villagePath, { count:2, y:.05, lane:2.2, speed:.011, vehicle:'van', colors:[0xd9ceb8, 0x8a6a3a] }, dyn);
+  addCarTraffic(villagePath, { count:3, y:.05, lane:1.8, side:1, speed:.012, vehicle:'pickup', colors:[0xc9a227, 0x8a6a3a, 0x6b7a4a] }, dyn);
+  addCarTraffic(villagePath, { count:2, y:.05, lane:1.8, side:-1, speed:.011, vehicle:'van', colors:[0xd9ceb8, 0x8a6a3a] }, dyn);
   addAmbientDrone(villagePath, { offset:-6, height:14, speed:.015, phase:.3, body:0xd6e0ea, led:0xff3b30 }, dyn);
   addAmbientDrone(villagePath, { offset:7, height:22, speed:.012, phase:.72, body:0xcfd8e2, led:0x39d353 }, dyn);
   addBirdFlock(villagePath, { count:6, height:12, spread:4, speed:.019, color:0x33383c }, dyn);
@@ -9058,8 +9070,8 @@ function buildPort(){
 
   /* Фоновое движение: контейнеровозы, дроны, чайки и корабли на рейде. */
   const dyn = [], dynSolids = [];
-  addCarTraffic(portPath, { count:4, y:.05, lane:4.5, speed:.016, vehicle:'boxTruck', colors:[0xd9a62e, 0x3b9dff, 0xd94a4a, 0xe8eef7] }, dyn);
-  addCarTraffic(portPath, { count:2, y:.05, lane:4.5, speed:.018, vehicle:'van', colors:[0xe8eef7, 0x2f6fb0] }, dyn);
+  addCarTraffic(portPath, { count:4, y:.05, lane:4.5, side:1, speed:.016, vehicle:'boxTruck', colors:[0xd9a62e, 0x3b9dff, 0xd94a4a, 0xe8eef7] }, dyn);
+  addCarTraffic(portPath, { count:2, y:.05, lane:4.5, side:-1, speed:.018, vehicle:'van', colors:[0xe8eef7, 0x2f6fb0] }, dyn);
   addAmbientDrone(portPath, { offset:-9, height:18, speed:.013, phase:.28, body:0xd6e0ea, led:0x00d4ff }, dyn);
   addAmbientDrone(portPath, { offset:10, height:32, speed:.011, phase:.68, body:0xcfd8e2, led:0xffb03a }, dyn);
   addBirdFlock(portPath, { count:8, height:15, spread:6, speed:.022, color:0xd8dee4 }, dyn);
@@ -9643,8 +9655,10 @@ function addCarTraffic(pathFn, opts, dyn){
   for(let i = 0; i < count; i++){
     cars.push({
       t: (i + 0.5) / count,
-      speed: (opts.speed || 0.012) * (0.72 + rnd() * 0.55),
-      lane: (i % 2 ? 1 : -1) * lane,
+      /* Одинаковая скорость в наборе: машины не догоняют и не проезжают
+         друг сквозь друга. Разные полосы — через opts.side. */
+      speed: opts.speed || 0.012,
+      lane: (opts.side != null ? opts.side : (i % 2 ? 1 : -1)) * lane,
       color: palette[(rnd() * palette.length) | 0],
       spin: 0,
     });
@@ -10120,6 +10134,21 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
     const block = new THREE.Mesh(new THREE.BoxGeometry(.5, .5, .5), steel);
     block.position.set(sx, railY + .33, 0); grp.add(block);
   }
+  /* Опоры направляющей до земли (для трасс под открытым небом). */
+  if(opts.supportH){
+    const hs = Array.isArray(opts.supportH) ? opts.supportH : [opts.supportH, opts.supportH];
+    for(let i = 0; i < 2; i++){
+      const sh = Number(hs[i]);
+      if(!(sh > .6)) continue;
+      const sx = i ? span/2 - .4 : -span/2 + .4;
+      const post = new THREE.Mesh(new THREE.BoxGeometry(.42, sh, .42), steel);
+      post.position.set(sx, railY - sh/2, 0);
+      post.castShadow = true; grp.add(post);
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(1.1, .35, 1.1), steel);
+      foot.position.set(sx, railY - sh + .175, 0);
+      grp.add(foot);
+    }
+  }
 
   const bodyMat = new THREE.MeshStandardMaterial({ color:opts.body || 0x4a5560, roughness:.58, metalness:.28 });
   const stripeMat = new THREE.MeshStandardMaterial({ color:0xffb03a, emissive:0x6a4300, emissiveIntensity:.7, roughness:.5 });
@@ -10429,7 +10458,8 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
         car.visible = true; car.position.y = 0;
         car.position.x = -half + (u / duty) * (2 * half);
       } else {
-        car.visible = false; car.position.y = -600;
+        /* Ждём у конца балки, а не появляемся из ниоткуда. */
+        car.visible = true; car.position.y = 0;
         car.position.x = -half;
       }
       const warn = u > .82 || u < .04;
@@ -10790,8 +10820,8 @@ function buildSkyport(){
   const dyn = [], dynSolids = [];
   addSkyportPlane(dyn, { x:-36, z:-130, y:1.0, dx:110, speed:.028, phase:0 });
   addSkyportPlane(dyn, { x:48, z:-126, y:1.0, dx:100, speed:.022, phase:.45, takeoff:10 });
-  addCarTraffic(skyportPath, { count:5, y:.24, lane:8.2, speed:.008, vehicle:'car', colors:[0xd94a4a, 0xe8eef7, 0x3b9dff] }, dyn);
-  addCarTraffic(skyportPath, { count:4, y:.24, lane:11, speed:.013, vehicle:'van', colors:[0xffd23f, 0xe8eef7, 0x9aa6b2] }, dyn);
+  addCarTraffic(skyportPath, { count:5, y:.24, lane:8.2, side:1, speed:.008, vehicle:'car', colors:[0xd94a4a, 0xe8eef7, 0x3b9dff] }, dyn);
+  addCarTraffic(skyportPath, { count:4, y:.24, lane:8.2, side:-1, speed:.013, vehicle:'van', colors:[0xffd23f, 0xe8eef7, 0x9aa6b2] }, dyn);
   addElevatorRig(125, 70, 3, 19, 0x39d353, dyn, 1.2);
   addSearchlightRig(-40, -50, 23, 0x9fe8ff, 36, .32, .5, dyn);
   addSearchlightRig(44, 54, 23, 0xffd23f, 34, .28, 2.2, dyn);

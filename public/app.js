@@ -277,7 +277,7 @@ const DRONE_MODELS = [
     scale:1.0,  bodyColor:0x2c3138, accentColor:0x4a9eff, thrustMul:1.0,  speedMul:1.0,  climbMul:1.0,  dragMul:1.0,  baseCap:3500 },
   { id:'base',   name:'Базовый', desc:'Учебный 5″ с защитой винтов: устойчивый, тяговитый.',
     scale:1.22, bodyColor:0x252d38, accentColor:0x39d353, thrustMul:1.25, speedMul:0.82, climbMul:0.92, dragMul:1.12, baseCap:5200 },
-  { id:'racing', name:'FPV Racing', desc:'Гоночный 5″: резкий отклик, максимальная скорость.',
+  { id:'racing', name:'Гоночный дрон', desc:'Быстрый 5″: резкий отклик, максимальная скорость.',
     scale:0.85, bodyColor:0x1a1e26, accentColor:0x00d4ff, thrustMul:1.5,  speedMul:1.55, climbMul:1.4,  dragMul:0.55, baseCap:1300 },
   { id:'hexa',   name:'Гекса-разведчик', desc:'Гексакоптер: 6 моторов, GPS и полезная нагрузка.',
     scale:1.35, bodyColor:0x394855, accentColor:0xc9a24a, thrustMul:1.7,  speedMul:0.72, climbMul:0.78, dragMul:1.4,  baseCap:7000 },
@@ -865,7 +865,7 @@ const state = {
    Режимы полёта: 'angle' (автостабилизация) и 'acro'
    ============================================================ */
 const FM_KEY = 'pioneer-web-fly-mode';
-const FLIGHT_MODES = { angle:'Angle', acro:'Acro' };
+const FLIGHT_MODES = { angle:'Стабилизация', acro:'Акро' };
 let flightMode = 'angle';
 try{ const sv = localStorage.getItem(FM_KEY); if(sv && FLIGHT_MODES[sv]) flightMode = sv; }catch(_){}
 
@@ -1851,7 +1851,7 @@ function renderStart1(){
     </div>
     <p class="st-h3">Режим и камера</p>
     <div class="st-modes">
-      <button type="button" class="st-mode st-small" id="stModeBtn">${FLIGHT_MODES[flightMode] === 'Acro' ? '🌀 Acro' : '🎯 Angle'}</button>
+      <button type="button" class="st-mode st-small" id="stModeBtn">${flightMode === 'acro' ? '🌀 Акро' : '🎯 Стабилизация'}</button>
       <button type="button" class="st-mode st-small" id="stCamBtn">📹 ${CAM_MODES[camMode]}</button>
     </div>
     <p class="st-h3">Что делаем?</p>
@@ -2723,8 +2723,8 @@ function compSetupRaceTracksHtml(){
       (compSetup.tracks.has(l.raceId) ? ' checked' : '') + '><span>' + escapeHtml(l.name) + '</span></label>').join('');
 }
 /* Режим полёта: Angle (автостабилизация) или Acro (ручной). */
-const COMP_MODE_LABELS = { angle: 'Angle — автостабилизация', acro: 'Acro — ручной' };
-function compModeName(mode){ return mode === 'acro' ? 'Acro' : 'Angle'; }
+const COMP_MODE_LABELS = { angle: 'Стабилизация', acro: 'Акро' };
+function compModeName(mode){ return mode === 'acro' ? 'Акро' : 'Стабилизация'; }
 function compModeOptionsHtml(current){
   const cur = current === 'acro' ? 'acro' : 'angle';
   return Object.keys(COMP_MODE_LABELS).map(k =>
@@ -3421,8 +3421,8 @@ function renderTourSetup(){
       '<div class="cp-setup-grid">' +
         '<label class="cp-field">Заездов<select id="tourRounds">' + tourSetupRoundsOptionsHtml() + '</select></label>' +
         '<label class="cp-field">Режим полёта<select id="tourMode">' +
-          '<option value="angle"' + (tourSetup.mode === 'angle' ? ' selected' : '') + '>Angle — автостабилизация</option>' +
-          '<option value="acro"' + (tourSetup.mode === 'acro' ? ' selected' : '') + '>Acro — ручной</option>' +
+          '<option value="angle"' + (tourSetup.mode === 'angle' ? ' selected' : '') + '>Стабилизация</option>' +
+          '<option value="acro"' + (tourSetup.mode === 'acro' ? ' selected' : '') + '>Акро</option>' +
         '</select></label>' +
       '</div>' +
       '<div class="cp-field cp-tracks-field"><span>Трассы (чередуются по заездам)</span>' +
@@ -3641,7 +3641,7 @@ function tournamentControlsHtml(info, isHost, state){
     '<p class="net-step"><b>' + escapeHtml(tournamentPhaseText(state, cfg)) + '</b>' +
       ' · участников: ' + participants + ' / ' + (Number(info.max) || 8) + '</p>' +
     (phase === 'prep'
-      ? '<p class="net-step">Режим: <b>' + (cfg.mode === 'acro' ? 'Acro' : 'Angle') + '</b>, трассы: <b>' +
+      ? '<p class="net-step">Режим: <b>' + (cfg.mode === 'acro' ? 'Акро' : 'Стабилизация') + '</b>, трассы: <b>' +
           escapeHtml(tracks.map(tournamentTrackName).join(', ')) + '</b>. Турнир тренировочный.</p>'
       : '') +
     '<div class="gp-btns net-row">' + buttons + '</div>' +
@@ -3689,8 +3689,8 @@ function renderRoom(){
       '<button type="button" data-race="' + l.raceId + '" class="' + (l.raceId === curRace ? 'sel' : '') + '"' +
       (info.started ? ' disabled' : '') + '>' + escapeHtml(l.name) + '</button>').join('');
     const modeBtns =
-      '<button type="button" data-mode="angle" class="' + (mode === 'angle' ? 'sel' : '') + '">🎯 Angle</button>' +
-      '<button type="button" data-mode="acro" class="' + (mode === 'acro' ? 'sel' : '') + '">🌀 Acro</button>';
+      '<button type="button" data-mode="angle" class="' + (mode === 'angle' ? 'sel' : '') + '">🎯 Стабилизация</button>' +
+      '<button type="button" data-mode="acro" class="' + (mode === 'acro' ? 'sel' : '') + '">🌀 Акро</button>';
     const needMore = !info.started && (racerCount < 2 || openRacers < racerCount);
     controls =
       '<p class="net-h3">Трасса</p><div class="net-maps">' + raceBtns + '</div>' +
@@ -3706,7 +3706,7 @@ function renderRoom(){
   } else if(spectate){
     controls =
       '<p class="net-step">Трасса: <b>' + escapeHtml(netRaceName(info.params && info.params.race)) +
-        '</b>, режим <b>' + (mode === 'angle' ? 'Angle' : 'Acro') + '</b>.' +
+        '</b>, режим <b>' + (mode === 'angle' ? 'Стабилизация' : 'Акро') + '</b>.' +
         (director ? ' Гонщики: <b>' + racerCount + ' / ' + racerLimit + '</b>.' : '') + '</p>' +
       (info.started ? '<p class="net-step">Гонка идёт — вы гонщик.</p>'
                     : '<p class="net-step">Ожидание старта администратора…</p>') +
@@ -3715,8 +3715,8 @@ function renderRoom(){
     const mapBtns = netRoom.maps.map(m =>
       '<button type="button" data-map="' + m + '" class="' + (m === info.map ? 'sel' : '') + '">' + netMapName(m) + '</button>').join('');
     const modeBtns =
-      '<button type="button" data-mode="angle" class="' + (mode === 'angle' ? 'sel' : '') + '">🎯 Angle</button>' +
-      '<button type="button" data-mode="acro" class="' + (mode === 'acro' ? 'sel' : '') + '">🌀 Acro</button>';
+      '<button type="button" data-mode="angle" class="' + (mode === 'angle' ? 'sel' : '') + '">🎯 Стабилизация</button>' +
+      '<button type="button" data-mode="acro" class="' + (mode === 'acro' ? 'sel' : '') + '">🌀 Акро</button>';
     const curCount = 1 + netRoom.peers.size;
     const sizeBtns = netRoom.maxOptions.map(n =>
       '<button type="button" data-max="' + n + '" class="' + (n === info.max ? 'sel' : '') + '"' +
@@ -3733,7 +3733,7 @@ function renderRoom(){
       '</div>';
   } else {
     controls =
-      '<p class="net-step">Локация хоста: <b>' + netMapName(info.map) + '</b>, режим <b>' + (mode === 'angle' ? 'Angle' : 'Acro') + '</b>.</p>' +
+      '<p class="net-step">Локация хоста: <b>' + netMapName(info.map) + '</b>, режим <b>' + (mode === 'angle' ? 'Стабилизация' : 'Акро') + '</b>.</p>' +
       (info.started ? '<p class="net-step">Игра идёт — летайте вместе.</p>'
                     : '<p class="net-step">Ожидание старта хоста…</p>') +
       '<div class="gp-btns net-row"><button type="button" id="netLeave" class="net-ghost">Выйти из игры</button></div>';
@@ -6805,7 +6805,7 @@ compInitUi();
 /* ============================================================
    Камеры
    ============================================================ */
-const CAM_MODES = ['Погоня', 'Сверху', 'Фиксированная', 'FPV'];
+const CAM_MODES = ['Погоня', 'Сверху', 'Фиксированная', 'От 1-го лица'];
 let camMode = 0;
 function cycleCamera(){
   camMode = (camMode+1) % CAM_MODES.length;
@@ -7438,7 +7438,7 @@ function drawFpvHud(){
   fpvCtx.textAlign = 'left';
   fpvCtx.fillStyle = G;
   fpvCtx.font = '11px system-ui,Segoe UI,Arial';
-  fpvCtx.fillText('SPD', cx-186, cy-34);
+  fpvCtx.fillText('СКОРОСТЬ', cx-186, cy-34);
   fpvCtx.font = 'bold 20px system-ui,Segoe UI,Arial';
   fpvCtx.fillText(speed.toFixed(1), cx-186, cy-10);
   fpvCtx.font = '11px system-ui,Segoe UI,Arial';
@@ -7450,7 +7450,7 @@ function drawFpvHud(){
 
   fpvCtx.textAlign = 'right';
   fpvCtx.fillStyle = G;
-  fpvCtx.fillText('ALT', cx+186, cy-34);
+  fpvCtx.fillText('ВЫСОТА', cx+186, cy-34);
   fpvCtx.font = 'bold 20px system-ui,Segoe UI,Arial';
   fpvCtx.fillText(alt.toFixed(1), cx+186, cy-10);
   fpvCtx.font = '11px system-ui,Segoe UI,Arial';
@@ -7585,6 +7585,15 @@ function makeTextTexture(text, w, h, bg, fg, font){
   const g = c.getContext('2d');
   if(bg){ g.fillStyle = bg; g.fillRect(0, 0, w, h); }
   g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle';
+  /* Если надпись длиннее полотна — плавно уменьшаем кегль. */
+  const px = /(\d+(?:\.\d+)?)px/.exec(font);
+  if(px){
+    let size = parseFloat(px[1]);
+    while(size > 14 && g.measureText(text).width > w - 16){
+      size -= 2;
+      g.font = font.replace(/\d+(?:\.\d+)?px/, size + 'px');
+    }
+  }
   g.lineWidth = Math.max(3, h*0.07); g.strokeStyle = 'rgba(10,14,20,.85)';
   g.strokeText(text, w/2, h/2+2);
   g.fillStyle = fg; g.fillText(text, w/2, h/2+2);
@@ -10814,8 +10823,8 @@ function buildSkyport(){
   if(containers.instanceColor) containers.instanceColor.needsUpdate = true;
   levelRoot.add(containers);
 
-  addBillboard('SKYPORT · NORTH', -24, 5, 136, 0, '#9fe8ff');
-  addBillboard('TAXI →', 48, 5, -104, Math.PI, '#ffe066');
+  addBillboard('НЕБЕСНЫЙ ПОРТ', -24, 5, 136, 0, '#9fe8ff');
+  addBillboard('РУЛЕНИЕ →', 48, 5, -104, Math.PI, '#ffe066');
 
   const dyn = [], dynSolids = [];
   addSkyportPlane(dyn, { x:-36, z:-130, y:1.0, dx:110, speed:.028, phase:0 });
@@ -10933,7 +10942,7 @@ function buildFoundry(){
     },
   });
 
-  addBillboard('FOUNDRY 09', -4, 8, 76, 0, '#ffb45a');
+  addBillboard('ЛИТЕЙНЫЙ ЦЕХ', -4, 8, 76, 0, '#ffb45a');
   addBillboard('ОПАСНАЯ ЗОНА', 100, 7, -30, Math.PI/2, '#ff5a3c');
 
   const dyn = [], dynSolids = [];
@@ -11602,8 +11611,8 @@ function makeFieldTexture(){
   g.beginPath(); g.arc(W/2, H/2, 250, 0, Math.PI*2); g.stroke();
   g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillStyle = 'rgba(150,200,255,.16)';
-  g.font = 'bold 150px sans-serif'; g.fillText('FLY', W/2, H/2 - 70);
-  g.font = 'bold 96px sans-serif';  g.fillText('ARENA', W/2, H/2 + 70);
+  g.font = 'bold 150px sans-serif'; g.fillText('АРЕНА', W/2, H/2 - 70);
+  g.font = 'bold 96px sans-serif';  g.fillText('БПЛА', W/2, H/2 + 70);
   /* стартовая прямая */
   g.fillStyle = 'rgba(255,210,63,.22)'; g.fillRect(0, H/2 - 8, W, 16);
   /* шахматная окантовка по периметру */
@@ -11624,7 +11633,7 @@ function makeAdTexture(){
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d');
   const seg = W/4, cols = ['#1f6fd0','#ffb03a','#39d353','#e8483c'];
-  const words = ['FLY ARENA','DRONE RACING','UTT','FLY ARENA'];
+  const words = ['АРЕНА','ДРОНЫ','ГОНКИ','ТРАССЫ'];
   g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 58px sans-serif';
   for(let i = 0; i < 4; i++){
     g.fillStyle = cols[i]; g.fillRect(i*seg, 0, seg - 6, H);
@@ -11836,7 +11845,7 @@ function buildStadium(lv){
   panel.castShadow = true; jgrp.add(panel);
   const face = new THREE.Mesh(
     new THREE.PlaneGeometry(SW, SH),
-    new THREE.MeshBasicMaterial({ map: makeScreenTexture(lv.name, 'FLY ARENA · UTT') })
+    new THREE.MeshBasicMaterial({ map: makeScreenTexture(lv.name, 'АРЕНА · ГОНКИ') })
   );
   face.position.z = 0.42; jgrp.add(face);
   jgrp.position.set(cx, jy, jz);
@@ -11862,23 +11871,26 @@ function addAcademyLogos(lv){
   const poleMat = new THREE.MeshStandardMaterial({ color:0x3a444e, roughness:.6, metalness:.4 });
   const poleGeo = new THREE.CylinderGeometry(.08, .11, 1, 8);
   const sign = (x, z, size, yaw, groundY)=>{
-    const centerY = groundY + size/2 + .9;
+    const centerY = groundY + size/2 + 1.1;
     const g = new THREE.Group();
     g.position.set(x, centerY, z);
     g.rotation.y = yaw;
     g.add(new THREE.Mesh(new THREE.PlaneGeometry(size, size), logoMat));
-    const pole = new THREE.Mesh(poleGeo, poleMat);
-    const h = centerY - groundY;
-    pole.scale.y = h;
-    pole.position.y = -h/2;
-    pole.castShadow = true;
-    g.add(pole);
+    /* Столб только до нижнего края щита и позади полотна. */
+    const h = centerY - size/2 - groundY;
+    if(h > .1){
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.scale.y = h;
+      pole.position.set(0, -(size/2 + h/2), -.16);
+      pole.castShadow = true;
+      g.add(pole);
+    }
     levelRoot.add(g);
   };
-  const flat = (x, z, size, groundY)=>{
+  const flat = (x, z, size, surfaceY)=>{
     const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), logoMat);
     m.rotation.x = -Math.PI/2;
-    m.position.set(x, groundY + .04, z);
+    m.position.set(x, surfaceY + .06, z);
     levelRoot.add(m);
   };
 
@@ -11897,15 +11909,19 @@ function addAcademyLogos(lv){
       sign(x, z, compact ? 3.8 : 4.4, Math.atan2(-nx, -nz), gy);
     }
     if(lv.start){
+      const roadLift = {
+        forest:.20, city:.08, village:.07, quarry:.12,
+        port:.16, alpine:.12, metro:.10, skyport:.12, foundry:.12,
+      }[lv.terrain] || 0;
       const gy = Math.max(0, (lv.start.y || GROUND_REST) - GROUND_REST);
-      flat(lv.start.x, lv.start.z, 5.2, gy);
+      flat(lv.start.x, lv.start.z, 5.2, gy + roadLift);
     }
     return;
   }
 
   if(lv.race){
     /* Стадион: эмблема на поле и щиты у кромки. */
-    flat(ST_CX, ST_CZ, 12, 0);
+    flat(ST_CX, ST_CZ, 12, .04);
     for(const [x, z] of [
       [ST_CX - ST_HW*.72, ST_CZ - ST_HD*.55],
       [ST_CX + ST_HW*.72, ST_CZ - ST_HD*.55],
@@ -11919,7 +11935,7 @@ function addAcademyLogos(lv){
   /* Упражнения и свободный полёт — у стартовой площадки. */
   const s = lv.start || { x:0, z:0, y:GROUND_REST };
   const gy = Math.max(0, (s.y || GROUND_REST) - GROUND_REST);
-  flat(s.x, s.z, 4.2, gy);
+  flat(s.x, s.z, 4.2, gy + .06);
   sign(s.x + 7, s.z - 5, 3.4, Math.atan2(-7, 5), gy);
   sign(s.x - 7, s.z + 5, 3.4, Math.atan2(7, -5), gy);
 }

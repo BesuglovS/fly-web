@@ -101,7 +101,7 @@ server {
 
     # 2. Все ресурсы без content-hash — не кэшируем.
     # Свой add_header => дублируем security-набор (см. шапку файла).
-    location ~* \.(css|js)$ {
+    location ~* \.(css|js|png|ico|svg)$ {
         add_header Cache-Control "no-cache, must-revalidate" always;
         add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
         add_header X-Frame-Options "DENY" always;

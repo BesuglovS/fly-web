@@ -11850,6 +11850,80 @@ function buildStadium(lv){
 }
 
 /* --- сборка сцены уровня --- */
+/* Логотип академии: щиты вдоль трасс, эмблема на старте и на поле стадиона. */
+function addAcademyLogos(lv){
+  const tex = new THREE.TextureLoader().load('academy-logo.png');
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const logoMat = new THREE.MeshBasicMaterial({
+    map: tex, transparent: true, side: THREE.DoubleSide,
+    depthWrite: false, toneMapped: false,
+  });
+  const poleMat = new THREE.MeshStandardMaterial({ color:0x3a444e, roughness:.6, metalness:.4 });
+  const poleGeo = new THREE.CylinderGeometry(.08, .11, 1, 8);
+  const sign = (x, z, size, yaw, groundY)=>{
+    const centerY = groundY + size/2 + .9;
+    const g = new THREE.Group();
+    g.position.set(x, centerY, z);
+    g.rotation.y = yaw;
+    g.add(new THREE.Mesh(new THREE.PlaneGeometry(size, size), logoMat));
+    const pole = new THREE.Mesh(poleGeo, poleMat);
+    const h = centerY - groundY;
+    pole.scale.y = h;
+    pole.position.y = -h/2;
+    pole.castShadow = true;
+    g.add(pole);
+    levelRoot.add(g);
+  };
+  const flat = (x, z, size, groundY)=>{
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), logoMat);
+    m.rotation.x = -Math.PI/2;
+    m.position.set(x, groundY + .04, z);
+    levelRoot.add(m);
+  };
+
+  const loop = lv.raceId ? TRACK_LOOPS[lv.raceId] : null;
+  if(loop){
+    const compact = lv.terrain === 'metro' || lv.terrain === 'skyport' || lv.terrain === 'foundry';
+    const off = lv.terrain === 'metro' ? 7.5 : (compact ? 10 : 10.5);
+    const spots = lv.terrain === 'metro'
+      ? [[.13, 1, off], [.38, -1, off + .3], [.63, 1, off - .2], [.88, -1, off]]
+      : [[.13, 1, off], [.38, -1, off + .8], [.63, 1, off], [.88, -1, off + .4]];
+    for(const [t, side, d] of spots){
+      const p = loop.path(t), tg = loop.tangent(t);
+      const nx = tg.z*side, nz = -tg.x*side;
+      const x = p.x + nx*d, z = p.z + nz*d;
+      const gy = loop.terrain ? loop.terrain(x, z) : 0;
+      sign(x, z, compact ? 3.8 : 4.4, Math.atan2(-nx, -nz), gy);
+    }
+    if(lv.start){
+      const gy = Math.max(0, (lv.start.y || GROUND_REST) - GROUND_REST);
+      flat(lv.start.x, lv.start.z, 5.2, gy);
+    }
+    return;
+  }
+
+  if(lv.race){
+    /* Стадион: эмблема на поле и щиты у кромки. */
+    flat(ST_CX, ST_CZ, 12, 0);
+    for(const [x, z] of [
+      [ST_CX - ST_HW*.72, ST_CZ - ST_HD*.55],
+      [ST_CX + ST_HW*.72, ST_CZ - ST_HD*.55],
+      [ST_CX - ST_HW*.72, ST_CZ + ST_HD*.55],
+    ]){
+      sign(x, z, 4.6, x < ST_CX ? Math.PI/2 : -Math.PI/2, 0);
+    }
+    return;
+  }
+
+  /* Упражнения и свободный полёт — у стартовой площадки. */
+  const s = lv.start || { x:0, z:0, y:GROUND_REST };
+  const gy = Math.max(0, (s.y || GROUND_REST) - GROUND_REST);
+  flat(s.x, s.z, 4.2, gy);
+  sign(s.x + 7, s.z - 5, 3.4, Math.atan2(-7, 5), gy);
+  sign(s.x - 7, s.z + 5, 3.4, Math.atan2(7, -5), gy);
+}
+
 function buildLevelScene(lv){
   clearLevelRoot();
   applyLevelAtmosphere(lv);
@@ -11882,6 +11956,7 @@ function buildLevelScene(lv){
   else if(lv.free) buildMapDecor(cfg.map);
   else if(lv.map) buildMapDecor(lv.map, lv.gates);
   if(lv.race && !customTrack) buildRaceProps(lv);
+  addAcademyLogos(lv);
 }
 
 /* --- загрузка / перезапуск / завершение --- */

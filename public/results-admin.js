@@ -44,6 +44,7 @@
     utt4: 'Высокое напряжение (UTT-4)', forest: 'Лесная дорога',
     city: 'Городская трасса', village: 'Деревенская дорога',
     quarry: 'Каменный карьер', port: 'Порт', alpine: 'Зимний перевал',
+    metro: 'Метро-депо', skyport: 'Небесный порт', foundry: 'Кибер-завод',
   };
   function trackName(t){
     return TRACK_NAMES[t] || (t ? t.toUpperCase() : '—');

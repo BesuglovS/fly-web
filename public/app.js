@@ -951,8 +951,22 @@ function syncStickVisuals(lx, ly, rx, ry){
 }
 
 addEventListener('keydown', e=>{
+  const tag = e.target && e.target.tagName;
+  /* В полях ввода не перехватываем буквы/пробел/стрелки — иначе нельзя
+     ввести имя в сетевом окне и случайно улететь/сбросить уровень. */
+  if(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
   /* пока открыт стартовый экран — игровые клавиши не работают (кроме Esc) */
   if(stStep !== 0 && e.code !== 'Escape') return;
+  /* пауза и окна результатов блокируют игровые горячие клавиши */
+  if(pauseOverlay && e.code !== 'Escape') return;
+  if(overlayEl.classList.contains('show') && !pauseOverlay && e.code !== 'Escape') return;
+  if(e.code === 'Escape'){
+    if(pauseOverlay){ closePause(); return; }
+    if(levelmenuEl.classList.contains('open')){ closeLevelMenu(); return; }
+    if(stStep === 0 && !gpCalOpen && !cfgOpen && !netModalEl.classList.contains('show')) openPause();
+    closeLevelMenu();
+    return;
+  }
   /* В соревновании уровни/модель/режим задаёт турнир, а не ученик. */
   if(NET_AUTO_COMP && (e.code === 'KeyR' || e.code === 'KeyN' || e.code === 'KeyM' || e.code === 'KeyF' || /^Digit/.test(e.code))) return;
   keys[e.code] = true;
@@ -961,7 +975,6 @@ addEventListener('keydown', e=>{
   if(e.code === 'KeyN') nextLevel();
   if(e.code === 'KeyF') toggleFlightMode();
   if(e.code === 'KeyM') openCfgModal();
-  if(e.code === 'Escape') closeLevelMenu();
   if(e.code.startsWith('Digit')){
     const n = parseInt(e.code.slice(5),10);
     /* 1…9 — уровни 1–9, 0 — уровень 10; далее — клавиша N или меню */
@@ -974,6 +987,12 @@ addEventListener('keyup', e=>{
   keys[e.code] = false;
   /* Shift + ↑/↓ меняет наклон камеры — фиксируем результат при отпускании */
   if(e.code === 'ArrowUp' || e.code === 'ArrowDown') saveCamTilt();
+});
+/* Уход со вкладки в одиночном полёте — автоматическая пауза. */
+document.addEventListener('visibilitychange', ()=>{
+  if(!document.hidden) return;
+  for(const k in keys) keys[k] = false;
+  if(canPauseGame()) openPause();
 });
 addEventListener('blur', ()=>{ for(const k in keys) keys[k]=false; saveCamTilt(); });
 
@@ -1504,6 +1523,7 @@ function gpOpenModal(){
   gpShownDevice = gamepad.preferredIndex != null ? gamepad.preferredIndex
                 : (gamepad.axisIndex >= 0 ? gamepad.axisIndex : null);
   updateGpCalibrationLive();
+  pauseForModal();
 }
 function gpCloseModal(){
   gpCalOpen = false;
@@ -1512,6 +1532,7 @@ function gpCloseModal(){
   gpModalEl.setAttribute('aria-hidden','true');
   saveGpConfig(gamepad.config);
   updateGamepadHud();
+  resumeAfterModal();
 }
 
 let gpShownDevice = null;   // устройство, чьи оси сейчас показываются
@@ -1763,11 +1784,13 @@ function openCfgModal(){
   makeCollapsible(cfgModalEl);
   expandWindow(cfgModalEl);
   buildCfgModels(); buildCfgSelects(); updateCfgStats();
+  pauseForModal();
 }
 function closeCfgModal(){
   cfgOpen = false;
   cfgModalEl.classList.remove('show');
   cfgModalEl.setAttribute('aria-hidden','true');
+  resumeAfterModal();
 }
 cfgBtnEl.addEventListener('click', e=>{ e.stopPropagation(); closeLevelMenu(); openCfgModal(); });
 document.getElementById('cfgClose').addEventListener('click', closeCfgModal);
@@ -2573,12 +2596,14 @@ function openNetModal(){
   renderNetBody();
   if(NET_RELAY) relayConnect();
   else if(authUser && !netRoom.active) startLobbyPolling();
+  pauseForModal();
 }
 function closeNetModal(){
   netModalEl.classList.remove('show');
   netModalEl.setAttribute('aria-hidden','true');
   stopLobbyPolling();
   if(stStep !== 0 && !netSpectator) showStart(stStep, stTarget);
+  resumeAfterModal();
 }
 
 function updateNetStatusText(){
@@ -7450,6 +7475,8 @@ const lvWarnEl    = document.getElementById('lvWarn');
 let currentLevelIndex = 0;
 let levelState = null;
 let paused = false;
+let pauseOverlay = false;   // открыто окно паузы (Esc)
+let modalPause = false;     // полёт остановлен на время открытой модалки
 
 /* --- построение сцены уровня --- */
 function disposeTree(node){
@@ -7866,6 +7893,14 @@ function buildForest(){
   arch.position.set(sp.x, forestTerrain(sp.x, sp.z), sp.z);
   arch.rotation.y = Math.atan2(stg.x, stg.z);
   levelRoot.add(arch);
+
+  /* Фоновое движение: машины по грунтовке, дроны над кронами, птицы. */
+  const dyn = [];
+  addCarTraffic(forestPath, { count:4, y:.1, lane:3.0, speed:.013, yFn:forestTerrain, colors:[0x6b7a4a, 0x8a6a3a, 0x556b2f] }, dyn);
+  addAmbientDrone(forestPath, { offset:-6, height:16, speed:.013, phase:.12, body:0xcfd8e2, led:0xff3b30, terrain:forestTerrain }, dyn);
+  addAmbientDrone(forestPath, { offset:7, height:26, speed:.016, phase:.47, body:0xb9c6d2, led:0x39d353, terrain:forestTerrain }, dyn);
+  addBirdFlock(forestPath, { count:8, height:15, spread:4, speed:.021, terrain:forestTerrain, color:0x22282b }, dyn);
+  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -8324,6 +8359,14 @@ function buildCity(){
     leafA:0x3a8244, leafB:0x2c6b36, trunkColor:0x5d4528,
   });
   buildLoopStartArch(cityPath, null, 0x2b313c);
+
+  /* Фоновое движение: городской трафик, дроны над кварталами, птицы. */
+  const dyn = [];
+  addCarTraffic(cityPath, { count:8, y:.05, lane:3.0, speed:.02, colors:[0xd94a4a, 0x3b9dff, 0xe8eef7, 0x39d353, 0xf2c94c, 0x8e9aa6] }, dyn);
+  addAmbientDrone(cityPath, { offset:-7, height:26, speed:.014, phase:.2, body:0xd6e0ea, led:0x00d4ff }, dyn);
+  addAmbientDrone(cityPath, { offset:8, height:40, speed:.011, phase:.65, body:0xcfd8e2, led:0xff3b30 }, dyn);
+  addBirdFlock(cityPath, { count:6, height:18, spread:4, speed:.02, color:0x3a3f44 }, dyn);
+  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* --- двускатная крыша: призма с коньком вдоль Z --- */
@@ -8525,6 +8568,14 @@ function buildVillage(){
   buildVillageFields(pts, houseRects);
   buildVillageCentre();
   buildLoopStartArch(villagePath, null, 0x4a3a2a);
+
+  /* Фоновое движение: телеги/тракторы, дроны, птицы над полями. */
+  const dyn = [];
+  addCarTraffic(villagePath, { count:5, y:.05, lane:2.4, speed:.012, colors:[0xc9a227, 0x8a6a3a, 0xd9ceb8, 0x6b7a4a] }, dyn);
+  addAmbientDrone(villagePath, { offset:-6, height:14, speed:.015, phase:.3, body:0xd6e0ea, led:0xff3b30 }, dyn);
+  addAmbientDrone(villagePath, { offset:7, height:22, speed:.012, phase:.72, body:0xcfd8e2, led:0x39d353 }, dyn);
+  addBirdFlock(villagePath, { count:6, height:12, spread:4, speed:.019, color:0x33383c }, dyn);
+  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -8750,6 +8801,19 @@ function buildQuarry(){
   buildQuarryRocks(pts);
   buildQuarryProps(pts);
   buildLoopStartArch(quarryPath, quarryTerrain, 0x4a3a2a);
+
+  /* Фоновое движение: самосвалы по террасам, дроны, пыль из-под колёс. */
+  const dyn = [];
+  addCarTraffic(quarryPath, { count:5, y:.1, lane:3.0, speed:.012, yFn:quarryTerrain, colors:[0xd9a62e, 0x8c8c8c, 0xc98b2f] }, dyn);
+  addAmbientDrone(quarryPath, { offset:-8, height:16, speed:.013, phase:.36, body:0xcfd8e2, led:0xffb03a, terrain:quarryTerrain }, dyn);
+  addAmbientDrone(quarryPath, { offset:9, height:28, speed:.011, phase:.74, body:0xd6e0ea, led:0x00d4ff, terrain:quarryTerrain }, dyn);
+  for(const [du, dside] of [[.22, 10], [.7, -10]]){
+    const dp = quarryPath(du), dtg = loopTangent(quarryPath, du);
+    const dx = dp.x + dtg.z*dside, dz = dp.z - dtg.x*dside;
+    addSteamPlume(dx, quarryTerrain(dx, dz) + 1.2, dz,
+      { height:8, size:1.3, count:10, rate:.22, drift:7, color:0xb9a482, opacity:.16 }, dyn);
+  }
+  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ---------- ПОРТ ---------- */
@@ -8938,6 +9002,16 @@ function buildPort(){
   buildPortCranes(pts);
   buildPortPiers();
   buildLoopStartArch(portPath, null, 0x2b313c);
+
+  /* Фоновое движение: контейнеровозы, дроны, чайки и корабли на рейде. */
+  const dyn = [];
+  addCarTraffic(portPath, { count:6, y:.05, lane:4.5, speed:.016, colors:[0xd9a62e, 0x3b9dff, 0xd94a4a, 0xe8eef7] }, dyn);
+  addAmbientDrone(portPath, { offset:-9, height:18, speed:.013, phase:.28, body:0xd6e0ea, led:0x00d4ff }, dyn);
+  addAmbientDrone(portPath, { offset:10, height:32, speed:.011, phase:.68, body:0xcfd8e2, led:0xffb03a }, dyn);
+  addBirdFlock(portPath, { count:8, height:15, spread:6, speed:.022, color:0xd8dee4 }, dyn);
+  addShip(-150, -215, { len:26, wid:7, range:150, speed:.012, phase:.3 }, dyn);
+  addShip(175, -190, { len:18, wid:6, range:120, speed:.009, phase:2.1, yaw:Math.PI }, dyn);
+  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ---------- ЗИМНИЙ ПЕРЕВАЛ ---------- */
@@ -9055,6 +9129,19 @@ function buildAlpine(){
   });
   buildAlpineCableCar(alpineTerrain);
   buildLoopStartArch(alpinePath, alpineTerrain, 0x4a3a2a);
+
+  /* Фоновое движение: ратраки по снегу, дроны, орлы и ветроуказатели. */
+  const dyn = [];
+  addCarTraffic(alpinePath, { count:4, y:.12, lane:2.8, speed:.01, yFn:alpineTerrain, colors:[0xe8eef7, 0x9aa6b2, 0xd9a62e] }, dyn);
+  addAmbientDrone(alpinePath, { offset:-8, height:20, speed:.013, phase:.22, body:0xd6e0ea, led:0x00d4ff, terrain:alpineTerrain }, dyn);
+  addAmbientDrone(alpinePath, { offset:9, height:32, speed:.011, phase:.58, body:0xcfd8e2, led:0xff3b30, terrain:alpineTerrain }, dyn);
+  addBirdFlock(alpinePath, { count:6, height:24, spread:6, speed:.017, terrain:alpineTerrain, color:0x3a3f44 }, dyn);
+  for(const [wu, wside, wp] of [[.30, 8, .5], [.68, -9, 2.4]]){
+    const wpp = alpinePath(wu), wtg = loopTangent(alpinePath, wu);
+    const wx = wpp.x + wtg.z*wside, wz = wpp.z - wtg.x*wside;
+    addWindsock(wx, alpineTerrain(wx, wz), wz, { yaw:.4, phase:wp }, dyn);
+  }
+  levelDyn = { solids:[], update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -9176,12 +9263,13 @@ function addCarTraffic(pathFn, opts, dyn){
       c.t = (c.t + c.speed * dt) % 1;
       const p = pathFn(c.t), tg = loopTangent(pathFn, c.t);
       const x = p.x + tg.z * c.lane, z = p.z - tg.x * c.lane;
+      const gy = opts.yFn ? opts.yFn(x, z) : 0;
       const yaw = Math.atan2(tg.x, tg.z);
       q.setFromAxisAngle(Y_AXIS, yaw);
-      tr.set(x, y + .28, z); m.compose(tr, q, sc); body.setMatrixAt(i, m);
+      tr.set(x, y + gy + .28, z); m.compose(tr, q, sc); body.setMatrixAt(i, m);
       const fx = Math.sin(yaw), fz = Math.cos(yaw);
-      tr.set(x + fx*1.62, y + .40, z + fz*1.62); m.compose(tr, q, sc); head.setMatrixAt(i, m);
-      tr.set(x - fx*1.58, y + .38, z - fz*1.58); m.compose(tr, q, sc); tail.setMatrixAt(i, m);
+      tr.set(x + fx*1.62, y + gy + .40, z + fz*1.62); m.compose(tr, q, sc); head.setMatrixAt(i, m);
+      tr.set(x - fx*1.58, y + gy + .38, z - fz*1.58); m.compose(tr, q, sc); tail.setMatrixAt(i, m);
     }
     body.instanceMatrix.needsUpdate = head.instanceMatrix.needsUpdate = tail.instanceMatrix.needsUpdate = true;
   });
@@ -9320,16 +9408,278 @@ function addBillboard(text, x, y, z, yaw, color, bg){
   return mesh;
 }
 
-/* Подвижная помеха над трассой: рельс поперёк коридора и каретка,
-   которая ходит по нему. Каретка — настоящий AABB-коллайдер (levelDyn.solids),
-   поэтому в неё можно врезаться; тайминг прохода — часть испытания. */
+/* ============================================================
+   Фоновое движение вдоль трасс: дроны, техника, ветроуказатели,
+   пар и вентиляторы. Это декор, коллайдеров не создаёт.
+   ============================================================ */
+function addAmbientDrone(pathFn, opts, dyn){
+  const group = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color:opts.body || 0xd6e0ea, roughness:.42, metalness:.3 });
+  const darkMat = new THREE.MeshStandardMaterial({ color:0x2b333c, roughness:.6, metalness:.4 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.1, .3, 1.35), bodyMat);
+  body.castShadow = true; group.add(body);
+  const rotors = [];
+  for(const ax of [-1, 1]) for(const az of [-1, 1]){
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(.62, .07, .07), darkMat);
+    arm.position.set(ax*.72, .08, az*.55); group.add(arm);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(.5, .5, .035, 10),
+      new THREE.MeshBasicMaterial({ color:0x1c2733, transparent:true, opacity:.45 }));
+    disc.position.set(ax*1.0, .15, az*.78); group.add(disc);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(.95, .03, .1),
+      new THREE.MeshBasicMaterial({ color:0xdfeaf5, transparent:true, opacity:.55 }));
+    bar.position.copy(disc.position); bar.position.y += .02; group.add(bar);
+    rotors.push(bar);
+  }
+  const ledMat = new THREE.MeshBasicMaterial({ color:opts.led || 0xff3b30 });
+  const led = new THREE.Mesh(new THREE.SphereGeometry(.14, 8, 6), ledMat);
+  led.position.set(0, -.18, .55); group.add(led);
+  const navMat = new THREE.MeshBasicMaterial({ color:0x9fe8ff });
+  for(const sx of [-1, 1]){
+    const nav = new THREE.Mesh(new THREE.SphereGeometry(.1, 6, 5), navMat);
+    nav.position.set(sx*.45, .05, .7); group.add(nav);
+  }
+  group.userData.ambient = 'drone';
+  levelRoot.add(group);
+  const phase = opts.phase || 0, speed = opts.speed || .012;
+  dyn.push((t)=>{
+    const u = (t*speed + phase) % 1;
+    const p = pathFn(u), tg = loopTangent(pathFn, u);
+    const side = opts.offset || 0;
+    const x = p.x + tg.z*side, z = p.z - tg.x*side;
+    const gy = opts.terrain ? opts.terrain(x, z) : 0;
+    group.position.set(
+      x,
+      gy + (opts.height || 10) + Math.sin(t*(opts.bobSpeed || .7) + phase*6.28) * (opts.bob || 1.4),
+      z
+    );
+    group.rotation.y = Math.atan2(tg.x, tg.z) + (opts.yaw || 0);
+    for(let i = 0; i < rotors.length; i++) rotors[i].rotation.y = t*42 + i;
+    ledMat.color.setHex(Math.sin(t*4.5 + phase*10) > 0 ? (opts.led || 0xff3b30) : 0x551014);
+  });
+}
+
+function addWindsock(x, y, z, opts, dyn){
+  const grp = new THREE.Group();
+  grp.position.set(x, y, z);
+  const poleMat = new THREE.MeshStandardMaterial({ color:0x8d99a5, roughness:.6, metalness:.4 });
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(.08, .1, 5.2, 6), poleMat);
+  pole.position.y = 2.6; pole.castShadow = true; grp.add(pole);
+  const sock = new THREE.Group();
+  sock.position.y = 5.25; grp.add(sock);
+  const orange = new THREE.MeshStandardMaterial({ color:0xff7a2f, emissive:0x4a1400, emissiveIntensity:.7, roughness:.7, side:THREE.DoubleSide });
+  const white = new THREE.MeshStandardMaterial({ color:0xf2f4f7, emissive:0x222426, emissiveIntensity:.4, roughness:.7, side:THREE.DoubleSide });
+  for(let i = 0; i < 4; i++){
+    const r0 = .42 - i*.085, r1 = .42 - (i + 1)*.085;
+    const seg = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, .55, 10, 1, true),
+      i % 2 ? white : orange);
+    seg.rotation.z = -Math.PI/2;
+    seg.position.x = i*.55 + .27;
+    sock.add(seg);
+  }
+  grp.userData.ambient = 'windsock';
+  levelRoot.add(grp);
+  const phase = opts.phase || 0;
+  dyn.push((t)=>{
+    grp.rotation.y = opts.yaw || 0;
+    sock.rotation.y = Math.sin(t*.35 + phase)*.5;
+    sock.rotation.z = .08 + Math.sin(t*2.6 + phase)*.14;
+  });
+}
+
+function addSteamPlume(x, y, z, opts, dyn){
+  const count = opts.count || 12;
+  const mat = new THREE.MeshBasicMaterial({
+    color:opts.color || 0xcfd6de, transparent:true,
+    opacity:opts.opacity || .22, depthWrite:false,
+  });
+  const inst = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 6, 5), mat, count);
+  inst.frustumCulled = false;
+  inst.userData.ambient = 'steam';
+  levelRoot.add(inst);
+  const seeds = [];
+  for(let i = 0; i < count; i++){
+    seeds.push({ ph:rnd(), rx:(rnd() - .5)*2, rz:(rnd() - .5)*2, sp:.9 + rnd()*.5 });
+  }
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion();
+  const sc = new THREE.Vector3(), tr = new THREE.Vector3();
+  const rate = opts.rate || .2, drift = opts.drift || 5;
+  const rise = opts.height || 12, size = opts.size || 1.1;
+  dyn.push((t)=>{
+    for(let i = 0; i < count; i++){
+      const s = seeds[i];
+      const u = (t*rate*s.sp + s.ph) % 1;
+      tr.set(x + s.rx*drift*u, y + u*rise, z + s.rz*drift*u);
+      sc.setScalar(size * (.35 + u*1.5) * (1 - u*.3));
+      m.compose(tr, q, sc);
+      inst.setMatrixAt(i, m);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+  });
+}
+
+function addRotatingFan(x, y, z, r, opts, dyn){
+  const grp = new THREE.Group();
+  grp.position.set(x, y, z);
+  grp.rotation.y = opts.yaw || 0;
+  const metal = new THREE.MeshStandardMaterial({ color:0x7d8995, roughness:.5, metalness:.55, side:THREE.DoubleSide });
+  const housing = new THREE.Mesh(new THREE.CylinderGeometry(r*1.08, r*1.08, .45, 16, 1, true), metal);
+  housing.rotation.x = Math.PI/2; housing.castShadow = true; grp.add(housing);
+  const back = new THREE.Mesh(new THREE.CircleGeometry(r*1.04, 16),
+    new THREE.MeshBasicMaterial({ color:0x101820 }));
+  back.position.z = -.22; grp.add(back);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(r, .1, 6, 20), metal);
+  ring.position.z = .27; grp.add(ring);
+  const fan = new THREE.Group();
+  fan.position.z = .3;
+  grp.add(fan);
+  const bladeMat = new THREE.MeshStandardMaterial({
+    color:0xc2ccd6, roughness:.35, metalness:.5,
+    emissive:0x1a232b, emissiveIntensity:.5,
+  });
+  for(let i = 0; i < 4; i++){
+    const holder = new THREE.Group();
+    holder.rotation.z = i*Math.PI/2;
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(r*.9, r*.3, .08), bladeMat);
+    blade.position.x = r*.45; blade.rotation.z = .42;
+    holder.add(blade); fan.add(holder);
+  }
+  const glow = new THREE.Mesh(new THREE.SphereGeometry(.2, 6, 5),
+    new THREE.MeshBasicMaterial({ color:opts.color || 0xff8a3c }));
+  glow.position.z = .42; grp.add(glow);
+  if(opts.pole !== false){
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(.22, .34, y, 6), metal);
+    pole.position.y = -y/2; pole.castShadow = true; grp.add(pole);
+  }
+  grp.userData.ambient = 'fan';
+  levelRoot.add(grp);
+  dyn.push((t)=>{ fan.rotation.z = t*(opts.speed || 3); });
+}
+
+function addBirdFlock(pathFn, opts, dyn){
+  const count = opts.count || 7;
+  const mat = new THREE.MeshStandardMaterial({ color:opts.color || 0x2a2f33, roughness:.9 });
+  const birds = [];
+  for(let i = 0; i < count; i++){
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(.34, .2, .85), mat);
+    g.add(body);
+    const lp = new THREE.Group(), rp = new THREE.Group();
+    const wingGeo = new THREE.BoxGeometry(1.15, .05, .42);
+    const lw = new THREE.Mesh(wingGeo, mat); lw.position.x = -.62; lp.add(lw);
+    const rw = new THREE.Mesh(wingGeo, mat); rw.position.x = .62; rp.add(rw);
+    g.add(lp); g.add(rp);
+    g.userData.ambient = 'bird';
+    levelRoot.add(g);
+    birds.push({
+      g, lp, rp,
+      ph: i/count + (opts.phase || 0),
+      side: (i % 2 ? 1 : -1) * (opts.spread || 3) * (.6 + (i % 3) * .2),
+      lift: (i % 3) * 1.3,
+    });
+  }
+  const speed = opts.speed || .018, height = opts.height || 14;
+  dyn.push((t)=>{
+    for(let i = 0; i < count; i++){
+      const b = birds[i];
+      const u = (t*speed + b.ph) % 1;
+      const p = pathFn(u), tg = loopTangent(pathFn, u);
+      const x = p.x + tg.z*b.side, z = p.z - tg.x*b.side;
+      const gy = opts.terrain ? opts.terrain(x, z) : 0;
+      b.g.position.set(x, gy + height + b.lift + Math.sin(t*.9 + b.ph*9)*1.1, z);
+      b.g.rotation.y = Math.atan2(tg.x, tg.z);
+      const flap = Math.sin(t*7 + b.ph*11) * .85;
+      b.lp.rotation.z = flap; b.rp.rotation.z = -flap;
+    }
+  });
+}
+
+function addGantryCrane(x, z, opts, dyn){
+  const span = opts.span || 34, h = opts.h || 20;
+  const grp = new THREE.Group();
+  grp.position.set(x, 0, z);
+  const metal = new THREE.MeshStandardMaterial({ color:0x7d8792, roughness:.55, metalness:.5 });
+  const beamMat = new THREE.MeshStandardMaterial({ color:opts.color || 0xe0a83c, roughness:.5, metalness:.35 });
+  for(const sx of [-1, 1]){
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(1.2, h, 1.2), metal);
+    leg.position.set(sx*span/2, h/2, 0); leg.castShadow = true; grp.add(leg);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(2.6, .5, 2.6), metal);
+    foot.position.set(sx*span/2, .25, 0); grp.add(foot);
+  }
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(span + 3, 1.1, 1.4), beamMat);
+  bridge.position.y = h; bridge.castShadow = true; grp.add(bridge);
+  const trolley = new THREE.Group();
+  grp.add(trolley);
+  const cart = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.2, 2.2), metal);
+  trolley.add(cart);
+  const cable = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, 6, 6), metal);
+  cable.position.y = -3; trolley.add(cable);
+  const hook = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.2, 1.3), beamMat);
+  hook.position.y = -6.2; trolley.add(hook);
+  const beaconMat = new THREE.MeshBasicMaterial({ color:0xff3b30 });
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(.22, 8, 6), beaconMat);
+  beacon.position.set(span/2, h + .8, 0); grp.add(beacon);
+  grp.userData.ambient = 'gantry';
+  levelRoot.add(grp);
+  dyn.push((t)=>{
+    const u = (Math.sin(t*(opts.speed || .12)) + 1)/2;
+    grp.position.z = z + (u - .5)*(opts.travel || 24);
+    trolley.position.set(Math.sin(t*(opts.trolleySpeed || .35))*span*.3, h - .9, 0);
+    beaconMat.color.setHex(Math.sin(t*5) > 0 ? 0xff3b30 : 0x501010);
+  });
+}
+
+function addShip(x, z, opts, dyn){
+  const grp = new THREE.Group();
+  const len = opts.len || 22, wid = opts.wid || 6;
+  const dark = new THREE.MeshStandardMaterial({ color:0x2c3a44, roughness:.6, metalness:.35 });
+  const white = new THREE.MeshStandardMaterial({ color:0xdbe4ea, roughness:.7 });
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(len, 2.4, wid), dark);
+  hull.position.y = .2; hull.castShadow = true; grp.add(hull);
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(len - 2, .3, wid - 1), white);
+  deck.position.y = 1.45; grp.add(deck);
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(4, 3.6, wid - 1.4), white);
+  bridge.position.set(-len/2 + 2.6, 3.2, 0); grp.add(bridge);
+  const fun = new THREE.Mesh(new THREE.CylinderGeometry(.7, .8, 2.4, 8), dark);
+  fun.position.set(-len/2 + 1.8, 5.9, 0); grp.add(fun);
+  const palette = [0xd94a4a, 0x3b9dff, 0x39d353, 0xf2c94c];
+  for(let i = 0; i < 6; i++){
+    const box = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.4, 2.2),
+      new THREE.MeshStandardMaterial({ color:palette[i % palette.length], roughness:.7 }));
+    box.position.set(-len/2 + 6 + i*2.7, 2.4, (i % 2 ? 1.4 : -1.4));
+    grp.add(box);
+  }
+  const beaconMat = new THREE.MeshBasicMaterial({ color:0xffffff });
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(.2, 6, 5), beaconMat);
+  beacon.position.set(-len/2 + 2.6, 5.3, 0); grp.add(beacon);
+  grp.position.set(x, 0, z);
+  grp.rotation.y = opts.yaw || 0;
+  grp.userData.ambient = 'ship';
+  levelRoot.add(grp);
+  const range = opts.range || 140, speed = opts.speed || .02;
+  dyn.push((t)=>{
+    grp.position.x = x + Math.sin(t*speed + (opts.phase || 0))*range;
+    grp.position.y = Math.sin(t*.6 + (opts.phase || 0))*.12;
+    grp.rotation.z = Math.sin(t*.5 + (opts.phase || 0))*.012;
+    beaconMat.color.setHex(Math.sin(t*3) > 0 ? 0xffffff : 0x334455);
+  });
+}
+
+/* Подвижная помеха над трассой: направляющая поперёк коридора и тело,
+   которое ходит по ней. Тело — настоящий AABB-коллайдер (levelDyn.solids),
+   поэтому в него можно врезаться; тайминг прохода — часть испытания.
+   opts.motion: swing | shuttle | pass | drop | pendulum | door.
+   opts.kind: platform | cargo | ladle | train | bag | press | hook | drone | shutter | billet. */
 function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
   const p = pathFn(t), tg = loopTangent(pathFn, t);
-  const yaw = Math.atan2(tg.x, tg.z);
+  const yaw = Math.atan2(tg.x, tg.z) + (opts.skew || 0);
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
   const span = opts.span || 26;
   const travel = opts.travel || 8.5;
   const railY = opts.railY != null ? opts.railY : 3.6;
+  const kind = opts.kind || 'cargo';
+  const motion = opts.motion || ({
+    train:'pass', billet:'pass', bag:'shuttle', press:'drop', hook:'pendulum', shutter:'door',
+  }[kind] || 'swing');
   const grp = new THREE.Group();
   grp.position.set(p.x, GROUND_REST + height, p.z);
   grp.rotation.y = yaw;
@@ -9343,65 +9693,293 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
     block.position.set(sx, railY + .33, 0); grp.add(block);
   }
 
-  const car = new THREE.Group();
-  grp.add(car);
-  const w = opts.w || 3.4, hh = opts.h || 1.2, dd = opts.d || 2.2;
   const bodyMat = new THREE.MeshStandardMaterial({ color:opts.body || 0x4a5560, roughness:.58, metalness:.28 });
-  if(opts.kind === 'ladle'){
-    const bucket = new THREE.Mesh(new THREE.CylinderGeometry(1.28, .92, 1.55, 14), bodyMat);
-    bucket.castShadow = true; bucket.position.y = -.15; car.add(bucket);
-    const meltMat = new THREE.MeshBasicMaterial({ color:0xff9a3c });
-    const melt = new THREE.Mesh(new THREE.CylinderGeometry(1.02, .98, .08, 14), meltMat);
-    melt.position.y = .64; car.add(melt);
-    const lip = new THREE.Mesh(new THREE.BoxGeometry(.35, .3, 1.1), steel);
-    lip.position.set(1.1, .2, 0); car.add(lip);
-  } else {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, hh, dd), bodyMat);
-    body.castShadow = true; body.receiveShadow = true; car.add(body);
-    const stripeMat = new THREE.MeshStandardMaterial({ color:0xffb03a, emissive:0x6a4300, emissiveIntensity:.7, roughness:.5 });
-    for(const sx of [-1, 1]){
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(.34, hh + .06, dd + .06), stripeMat);
-      stripe.position.x = sx * (w/2 - .3); car.add(stripe);
-    }
-    if(opts.kind === 'platform'){
-      const railMat = steel;
-      for(const sz of [-1, 1]){
-        const bar = new THREE.Mesh(new THREE.BoxGeometry(w, .08, .08), railMat);
-        bar.position.set(0, hh/2 + .55, sz * (dd/2 - .08)); car.add(bar);
-        for(const sx of [-1, 1]){
-          const post = new THREE.Mesh(new THREE.BoxGeometry(.08, .55, .08), railMat);
-          post.position.set(sx * (w/2 - .12), hh/2 + .28, sz * (dd/2 - .08)); car.add(post);
-        }
-      }
-    } else if(opts.kind === 'cargo'){
-      for(const sz of [-1, 1]){
-        for(let k = -1; k <= 1; k++){
-          const rib = new THREE.Mesh(new THREE.BoxGeometry(.08, hh + .1, .08), steel);
-          rib.position.set(k * w * .3, 0, sz * (dd/2 + .04)); car.add(rib);
-        }
-      }
+  const stripeMat = new THREE.MeshStandardMaterial({ color:0xffb03a, emissive:0x6a4300, emissiveIntensity:.7, roughness:.5 });
+  const beaconMat = new THREE.MeshBasicMaterial({ color:0xff3b30 });
+  const beaconColor = opts.beacon || 0xff3b30;
+  const speed = opts.speed || .5, phase = opts.phase || 0;
+  /* Габарит AABB с учётом поворота направляющей. */
+  const sizeFor = (w, h, d) => [
+    Math.abs(cy) * w + Math.abs(sy) * d + .5,
+    h + .4,
+    Math.abs(sy) * w + Math.abs(cy) * d + .5,
+  ];
+  const addBeacon = (parent, x, y, z) => {
+    const b = new THREE.Mesh(new THREE.SphereGeometry(.24, 8, 6), beaconMat);
+    b.position.set(x, y, z); parent.add(b); return b;
+  };
+  /* Предупреждающие лампы на концах направляющей перед проездом. */
+  let warnMat = null;
+  if(motion === 'pass'){
+    warnMat = new THREE.MeshBasicMaterial({ color:0x3a1512 });
+    for(const sx of [-span/2 + .9, span/2 - .9]){
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(.18, 8, 6), warnMat);
+      lamp.position.set(sx, railY + .28, 0); grp.add(lamp);
     }
   }
-  const cable = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, railY, 5), steel);
-  cable.position.y = railY/2; car.add(cable);
 
-  const beaconMat = new THREE.MeshBasicMaterial({ color:0xff3b30 });
-  const beacon = new THREE.Mesh(new THREE.SphereGeometry(.24, 8, 6), beaconMat);
-  const bx = opts.kind === 'ladle' ? .9 : w*.32;
-  beacon.position.set(bx, (opts.kind === 'ladle' ? .9 : hh/2) + .32, 0);
-  car.add(beacon);
+  /* Двустворчатый затвор: створки съезжаются к центру коридора. */
+  if(kind === 'shutter'){
+    const w = opts.w || 7.6, hh = opts.h || 2.8, dd = opts.d || 1.0;
+    const leafW = w/2;
+    const closedX = leafW/2, openX = opts.openX || leafW * 1.4;
+    const makeLeaf = (side)=>{
+      const g = new THREE.Group();
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(leafW, hh, dd), bodyMat);
+      slab.castShadow = true; slab.receiveShadow = true; g.add(slab);
+      for(const yy of [-hh*.28, hh*.28]){
+        for(const sz of [-1, 1]){
+          const st = new THREE.Mesh(new THREE.BoxGeometry(leafW*.86, .2, .06), stripeMat);
+          st.position.set(0, yy, sz * (dd/2 + .04)); g.add(st);
+        }
+      }
+      addBeacon(g, side * leafW * .36, hh/2 + .18, 0);
+      return g;
+    };
+    const leafL = makeLeaf(-1), leafR = makeLeaf(1);
+    grp.add(leafL); grp.add(leafR);
+    dynSolids.push({ obj:leafL, size:sizeFor(leafW, hh, dd) });
+    dynSolids.push({ obj:leafR, size:sizeFor(leafW, hh, dd) });
+    dyn.push((tsec)=>{
+      const cycle = opts.cycle || 5.2;
+      const u = (((tsec + phase) / cycle) % 1 + 1) % 1;
+      let k;
+      if(u < .14) k = u/.14;
+      else if(u < .46) k = 1;
+      else if(u < .60) k = 1 - (u - .46)/.14;
+      else k = 0;
+      k = k*k*(3 - 2*k);
+      const cx = closedX + (openX - closedX) * k;
+      leafL.position.x = -cx; leafR.position.x = cx;
+      const blink = Math.sin(tsec * 5 + phase) > 0;
+      beaconMat.color.setHex(blink ? beaconColor : 0x5a1512);
+    });
+    return { grp, car:grp };
+  }
 
-  const speed = opts.speed || .5, phase = opts.phase || 0;
+  const car = new THREE.Group();
+  let pivot = null;
+  let size = null;
+  const w = opts.w || 3.4, hh = opts.h || 1.2, dd = opts.d || 2.2;
+
+  if(kind === 'hook'){
+    const len = opts.len || railY;
+    pivot = new THREE.Group();
+    pivot.position.y = railY;
+    grp.add(pivot);
+    const wire = new THREE.Mesh(new THREE.CylinderGeometry(.05, .05, len, 6), steel);
+    wire.position.y = -len/2; pivot.add(wire);
+    car.position.y = -len;
+    pivot.add(car);
+    if(opts.load === 'ladle'){
+      const bucket = new THREE.Mesh(new THREE.CylinderGeometry(1.25, .9, 1.5, 14), bodyMat);
+      bucket.castShadow = true; car.add(bucket);
+      const melt = new THREE.Mesh(new THREE.CylinderGeometry(1.0, .96, .1, 14),
+        new THREE.MeshBasicMaterial({ color:0xff9a3c }));
+      melt.position.y = .76; car.add(melt);
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(.35, .3, 1.1), steel);
+      lip.position.set(1.08, .2, 0); car.add(lip);
+      addBeacon(car, .9, .95, 0);
+      size = sizeFor(2.7, 2.2, 2.7);
+    } else if(opts.load === 'hose'){
+      const hose = new THREE.Mesh(new THREE.CylinderGeometry(.16, .1, 2.0, 8), bodyMat);
+      hose.position.y = -.75; hose.rotation.z = .22; car.add(hose);
+      const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(.28, .2, .38, 8), stripeMat);
+      nozzle.position.set(.22, -1.72, 0); car.add(nozzle);
+      addBeacon(car, .3, .2, 0);
+      size = sizeFor(1.4, 3.2, 1.4);
+    } else {
+      const hotMat = new THREE.MeshStandardMaterial({ color:0xffa54a, emissive:0xff5a00, emissiveIntensity:1.5, roughness:.45 });
+      const load = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.5, 1.5), opts.hot ? hotMat : bodyMat);
+      load.castShadow = true; car.add(load);
+      for(const sz of [-1, 1]){
+        const st = new THREE.Mesh(new THREE.BoxGeometry(1.7, .2, .06), stripeMat);
+        st.position.set(0, 0, sz * .78); car.add(st);
+      }
+      addBeacon(car, .82, .7, 0);
+      size = sizeFor(2.1, 1.7, 1.7);
+    }
+  } else {
+    grp.add(car);
+    if(kind === 'ladle'){
+      const bucket = new THREE.Mesh(new THREE.CylinderGeometry(1.28, .92, 1.55, 14), bodyMat);
+      bucket.castShadow = true; bucket.position.y = -.15; car.add(bucket);
+      const melt = new THREE.Mesh(new THREE.CylinderGeometry(1.02, .98, .08, 14),
+        new THREE.MeshBasicMaterial({ color:0xff9a3c }));
+      melt.position.y = .64; car.add(melt);
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(.35, .3, 1.1), steel);
+      lip.position.set(1.1, .2, 0); car.add(lip);
+      addBeacon(car, .9, .92, 0);
+      size = sizeFor(2.7, 2.2, 2.7);
+    } else if(kind === 'train'){
+      const len = opts.len || 9, th = opts.h || 2.6, td = opts.d || 2.6;
+      const winMat = new THREE.MeshBasicMaterial({ color: opts.win || 0x9fe8ff });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(len, th, td), bodyMat);
+      body.castShadow = true; body.receiveShadow = true; car.add(body);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(len*.96, .26, td*.86), steel);
+      roof.position.y = th/2 + .1; car.add(roof);
+      for(let i = 0; i < 5; i++){
+        for(const sz of [-1, 1]){
+          const win = new THREE.Mesh(new THREE.BoxGeometry(len*.13, .62, .06), winMat);
+          win.position.set(-len*.32 + i*len*.16, .32, sz * (td/2 + .035)); car.add(win);
+        }
+      }
+      for(const sx of [-1, 1]){
+        const bogie = new THREE.Mesh(new THREE.BoxGeometry(2.0, .6, td*.8), steel);
+        bogie.position.set(sx * len*.28, -th/2 - .25, 0); car.add(bogie);
+      }
+      const head = new THREE.Mesh(new THREE.BoxGeometry(.08, .35, td*.4),
+        new THREE.MeshBasicMaterial({ color:0xfff2c0 }));
+      head.position.x = len/2 + .02; car.add(head);
+      addBeacon(car, 0, th/2 + .3, 0);
+      size = sizeFor(len, th, td);
+    } else if(kind === 'bag'){
+      const len = opts.len || 7;
+      const palette = [0xd94a4a, 0x3b9dff, 0xf2c94c, 0x39d353];
+      const spots = [-len*.36, 0, len*.36];
+      spots.forEach((cx, ci)=>{
+        const base = new THREE.Mesh(new THREE.BoxGeometry(1.9, .26, 1.5), steel);
+        base.position.set(cx, -.55, 0); car.add(base);
+        const caseMat = new THREE.MeshStandardMaterial({ color: palette[(ci + (opts.tint || 0)) % palette.length], roughness:.6 });
+        const c1 = new THREE.Mesh(new THREE.BoxGeometry(1.15, .62, .92), caseMat);
+        c1.position.set(cx, -.2, 0); car.add(c1);
+        const c2 = new THREE.Mesh(new THREE.BoxGeometry(.85, .5, .76), caseMat);
+        c2.position.set(cx + .06, .38, 0); car.add(c2);
+      });
+      const tractor = new THREE.Mesh(new THREE.BoxGeometry(1.4, .95, 1.35), bodyMat);
+      tractor.position.set(len/2 + .1, -.2, 0); tractor.castShadow = true; car.add(tractor);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(.5, .1, .1), steel);
+      bar.position.set(len*.5 - .7, -.5, 0); car.add(bar);
+      addBeacon(car, len/2 + .1, .5, 0);
+      size = sizeFor(len + 1.5, 1.5, 1.5);
+    } else if(kind === 'press'){
+      const pw = opts.w || 3.2, ph = opts.h || 1.8, pd = opts.d || 2.6;
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(pw, ph, pd), bodyMat);
+      slab.castShadow = true; slab.receiveShadow = true; car.add(slab);
+      for(const sz of [-1, 1]){
+        for(const yy of [ph*.18, -ph*.18]){
+          const st = new THREE.Mesh(new THREE.BoxGeometry(pw*.9, .22, .06), stripeMat);
+          st.position.set(0, yy, sz * (pd/2 + .04)); car.add(st);
+        }
+      }
+      addBeacon(car, pw*.34, ph/2 + .25, 0);
+      size = sizeFor(pw, ph, pd);
+    } else if(kind === 'drone'){
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.1, .3, 1.3), bodyMat);
+      body.castShadow = true; car.add(body);
+      const lampMat = new THREE.MeshBasicMaterial({ color:0x9fe8ff });
+      for(const sz of [-1, 1]){
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(1.02, .06, .06), lampMat);
+        strip.position.set(0, .04, sz * .67); car.add(strip);
+      }
+      const rotors = [];
+      for(const ax of [-1, 1]) for(const az of [-1, 1]){
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(.6, .07, .07), steel);
+        arm.position.set(ax*.72, .07, az*.55); car.add(arm);
+        const disc = new THREE.Mesh(new THREE.CylinderGeometry(.54, .54, .035, 12),
+          new THREE.MeshBasicMaterial({ color:0x223040, transparent:true, opacity:.55 }));
+        disc.position.set(ax*1.02, .15, az*.78); car.add(disc);
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(1.02, .035, .12),
+          new THREE.MeshBasicMaterial({ color:0xd8e6f2, transparent:true, opacity:.6 }));
+        bar.position.copy(disc.position); bar.position.y += .02; car.add(bar);
+        rotors.push(bar);
+      }
+      addBeacon(car, 0, .34, 0);
+      dyn.push((t)=>{ for(let i = 0; i < rotors.length; i++) rotors[i].rotation.y = t * 46 + i; });
+      size = sizeFor(2.4, 1.0, 2.4);
+    } else if(kind === 'billet'){
+      const len = opts.len || 8;
+      const hotMat = new THREE.MeshStandardMaterial({ color:0xffa54a, emissive:0xff5a00, emissiveIntensity:1.6, roughness:.4 });
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(len, .55, 1.7), hotMat);
+      slab.castShadow = true; car.add(slab);
+      for(const sx of [-1, 0, 1]){
+        const roller = new THREE.Mesh(new THREE.CylinderGeometry(.28, .28, 1.9, 8), steel);
+        roller.rotation.x = Math.PI/2; roller.position.set(sx * len*.3, -.52, 0); car.add(roller);
+      }
+      addBeacon(car, len*.4, .5, 0);
+      size = sizeFor(len, .9, 1.9);
+    } else {
+      /* platform | cargo — прежние каретки. */
+      const body = new THREE.Mesh(new THREE.BoxGeometry(w, hh, dd), bodyMat);
+      body.castShadow = true; body.receiveShadow = true; car.add(body);
+      for(const sx of [-1, 1]){
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(.34, hh + .06, dd + .06), stripeMat);
+        stripe.position.x = sx * (w/2 - .3); car.add(stripe);
+      }
+      if(kind === 'platform'){
+        for(const sz of [-1, 1]){
+          const bar = new THREE.Mesh(new THREE.BoxGeometry(w, .08, .08), steel);
+          bar.position.set(0, hh/2 + .55, sz * (dd/2 - .08)); car.add(bar);
+          for(const sx of [-1, 1]){
+            const post = new THREE.Mesh(new THREE.BoxGeometry(.08, .55, .08), steel);
+            post.position.set(sx * (w/2 - .12), hh/2 + .28, sz * (dd/2 - .08)); car.add(post);
+          }
+        }
+      } else if(kind === 'cargo'){
+        for(const sz of [-1, 1]){
+          for(let k = -1; k <= 1; k++){
+            const rib = new THREE.Mesh(new THREE.BoxGeometry(.08, hh + .1, .08), steel);
+            rib.position.set(k * w * .3, 0, sz * (dd/2 + .04)); car.add(rib);
+          }
+        }
+      }
+      addBeacon(car, w*.32, hh/2 + .32, 0);
+      size = sizeFor(w, hh, dd);
+    }
+  }
+
+  /* Трос/кабель или шток пресса для груза, опускаемого сверху. */
+  let cableMesh = null;
+  if(motion === 'drop'){
+    const r = opts.rod || .05;
+    cableMesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 1, 6), steel);
+    grp.add(cableMesh);
+  }
+
   dyn.push((tsec)=>{
-    car.position.x = Math.sin(tsec * speed + phase) * travel;
+    if(motion === 'pendulum'){
+      pivot.rotation.z = Math.sin(tsec * speed + phase) * (opts.amp || 1.0);
+    } else if(motion === 'swing'){
+      car.position.x = Math.sin(tsec * speed + phase) * travel;
+      if(opts.bob) car.position.y = Math.sin(tsec * speed * 2.7 + phase) * .22;
+    } else if(motion === 'shuttle'){
+      const u = ((tsec + phase) * speed) % 2;
+      const k = u < 1 ? u : 2 - u;
+      car.position.x = -travel + 2 * travel * k;
+    } else if(motion === 'pass'){
+      const cycle = opts.cycle || 6.5, duty = opts.duty || .34;
+      const u = (((tsec + phase) / cycle) % 1 + 1) % 1;
+      const half = span/2 + size[0] / 2;
+      if(u < duty){
+        car.visible = true; car.position.y = 0;
+        car.position.x = -half + (u / duty) * (2 * half);
+      } else {
+        car.visible = false; car.position.y = -600;
+        car.position.x = -half;
+      }
+      const warn = u > .82 || u < .04;
+      warnMat.color.setHex(warn && Math.sin(tsec * 18) > 0 ? 0xff3b30 : 0x3a1512);
+    } else if(motion === 'drop'){
+      const cycle = opts.cycle || 5.2;
+      const u = (((tsec + phase) / cycle) % 1 + 1) % 1;
+      const topY = railY - size[1]/2 - .15;
+      let k;
+      if(u < .12) k = 1 - u/.12;
+      else if(u < .44) k = 0;
+      else if(u < .64) k = (u - .44)/.20;
+      else k = 1;
+      k = k*k*(3 - 2*k);
+      car.position.y = topY * k;
+      const topOfBody = car.position.y + size[1]/2;
+      const L = Math.max(.05, railY - topOfBody);
+      cableMesh.scale.y = L;
+      cableMesh.position.y = railY - L/2;
+    }
     const blink = Math.sin(tsec * 5 + phase) > 0;
-    beaconMat.color.setHex(blink ? 0xff3b30 : 0x5a1512);
-    beacon.scale.setScalar(blink ? 1.15 : .8);
+    beaconMat.color.setHex(blink ? beaconColor : 0x5a1512);
   });
 
-  const sx = Math.abs(cy) * w + Math.abs(sy) * dd;
-  const sz = Math.abs(sy) * w + Math.abs(cy) * dd;
-  dynSolids.push({ obj:car, size:[sx + .4, hh + .7, sz + .4] });
+  dynSolids.push({ obj:car, size });
   return { grp, car };
 }
 
@@ -9530,9 +10108,53 @@ function buildMetro(){
   addElevatorRig(0, -28, 3, 15, 0x39d353, dyn, 0);
   addSearchlightRig(-68, -54, 20, 0x9fe8ff, 30, .45, 0, dyn);
   addSearchlightRig(68, 54, 20, 0xffd23f, 30, .38, 2, dyn);
+  /* Фоновое движение: сервисные дроны в коридоре, тележки по полу,
+     бегущие огни по стенам тоннеля. */
+  addAmbientDrone(metroPath, { offset:-4.5, height:9.5, speed:.014, phase:.05, body:0xd6e0ea, led:0xff3b30 }, dyn);
+  addAmbientDrone(metroPath, { offset:4.5, height:19, speed:.011, phase:.42, body:0xb9c6d2, led:0x00d4ff }, dyn);
+  addAmbientDrone(metroPath, { offset:-3.0, height:26.5, speed:.017, phase:.73, body:0xcfd8e2, led:0x39d353 }, dyn);
+  addAmbientDrone(metroPath, { offset:0, height:4.5, speed:.02, phase:.31, body:0xd6e0ea, led:0xffb03a }, dyn);
+  addCarTraffic(metroPath, { count:6, y:.24, lane:2.1, speed:.012, colors:[0xf2c94c, 0x39d353, 0x00d4ff] }, dyn);
+  for(const [fu, fside] of [[.33, 7], [.66, -7]]){
+    const fp = metroPath(fu), ftg = metroTangent(fu);
+    const fx = fp.x + ftg.z*fside, fz = fp.z - ftg.x*fside;
+    addRotatingFan(fx, 4.2, fz, 1.6, {
+      yaw: fside > 0 ? Math.atan2(-ftg.z, ftg.x) : Math.atan2(ftg.z, -ftg.x),
+      speed:3.4, color:0x21c7ff,
+    }, dyn);
+  }
+  const chaseRows = [];
+  for(const [chaseY, chasePh] of [[4.5, 0], [12.5, 3.1], [20.5, 1.7]]){
+    const chase = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(.17, 6, 5),
+      new THREE.MeshBasicMaterial({ color:0xffffff }), wallSpots.length
+    );
+    wallSpots.forEach((w, i)=>{
+      q.setFromAxisAngle(Y_AXIS, w.yaw);
+      sc.set(1, 1, 1); tr.set(w.sx, chaseY, w.sz); m.compose(tr, q, sc);
+      chase.setMatrixAt(i, m);
+    });
+    chase.instanceMatrix.needsUpdate = true;
+    levelRoot.add(chase);
+    chaseRows.push({ chase, ph:chasePh });
+  }
+  const chaseCol = new THREE.Color();
+  dyn.push((t)=>{
+    for(const {chase, ph} of chaseRows){
+      for(let i = 0; i < wallSpots.length; i++){
+        const k = Math.max(0, Math.sin(t*3.2 - i*.32 + ph));
+        chaseCol.setHex(0x21c7ff).multiplyScalar(.08 + .92*k*k);
+        chase.setColorAt(i, chaseCol);
+      }
+      chase.instanceColor.needsUpdate = true;
+    }
+  });
   addCrossingHazard(metroPath, .2125, 6.8, { span:18, travel:5.8, kind:'platform', speed:.42, phase:.4 }, dyn, dynSolids);
+  addCrossingHazard(metroPath, .4375, 14.0, { span:18, kind:'train', len:9, h:2.6, d:2.6, body:0x2f3d49, cycle:6.8, phase:1.4 }, dyn, dynSolids);
   addCrossingHazard(metroPath, .5375, 17.2, { span:18, travel:5.8, kind:'platform', body:0x46515c, speed:.5, phase:2.1 }, dyn, dynSolids);
+  addCrossingHazard(metroPath, .6875, 22.0, { span:18, kind:'shutter', w:7.6, h:2.8, d:1.0, body:0x4a5560, cycle:5.2, phase:.6 }, dyn, dynSolids);
   addCrossingHazard(metroPath, .8125, 26.0, { span:18, travel:5.8, kind:'cargo', body:0x3d4a55, speed:.58, phase:4.2 }, dyn, dynSolids);
+  addCrossingHazard(metroPath, .9375, 16.0, { span:18, travel:6.2, kind:'drone', speed:.7, phase:2.4, body:0xb9c6d2, bob:true }, dyn, dynSolids);
   dyn.push((t)=>{
     neonMat.emissiveIntensity = 1.05 + .35 * Math.sin(t * 3.2);
     neonMat.color.setHSL((t * .035) % 1, .85, .62);
@@ -9691,12 +10313,26 @@ function buildSkyport(){
   addSkyportPlane(dyn, { x:-36, z:-130, y:1.0, dx:110, speed:.028, phase:0 });
   addSkyportPlane(dyn, { x:48, z:-126, y:1.0, dx:100, speed:.022, phase:.45, takeoff:10 });
   addCarTraffic(skyportPath, { count:5, y:.24, lane:8.2, speed:.008, colors:[0xd94a4a, 0xe8eef7, 0x3b9dff] }, dyn);
+  addCarTraffic(skyportPath, { count:4, y:.24, lane:11, speed:.013, colors:[0xffd23f, 0xe8eef7, 0x9aa6b2] }, dyn);
   addElevatorRig(125, 70, 3, 19, 0x39d353, dyn, 1.2);
   addSearchlightRig(-40, -50, 23, 0x9fe8ff, 36, .32, .5, dyn);
   addSearchlightRig(44, 54, 23, 0xffd23f, 34, .28, 2.2, dyn);
+  /* Фоновое движение: патрульные дроны и ветроуказатели у полосы. */
+  addAmbientDrone(skyportPath, { offset:-6, height:14, speed:.012, phase:.18, body:0xd6e0ea, led:0x00d4ff }, dyn);
+  addAmbientDrone(skyportPath, { offset:7, height:23, speed:.015, phase:.55, body:0xcfd8e2, led:0xff3b30 }, dyn);
+  addAmbientDrone(skyportPath, { offset:-10, height:9, speed:.018, phase:.37, body:0xb9c6d2, led:0xffb03a }, dyn);
+  addAmbientDrone(skyportPath, { offset:10, height:30, speed:.013, phase:.83, body:0xd6e0ea, led:0x39d353 }, dyn);
+  addBirdFlock(skyportPath, { count:7, height:16, spread:5, speed:.02, color:0xe8eef7 }, dyn);
+  for(const [wu, wside, wp, wy] of [[.18, 10, .4, .6], [.28, 10, .4, .6], [.72, -10, 2.1, -.4], [.84, -9, 3.2, -.2]]){
+    const wpp = skyportPath(wu), wtg = loopTangent(skyportPath, wu);
+    addWindsock(wpp.x + wtg.z*wside, 0, wpp.z - wtg.x*wside, { yaw:wy, phase:wp }, dyn);
+  }
   addCrossingHazard(skyportPath, .3125, 13.0, { span:26, travel:9, kind:'cargo', body:0x46525e, speed:.45, phase:.8 }, dyn, dynSolids);
+  addCrossingHazard(skyportPath, .4375, 17.0, { span:26, travel:8.5, kind:'bag', len:7, speed:.42, phase:.9, body:0x3d5568 }, dyn, dynSolids);
   addCrossingHazard(skyportPath, .5625, 21.0, { span:26, travel:9, kind:'cargo', body:0x3d4a55, speed:.52, phase:1.9 }, dyn, dynSolids);
+  addCrossingHazard(skyportPath, .6875, 25.0, { span:26, kind:'cargo', motion:'drop', w:3.2, h:2.0, d:2.2, body:0x5a6673, cycle:5.4, phase:2.2 }, dyn, dynSolids);
   addCrossingHazard(skyportPath, .8125, 29.0, { span:26, travel:9, kind:'cargo', body:0x46525e, speed:.55, phase:3.2 }, dyn, dynSolids);
+  addCrossingHazard(skyportPath, .9375, 17.5, { span:26, kind:'hook', len:3.4, load:'hose', body:0xd8c23a, speed:.55, phase:3.4, amp:.95 }, dyn, dynSolids);
   const edgeCol = new THREE.Color();
   dyn.push((t)=>{
     radar.rotation.y = t * .65;
@@ -9793,6 +10429,36 @@ function buildFoundry(){
   addBillboard('ОПАСНАЯ ЗОНА', 100, 7, -30, Math.PI/2, '#ff5a3c');
 
   const dyn = [], dynSolids = [];
+  /* Фоновое движение: дроны-инспекторы, техника внизу, пар и вентиляторы. */
+  addAmbientDrone(foundryPath, { offset:-8, height:13, speed:.011, phase:.25, body:0xcfd8e2, led:0xff8a3c }, dyn);
+  addAmbientDrone(foundryPath, { offset:9, height:24, speed:.014, phase:.62, body:0xd6e0ea, led:0x00d4ff }, dyn);
+  addCarTraffic(foundryPath, { count:4, y:.24, lane:7.5, speed:.012, colors:[0xffb03a, 0xd97a2f, 0x8e9aa6] }, dyn);
+  addSteamPlume(-18, 37.4, 30, { height:16, size:1.4, count:14, rate:.16, drift:5, color:0xbfc8d2 }, dyn);
+  const ventP = foundryPath(.55), vtg = loopTangent(foundryPath, .55);
+  addSteamPlume(ventP.x + vtg.z*10, 1.2, ventP.z - vtg.x*10,
+    { height:10, size:1.1, count:10, rate:.2, drift:6, color:0xaeb8c2 }, dyn);
+  const fanA = foundryPath(.30), fta = loopTangent(foundryPath, .30);
+  const fanB = foundryPath(.70), ftb = loopTangent(foundryPath, .70);
+  addRotatingFan(fanA.x + fta.z*9, 5, fanA.z - fta.x*9, 2.2,
+    { yaw:Math.atan2(-fta.z, fta.x), speed:2.6, color:0xff8a3c }, dyn);
+  addRotatingFan(fanB.x - ftb.z*9, 4.5, fanB.z + ftb.x*9, 1.8,
+    { yaw:Math.atan2(ftb.z, -ftb.x), speed:-3.1, color:0x8fe0ff }, dyn);
+  addAmbientDrone(foundryPath, { offset:0, height:6, speed:.018, phase:.4, body:0xb9c6d2, led:0xffb03a }, dyn);
+  addGantryCrane(0, -80, { span:34, h:22, travel:20, speed:.11, trolleySpeed:.3 }, dyn);
+  for(const [su, sside] of [[.15, 10], [.82, -10]]){
+    const sp2 = foundryPath(su), stg2 = loopTangent(foundryPath, su);
+    const sx = sp2.x + stg2.z*sside, sz = sp2.z - stg2.x*sside;
+    addSteamPlume(sx, 1.2, sz,
+      { height:9, size:1.0, count:9, rate:.24, drift:6, color:0x9aa4ae, opacity:.18 }, dyn);
+  }
+  for(const [fu, fside] of [[.45, 9], [.85, -9]]){
+    const fp2 = foundryPath(fu), ftg2 = loopTangent(foundryPath, fu);
+    const fx = fp2.x + ftg2.z*fside, fz = fp2.z - ftg2.x*fside;
+    addRotatingFan(fx, 4.8, fz, 1.9, {
+      yaw: fside > 0 ? Math.atan2(-ftg2.z, ftg2.x) : Math.atan2(ftg2.z, -ftg2.x),
+      speed: fside > 0 ? 3.6 : -2.8, color:0xff8a3c,
+    }, dyn);
+  }
   const crane = new THREE.Group();
   const craneMat = steel;
   const leg = new THREE.Mesh(new THREE.BoxGeometry(.8, 16, .8), craneMat); leg.position.set(-11, 8.05, 0); crane.add(leg);
@@ -9851,7 +10517,10 @@ function buildFoundry(){
   levelRoot.add(sparks);
 
   addCrossingHazard(foundryPath, .1875, 10.7, { span:26, travel:9, kind:'ladle', h:1.6, speed:.36, phase:.5 }, dyn, dynSolids);
+  addCrossingHazard(foundryPath, .3125, 15.6, { span:26, kind:'press', w:3.2, h:1.8, d:2.6, body:0x5b666f, cycle:5.0, phase:.3, rod:.16 }, dyn, dynSolids);
   addCrossingHazard(foundryPath, .5125, 23.3, { span:26, travel:9, kind:'cargo', body:0x5a3328, speed:.48, phase:2.6 }, dyn, dynSolids);
+  addCrossingHazard(foundryPath, .5625, 24.5, { span:26, kind:'hook', len:3.4, load:'ladle', hot:true, body:0x5a3328, speed:.5, phase:1.8, amp:.95 }, dyn, dynSolids);
+  addCrossingHazard(foundryPath, .7375, 29.4, { span:26, kind:'billet', len:8, cycle:6.2, duty:.3, phase:.7 }, dyn, dynSolids);
   addCrossingHazard(foundryPath, .8125, 22.8, { span:26, travel:9, kind:'cargo', body:0x4a3a30, speed:.42, phase:4.1 }, dyn, dynSolids);
 
   addSearchlightRig(-44, -34, 18, 0xff8a50, 30, .3, 0, dyn);
@@ -10758,6 +11427,7 @@ function activeGate(){
 }
 
 function completeGate(g){
+  if(g.done) return;
   g.done = true;
   if(g.mat){
     g.mat.color.set(0x39d353);
@@ -10805,7 +11475,6 @@ function checkGate(g, dt){
       } else {
         state.yaw += yd;
       }
-      if(levelState.headingTime >= g.hold) completeGate(g);
       if(levelState.headingTime >= g.hold) completeGate(g);
     } else {
       /* медленный спад вместо мгновенного сброса */
@@ -10893,7 +11562,44 @@ function updateGuide(){
 
 /* --- оверлей завершения/провала --- */
 function showOverlay(html){ overlayEl.innerHTML = html; overlayEl.classList.add('show'); makeCollapsible(overlayEl); paused = true; }
-function hideOverlay(){ overlayEl.classList.remove('show'); overlayEl.innerHTML = ''; paused = false; }
+function hideOverlay(){ overlayEl.classList.remove('show'); overlayEl.innerHTML = ''; paused = false; pauseOverlay = false; }
+
+/* Одиночная пауза: Esc, уход со вкладки или открытая модалка. */
+function canPauseGame(){
+  return !paused && stStep === 0 && !!levelState && !levelState.done &&
+    !netSpectator && !netRace.active && !netRoom.compBlocked &&
+    !gpCalOpen && !cfgOpen && !netModalEl.classList.contains('show');
+}
+function openPause(){
+  if(pauseOverlay || !canPauseGame()) return;
+  pauseOverlay = true;
+  const lv = LEVELS[currentLevelIndex];
+  showOverlay(`
+    <div class="card">
+      <h2>Пауза</h2>
+      <p><b>${lv.name}</b><br>Время: ${levelState.elapsed.toFixed(1)} с · Цели: ${levelState.progress} / ${lv.gates.length}</p>
+      <div class="btns">
+        <button class="primary" data-action="resume">Продолжить</button>
+        <button data-action="retry">Заново</button>
+        <button data-action="levels">К уровням</button>
+      </div>
+    </div>`);
+}
+function closePause(){
+  if(!pauseOverlay) return;
+  hideOverlay();
+}
+function pauseForModal(){
+  if(paused || stStep !== 0 || !levelState || levelState.done ||
+     netSpectator || netRace.active || netRoom.compBlocked) return;
+  modalPause = true;
+  paused = true;
+}
+function resumeAfterModal(){
+  if(!modalPause) return;
+  modalPause = false;
+  if(stStep === 0 && !pauseOverlay && !overlayEl.classList.contains('show')) paused = false;
+}
 
 function completeLevel(){
   levelState.done = true;
@@ -10939,6 +11645,8 @@ overlayEl.addEventListener('click', e=>{
   const b = e.target.closest('button[data-action]');
   if(!b) return;
   const a = b.dataset.action;
+  if(a === 'resume'){ closePause(); return; }
+  pauseOverlay = false;
   if(a === 'next') nextLevel();
   else if(a === 'retry') restartLevel();
   else if(a === 'close') hideOverlay();
@@ -10947,6 +11655,7 @@ overlayEl.addEventListener('click', e=>{
   else if(a === 'tour-next'){ tournamentHostNext(); }
   else if(a === 'tour-finish'){ tournamentFinalizeHeat(true); }
   else if(a === 'tour-leave'){ hideOverlay(); netLeave(); }
+  else if(a === 'levels'){ hideOverlay(); showStart(isMobile ? 1 : 2, 'lessons'); }
   else if(a === 'menu'){ hideOverlay(); openLevelMenu(); }
 });
 

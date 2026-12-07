@@ -5050,17 +5050,23 @@ function removePeer(userId){
   updateNetStatusText();
 }
 
-/* ---------- тики: интерполяция удалённых бортов и отправка состояния (20 Гц) ---------- */
-setInterval(()=>{
-  const spin = 10;
+/* ---------- интерполяция удалённых бортов (каждый кадр, по dt) ----------
+   Раньше она шла дискретными тиками 20 Гц (lerp 0.5 каждые 50 мс): чужие борта
+   «шагали», а камера наблюдателя (особенно «Лидеры») дёргалась на каждом шаге.
+   Экспоненциальное сглаживание по dt не зависит от частоты кадров. */
+const NET_PEER_TAU = 0.065;   /* с; ≈ прежний lerp 0.5 за 50 мс */
+function netInterpPeers(dt){
+  if(!(dt > 0)) return;
+  const k = 1 - Math.exp(-dt / NET_PEER_TAU);
   for(const p of netRoom.peers.values()){
     if(!p.obj) continue;
-    p.obj.position.lerp(p.targetPos, 0.5);
-    p.obj.quaternion.slerp(p.targetQuat, 0.5);
-    for(const prop of p.props) prop.rotation.y += prop.userData.dir * spin * 0.05;
+    p.obj.position.lerp(p.targetPos, k);
+    p.obj.quaternion.slerp(p.targetQuat, k);
+    for(const prop of p.props) prop.rotation.y += prop.userData.dir * 10 * dt;
   }
-}, 50);
+}
 
+/* ---------- отправка состояния (20 Гц) ---------- */
 setInterval(()=>{
   netRaceSendState();
   if(netIsComp() && !netRoom.compActive) return;
@@ -5119,6 +5125,8 @@ let specHudBuilt = false;
 let specLastHud = 0;
 const SPEC_FOV = 105;
 const SPEC_LEADER_RADIUS = 28;   // ближайшая группа вокруг лидера, м
+const SPEC_LEADER_KEEP = 40;     // гистерезис: участник держится до этого радиуса
+const SPEC_LEADER_SWAP = 6;      // замена участника — только если новый ближе на 6 м
 const SPEC_LEADER_MAX = 4;       // лидер + до трёх ближайших
 const specCamL = new THREE.PerspectiveCamera(SPEC_FOV, 1, 0.1, 1200);
 const specCamR = new THREE.PerspectiveCamera(SPEC_FOV, 1, 0.1, 1200);
@@ -5132,6 +5140,7 @@ let specMapData = null;
 let specMapLegendKey = '';
 let specViewMode = 'leaders';
 let specViewKey = '';
+let specLeadIds = [];   /* состав группы «Лидеры» с прошлого кадра (гистерезис) */
 const SPEC_COLORS = ['#ffe066', '#5cd6ff', '#39d353', '#ff7ab8', '#ff9f43', '#b18cff'];
 const specCamOverview = new THREE.PerspectiveCamera(62, 1, 0.1, 2500);
 const specCamDirector = new THREE.PerspectiveCamera(105, 1, 0.1, 1200);
@@ -5152,6 +5161,7 @@ function netUpdateSpectator(){
       specHudBuilt = false;
       specViewMode = 'leaders';
       specViewKey = '';
+      specLeadIds = [];
       specCamOverview.userData.init = false;
     }
   } else {
@@ -5162,6 +5172,7 @@ function netUpdateSpectator(){
     specHudBuilt = false;
     specViewMode = 'leaders';
     specViewKey = '';
+    specLeadIds = [];
     specCamOverview.userData.init = false;
   }
 }
@@ -5173,26 +5184,52 @@ function specRacers(){
 }
 
 /* Группа лидеров текущего заезда: первый в живом порядке + ближайшие к нему
-   борта в радиусе SPEC_LEADER_RADIUS. Нужна для режима камеры «Лидеры». */
+   борта. Состав с гистерезисом: участник держится, пока не уйдёт за
+   SPEC_LEADER_KEEP, а новый занимает место только если заметно ближе —
+   иначе «четвёртый» мигал на границе радиуса и камера дёргалась. */
 function specLeaderGroup(racers){
   const rows = netRaceSortRows();
-  if(!rows.length) return [];
+  if(!rows.length){ specLeadIds = []; return []; }
   const byId = new Map(racers.map(p => [String(p.userId), p]));
   const leader = rows.map(r => byId.get(String(r.id))).find(p => p && p.obj);
-  if(!leader) return [];
-  const group = [leader];
+  if(!leader){ specLeadIds = []; return []; }
   const lp = leader.obj.position;
+  const leaderId = String(leader.userId);
+
+  /* Оставляем прежних участников, пока они рядом. */
+  const held = [];
+  const heldIds = new Set([leaderId]);
+  for(const id of specLeadIds){
+    if(id === leaderId || held.length >= SPEC_LEADER_MAX - 1) continue;
+    const p = byId.get(id);
+    if(!p || !p.obj) continue;
+    const d = p.obj.position.distanceTo(lp);
+    if(d > SPEC_LEADER_KEEP) continue;
+    held.push({ p, d });
+    heldIds.add(id);
+  }
+
+  /* Добираем ближайших в обычном радиусе; на полном составе — с запасом. */
   const near = [];
   for(const p of racers){
-    if(!p || p === leader || !p.obj) continue;
+    if(!p || !p.obj) continue;
+    const id = String(p.userId);
+    if(id === leaderId || heldIds.has(id)) continue;
     const d = p.obj.position.distanceTo(lp);
     if(d <= SPEC_LEADER_RADIUS) near.push({ p, d });
   }
   near.sort((a, b) => a.d - b.d);
-  for(const item of near){
-    if(group.length >= SPEC_LEADER_MAX) break;
-    group.push(item.p);
+  for(const cand of near){
+    if(held.length < SPEC_LEADER_MAX - 1){ held.push(cand); continue; }
+    let wi = -1, wd = -1;
+    for(let i = 0; i < held.length; i++){
+      if(held[i].d > wd){ wd = held[i].d; wi = i; }
+    }
+    if(wi >= 0 && cand.d < wd - SPEC_LEADER_SWAP) held[wi] = cand;
   }
+
+  const group = [leader, ...held.map(h => h.p)];
+  specLeadIds = group.map(p => String(p.userId));
   return group;
 }
 
@@ -5538,6 +5575,9 @@ function specViewButtonsUpdate(racers){
         escapeHtml(p.name || 'Гонщик') + '">' + (i + 1) + '</button>').join('');
     el.querySelectorAll('button[data-view]').forEach(b => {
       b.addEventListener('click', () => {
+        /* Смена вида — сразу к новой точке: иначе обзорная камера долго
+           «доезжает» через всю карту и это выглядит как тряска. */
+        if(specViewMode !== b.dataset.view) specCamOverview.userData.init = false;
         specViewMode = b.dataset.view;
         specViewButtonsUpdate(racers);
       });
@@ -5546,6 +5586,7 @@ function specViewButtonsUpdate(racers){
   if(specViewMode !== 'overview' && specViewMode !== 'leaders' &&
      !racers.some(p => String(p.userId) === String(specViewMode))){
     specViewMode = 'leaders';
+    specCamOverview.userData.init = false;
   }
   el.querySelectorAll('button[data-view]').forEach(b => {
     b.classList.toggle('sel', String(b.dataset.view) === String(specViewMode));
@@ -5553,7 +5594,16 @@ function specViewButtonsUpdate(racers){
 }
 
 /* ---------- обзорная камера на всех гонщиков ---------- */
-function specOverviewCamera(racers, aspect){
+/* Центр/радиус группы и позиция камеры сглаживаются по времени: без этого
+   камера «дрожала» — она каждый кадр наводилась на мгновенный центр
+   ограничивающего бокса, который прыгает вместе с 20-герцовыми пакетами. */
+const SPEC_CAM_AIM_TAU = 0.11;     /* с; точка взгляда */
+const SPEC_CAM_RADIUS_TAU = 0.30;  /* с; масштаб группы (без «зума») */
+const SPEC_CAM_POS_TAU = 0.09;     /* с; позиция камеры */
+
+function specOverviewCamera(racers, aspect, dt){
+  const st = specCamOverview.userData;
+  const step = (dt > 0 && dt < 0.25) ? dt : (1 / 60);
   if(!racers.length) return specIdleCamera(aspect);
   let minX = Infinity, maxX = -Infinity;
   let minY = Infinity, maxY = -Infinity;
@@ -5573,30 +5623,42 @@ function specOverviewCamera(racers, aspect){
   const cz = (minZ + maxZ) / 2;
   const radius = Math.max(9, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2);
   const dist = radius * 2.25;
-  _specCamV.set(0.55, 0.9, 0.55).normalize().multiplyScalar(dist);
-  _specCamDesired.set(cx + _specCamV.x, cy + _specCamV.y, cz + _specCamV.z);
 
+  if(!st.center) st.center = new THREE.Vector3();
+  if(!st.init){
+    st.center.set(cx, cy, cz);
+    st.radius = radius;
+    _specCamV.set(0.55, 0.9, 0.55).normalize().multiplyScalar(dist);
+    _specCamDesired.copy(st.center).add(_specCamV);
+    specCamOverview.position.copy(_specCamDesired);
+    st.init = true;
+  } else {
+    const aC = 1 - Math.exp(-step / SPEC_CAM_AIM_TAU);
+    st.center.x += (cx - st.center.x) * aC;
+    st.center.y += (cy - st.center.y) * aC;
+    st.center.z += (cz - st.center.z) * aC;
+    const aR = 1 - Math.exp(-step / SPEC_CAM_RADIUS_TAU);
+    st.radius += (radius - st.radius) * aR;
+    _specCamV.set(0.55, 0.9, 0.55).normalize().multiplyScalar(st.radius * 2.25);
+    _specCamDesired.copy(st.center).add(_specCamV);
+    const aP = 1 - Math.exp(-step / SPEC_CAM_POS_TAU);
+    specCamOverview.position.lerp(_specCamDesired, aP);
+  }
   specCamOverview.aspect = aspect;
   specCamOverview.updateProjectionMatrix();
   specCamOverview.up.set(0, 1, 0);
-  if(!specCamOverview.userData.init){
-    specCamOverview.position.copy(_specCamDesired);
-    specCamOverview.userData.init = true;
-  } else {
-    specCamOverview.position.lerp(_specCamDesired, 0.12);
-  }
-  specCamOverview.lookAt(cx, cy + 1, cz);
+  specCamOverview.lookAt(st.center.x, st.center.y + 1, st.center.z);
   return specCamOverview;
 }
 
-function renderDirector(){
+function renderDirector(dt){
   const W = innerWidth, H = innerHeight;
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, W, H);
   const racers = specRacers();
   if(specViewMode === 'leaders'){
     const group = specLeaderGroup(racers);
-    renderer.render(scene, specOverviewCamera(group.length ? group : racers, W / H));
+    renderer.render(scene, specOverviewCamera(group.length ? group : racers, W / H, dt));
     return;
   }
   const selected = (specViewMode !== 'overview')
@@ -5612,7 +5674,7 @@ function renderDirector(){
     if(selected.obj) selected.obj.visible = was;
     return;
   }
-  renderer.render(scene, specOverviewCamera(racers, W / H));
+  renderer.render(scene, specOverviewCamera(racers, W / H, dt));
 }
 
 function specHudBuild(){
@@ -5746,11 +5808,11 @@ function specHudUpdate(now){
   specMapUpdate(racers);
 }
 
-function renderSpectator(){
+function renderSpectator(dt){
   const W = innerWidth, H = innerHeight;
   if(!W || !H) return;
   if(netIsDirector()){
-    renderDirector();
+    renderDirector(dt);
     return;
   }
   const racers = specRacers();
@@ -12334,6 +12396,7 @@ function animate(){
   const dt = Math.min(0.05, clock.getDelta());
   qTime += dt; qFrames++;
   gpUpdate();
+  netInterpPeers(dt);
   if(levelDyn) levelDyn.update(dt, performance.now());
   /* Сетевой старт: до «GO» физика и таймер стоят, идёт отсчёт. */
   const frozen = netRace.active && (netRace.phase === 'waiting' || netRace.phase === 'countdown');
@@ -12364,7 +12427,7 @@ function animate(){
   if(netSpectator){
     specHudUpdate(performance.now());
     if(netRoom.info && (netRoom.info.started || netIsDirector())){
-      renderSpectator();
+      renderSpectator(dt);
     } else {
       renderer.setScissorTest(false);
       renderer.setViewport(0, 0, innerWidth, innerHeight);

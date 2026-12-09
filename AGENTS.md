@@ -306,15 +306,18 @@ AGENTS.md               # этот файл
 
 ## 💻 Конвенции app.js (структура кода)
 
-1. **Константы/рендер**: `GROUND_REST`, `MAX_SPEED/MAX_CLIMB`, `MAX_PITCH/MAX_ROLL`,
-   `WORLD_LIMIT`. `renderer` (`isMobile`-оптимизации), сцена, небо-купол (ShaderMaterial),
+1. **Константы/рендер**: `GROUND_REST`, `MAX_PITCH/MAX_ROLL/MAX_TILT`,
+   `MAX_YAW_RATE`, `GRAVITY`, `THRUST_VREF`, `WORLD_LIMIT`.
+   `renderer` (`isMobile`-оптимизации), сцена, небо-купол (ShaderMaterial),
    свет/тени, земля (CanvasTexture), площадка, деревья, кольца.
    **Рельеф**: `terrainFn` (по умолчанию null → плоско) + `groundHeightAt(x,z)` и
    `aglAlt()` (высота над рельефом); приземление в `integrateDrone` и HUD/цели
    используют их, поэтому уровни без рельефа работают как раньше.
 2. **Модель**: каталог `DRONE_MODELS` (Мини 2 / Базовый / Гоночный дрон / Гекса);
-   узлы `MOTOR_OPTS / PROP_OPTS / BATTERY_OPTS`; пользовательская сборка — `cfg`,
-   итоговые множители — `perf` (`updatePerf()`); меш — `makeDroneMesh(model)`
+   у каждой модели `twr` (базовая тяговооружённость) и `dragK` (квадратичное
+   сопротивление); узлы `MOTOR_OPTS / PROP_OPTS / BATTERY_OPTS`; пользовательская
+   сборка — `cfg`, итоговые величины — `perf` (`updatePerf()`, тяга не ниже 1.25,
+   чтобы любая сборка могла висеть); меш — `makeDroneMesh(model)`
    (4 или 6 моторов, цвета-токены: перед красный / зад белый / борта зелено-синие)
    и упрощённый `makeDroneMeshLow(model)` для чужих бортов в сети;
    карбон/пластик/металл/LED, камера, антенна, батарея, размытие винтов на газе
@@ -329,13 +332,36 @@ AGENTS.md               # этот файл
    учитывается (при крене/тангаже нос уводит по конусу); снос `biasYaw` при
    отказе — в той же локальной оси. Углы `pitch/yaw/roll` для HUD извлекаются
    `Euler('YXZ')` после шага.
-   Автовыравнивание в Acro НЕТ; на земле — slerp к уровню (общий `integrateDrone`).
+   **Динамика (общая для Angle и Acro)** — `applyFlightForces()`: тяга вдоль
+   локальной вертикали корпуса `T = throttle·G·perf.thrust·bf·stallFactor(axial)`
+   с поправками на экран земли (+15% у поверхности), просадку под нагрузкой
+   (`sag`) и падение от осевой скорости (`stallFactor`, `THRUST_VREF`,
+   advance ratio); гравитация `G`; квадратичное сопротивление относительно
+   воздуха `a = −kd·|v−w|·(v−w)`, анизотропное по осям корпуса
+   (`DRAG_FRONT`/`DRAG_SIDE`/`DRAG_VERT`). `perf.thrust` — тяговооружённость
+   сборки, `kd = model.dragK·(0.75+0.25·perf.drag)`. Ветер `updateWind()` —
+   по карте (`WIND_BY_MAP`, 0.25–2.4 м/с) с порывами и слабой вертикалью,
+   только на `lv.free`/`lv.race`; в обучающих упражнениях воздух спокойный.
+   В Acro ставки не применяются мгновенно: `state.ratePitch/Roll/Yaw` догоняют
+   команду с постоянной `ACRO_RATE_TAU`, ограничены `ACRO_RATE_ACCEL` и
+   теряют authority при малом газе/разряде. В Angle стик
+   задаёт целевой наклон, но суммарный угол ограничен конусом `MAX_TILT` —
+   диагональ (тангаж+крен) не даёт прироста скорости; вертикаль не управляется
+   напрямую: висение — расчётный газ `hoverThrottle()` (1/perf.thrust с
+   поправками на экран земли, разряд и просадку), на наклоне требуется больше
+   газа. Автовыравнивание в Acro НЕТ; на земле — slerp к уровню (общий
+   `integrateDrone`).
 4. **Ввод**: указатель `setupStick` (pointer capture, мультитач) + клавиатура + пульт.
    Пульт: `gamepad` опрос каждый кадр + форс-рескан по жестам/интервал
    (Chrome скрывает устройства до первого действия!); автовыбор «живого» устройства
    + ручной селектор `#gpDevice`; оси `yaw/throttle/pitch/roll`, инверсия,
    мёртвая зона; кнопки cam/reset/next/arm; конфиг в localStorage
-   `pioneer-web-fly-gamepad`. **WebHID-фолбэк** (`webhid`): для пультов,
+   `pioneer-web-fly-gamepad`. Газ — `stickThrottle()`: у самовозвратного стика
+   (тач/клавиатура/`throttleMode:'centered'`) центр = расчётное висение
+   `hoverThrottle()` (адаптивно: экран земли/разряд/просадка), края = 0/100%;
+   у пульта `'full'` — абсолютная шкала; в карточке сборки показывается
+   `hoverThrottleNominal()`.
+   **WebHID-фолбэк** (`webhid`): для пультов,
    которые `joy.cpl` видит, а Gamepad API нет (нестандартный дескриптор,
    напр. BetaFPV) — кнопка в `#gpModal`, `navigator.hid.requestDevice({filters:[]})`,
    разбор `device.collections`, синтетический пэд `WEBHID_PAD_INDEX=1000` вливается
@@ -343,7 +369,8 @@ AGENTS.md               # этот файл
 5. **Уровни**: `LEVELS` (15 упражнений + 13 трасс-гонок `race:true`, включая
    компактные `metro`/`skyport`/`foundry` с ночной атмосферой и `levelDyn`); ворота
    `ring|hover|heading|altitude|land`; ограничения
-   `constraints.{maxAlt,maxSpeed,maxRoll}` / `timeLimit` / `emergency`;
+   `constraints.{maxAlt,maxSpeed,maxRoll}` / `timeLimit` / `star3` / `star2` /
+   `emergency`;
    у трасс есть `map:'stadium'` и `race`; `buildLevelScene` зовёт по приоритету:
    `terrain:'forest'` → `buildForest()` (лесная трасса, `buildRaceProps` для неё
    пропускается), `terrain:'city'` → `buildCity()`, `terrain:'village'` →
@@ -355,7 +382,8 @@ AGENTS.md               # этот файл
    `buildMapDecor(lv.map, lv.gates)` (а `makeDecorClear` держит коридор вдоль ворот
    свободным); плюс `buildRaceProps` (арка, флажки, конусы) только для стадионных
    трасс; на трассах кольца рисуются квадратными рамами `buildRaceGate`; звёзды
-   по времени; подсказка — голубой стрелкой-указателем; уровень-меню — через
+   по `star3`/`star2` (фолбэк — `0.42`/`0.65` от `timeLimit`); подсказка —
+   голубой стрелкой-указателем; уровень-меню — через
    старт-экран. Логотип академии (`public/academy-logo.png`) добавляет
    `addAcademyLogos(lv)` из `buildLevelScene`: 4 щита вдоль трассы, эмблема
    на стартовой площадке, на поле стадиона и у его кромки.
@@ -370,7 +398,8 @@ AGENTS.md               # этот файл
    `dist < barR+DRONE_R` выталкивается на поверхность, скорость отражается
    `bounceOff` (`BOUNCE_REST`, `BOUNCE_FRIC`). В свободном полёте (`free`) рамы
    ворот не сталкиваются.
-6. **HUD**: телеметрия в `#hud` (обновление DOM ежекадрово — дешёво); строка уровня
+6. **HUD**: телеметрия в `#hud` (обновление DOM ежекадрово — дешёво), скорость —
+   полная 3D (`state.vel.length()`, как и лимиты уровней/посадки); строка уровня
    `#levelbar` (objective, лимит времени, предупреждения); FPV-оверлей —
    `drawFpvHud()` (canvas 2d поверх WebGL, только при `camMode===3`;
    при выходе из FPV `cycleCamera()` очищает canvas).

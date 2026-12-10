@@ -611,6 +611,12 @@ AGENTS.md               # этот файл
   нельзя на неё ссылаться при module-init (использовать `getElementById` локально);
 - Gamepad API: 2 устройства от одного пульта (дубль-интерфейс) — нужен
   автовыбор «живого» + ручной селектор;
+- Деплой: webroot на проде принадлежит `root:root` (0777), поэтому `tar -x`
+  без `--no-overwrite-dir --no-same-owner` падает на метаданных каталога
+  (`tar: .: Cannot utime: Operation not permitted`) — скрипт аварийно
+  завершается, хотя файлы уже распакованы. Флаги стоят в `deploy.ps1`
+  (и для `public/`, и для `server/`); у `deploy` нет `sudo -n`, кроме
+  whitelisted `deploy-nginx.sh`;
 - SQLite `signaling.db` нельзя открывать от `deploy` (даже `sqlite3 -readonly`):
   SQLite создаёт/пересоздаёт `signaling.db-wal`/`-shm` с владельцем `deploy`
   и правами 644, после чего PHP-FPM `www-data` получает 500 «readonly database»

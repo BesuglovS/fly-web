@@ -120,7 +120,7 @@ if (-not (Test-Path $srcPath)) {
 # Путь очищается целиком, поэтому допускаем только webroot проекта (guard выше).
 $remoteScript = "rm -rf `"$remotePath`"/* `"$remotePath`"/.[!.]* 2>/dev/null; " +
   "mkdir -p `"$remotePath`"; " +
-  "tar -xzf - -C `"$remotePath`""
+  "tar -xzf - -C `"$remotePath`" --no-overwrite-dir --no-same-owner"
 $sshArgStr = Build-SshArgs $remoteScript
 
 Write-Host "`n==> Deploying files to ${remote}:${remotePath} ..." -ForegroundColor Cyan
@@ -172,7 +172,7 @@ if (-not (Test-Path $serverPath)) {
   # (сработает при root или разрешённом `sudo -n`, иначе — разовая настройка).
   $serverScript = "rm -rf `"$appPath`"/* 2>/dev/null; " +
     "mkdir -p `"$appPath`" `"$dataPath`" 2>/dev/null; " +
-    "tar -xzf - -C `"$appPath`"; " +
+    "tar -xzf - -C `"$appPath`" --no-overwrite-dir --no-same-owner; " +
     "(chown -R www-data:www-data `"$dataPath`" 2>/dev/null || sudo -n chown -R www-data:www-data `"$dataPath`" 2>/dev/null || true); " +
     "(chmod 775 `"$dataPath`" 2>/dev/null || sudo -n chmod 775 `"$dataPath`" 2>/dev/null || true)"
   $sshArgStr2 = Build-SshArgs $serverScript

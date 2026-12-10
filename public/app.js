@@ -5,12 +5,7 @@ import * as THREE from './three.module.min.js';
    ============================================================ */
 const GROUND_REST   = 0.6;     // высота покоя корпуса над землёй
 const MAX_YAW_RATE  = 1.9;     // рад/с
-const MAX_PITCH     = 0.55;    // рад (~31°) — предел тангажа и общий конус Angle
-const MAX_ROLL      = 0.65;    // рад (~37°) — желаемый крен по стику (обрезается конусом)
-/* Суммарный конус наклона Angle. Ограничиваем общий угол, а не оси по
-   отдельности — поэтому диагональ (тангаж+крен) не даёт прироста скорости. */
-const MAX_TILT      = MAX_PITCH;
-const LEVEL_RATE    = 9.0;     // скорость авто-выравнивания
+const LEVEL_RATE    = 9.0;     // скорость отработки целевого наклона (Angle)
 const WORLD_LIMIT   = 240;
 /* Физика полёта: тяга вдоль оси корпуса, гравитация и квадратичное
    сопротивление. THRUST_VREF — скорость потока, при которой тяга винтов
@@ -22,6 +17,19 @@ const THRUST_VREF   = 38;      // м/с
 const DRAG_FRONT    = 0.85;
 const DRAG_SIDE     = 1.25;
 const DRAG_VERT     = 1.00;
+/* Angle — режим-ассистент поверх той же силовой модели: стик задаёт не угол
+   и не тягу, а ЦЕЛЕВУЮ СКОРОСТЬ (по земле) и вертикальную скорость. Контур
+   сам считает нужный наклон и газ, поэтому вираж не «просасывает» борт вниз,
+   а отпущенные стики тормозят аппарат, как в GPS-режиме. Acro остаётся
+   честной силовой моделью без ассистента. */
+const ANGLE_TILT_MAX = 0.50;    // рад (~29°) — рабочий наклон ассистента
+const ANGLE_TAU_V    = 0.35;    // с — постоянная контура горизонтальной скорости
+const ANGLE_TAU_VY   = 0.30;    // с — постоянная контура высоты
+const ANGLE_ACC_H    = 6.0;     // м/с² — предел горизонтального ускорения
+const ANGLE_ACC_V    = 5.0;     // м/с² — предел вертикального ускорения
+const ANGLE_VZ_UP    = 3.0;     // м/с — набор по стику (вверх)
+const ANGLE_VZ_DOWN  = 3.0;     // м/с — снижение по стику (вниз)
+const ANGLE_CUSHION  = 1.2;     // м — высота, ниже которой снижение гасится
 
 /* ============================================================
    Мобильные устройства: определения и оптимизации рендера
@@ -281,16 +289,17 @@ let levelDyn = null;   // анимации движущихся объектов
    ============================================================ */
 
 /* twr — базовая тяговооружённость (отношение тяги к весу при множителях
-   узлов = 1); dragK — коэффициент квадратичного сопротивления, 1/м. */
+   узлов = 1); dragK — коэффициент квадратичного сопротивления, 1/м;
+   vmaxH — предел горизонтальной скорости в режиме Angle, м/с. */
 const DRONE_MODELS = [
   { id:'mini2',  name:'Мини', desc:'Складной компакт с гимбалом: спокойный и послушный.',
-    scale:1.0,  bodyColor:0x2c3138, accentColor:0x4a9eff, twr:1.9,  dragK:0.034, dragMul:1.0,  baseCap:3500 },
+    scale:1.0,  bodyColor:0x2c3138, accentColor:0x4a9eff, twr:1.9,  dragK:0.034, dragMul:1.0,  baseCap:3500, vmaxH:12 },
   { id:'base',   name:'Базовый', desc:'Учебный 5″ с защитой винтов: устойчивый, тяговитый.',
-    scale:1.22, bodyColor:0x252d38, accentColor:0x39d353, twr:2.35, dragK:0.026, dragMul:1.12, baseCap:5200 },
+    scale:1.22, bodyColor:0x252d38, accentColor:0x39d353, twr:2.35, dragK:0.026, dragMul:1.12, baseCap:5200, vmaxH:12 },
   { id:'racing', name:'Гоночный дрон', desc:'Быстрый 5″: резкий отклик, максимальная скорость.',
-    scale:0.85, bodyColor:0x1a1e26, accentColor:0x00d4ff, twr:3.1,  dragK:0.0175, dragMul:0.55, baseCap:1300 },
+    scale:0.85, bodyColor:0x1a1e26, accentColor:0x00d4ff, twr:3.1,  dragK:0.0175, dragMul:0.55, baseCap:1300, vmaxH:16 },
   { id:'hexa',   name:'Гекса-разведчик', desc:'Гексакоптер: 6 моторов, GPS и полезная нагрузка.',
-    scale:1.35, bodyColor:0x394855, accentColor:0xc9a24a, twr:1.9,  dragK:0.024, dragMul:1.4,  baseCap:7000 },
+    scale:1.35, bodyColor:0x394855, accentColor:0xc9a24a, twr:1.9,  dragK:0.024, dragMul:1.4,  baseCap:7000, vmaxH:10 },
 ];
 
 /* узлы: моторы / винты / аккумуляторы */
@@ -327,6 +336,7 @@ function saveCfg(){
 const cfg = loadCfg();
 
 let batteryCharge = 1;   // 0..1 (0 — пустая батарея)
+let appliedThrottle = 0.5;   // фактический газ прошлого кадра (для расхода/эффектов)
 const BASE_ENDURANCE = 540;   // сек полёта на полном заряде для эталонной сборки
 
 function model(){
@@ -341,8 +351,9 @@ function updatePerf(){
   const mt = MOTOR_OPTS[cfg.motor] || MOTOR_OPTS[1];
   const pr = PROP_OPTS[cfg.prop]   || PROP_OPTS[1];
   const bt = BATTERY_OPTS[cfg.battery] || BATTERY_OPTS[2];
-  /* нижний предел тяговооружённости: любая сборка должна уметь висеть */
-  perf.thrust = Math.max(1.25, m.twr * mt.thrust * pr.thrust * bt.thrust);
+  /* Пределы тяговооружённости: любая сборка должна уверенно висеть, но и
+     «семь g» из 2807/5″/6S управлять невозможно — зажимаем в разумную полосу. */
+  perf.thrust = Math.max(1.35, Math.min(2.8, m.twr * mt.thrust * pr.thrust * bt.thrust));
   perf.drag   = m.dragMul * pr.drag;
   perf.rate   = mt.rate;
   perf.cap    = bt.cap * (0.55 + 0.45 * m.scale) * (m.baseCap / 3500);
@@ -390,20 +401,22 @@ function stallFactor(axial){
   return 1 - Math.min(0.75, x*x);
 }
 
-/* Оценки для карточки сборки: равновесие на полном наклоне и на наборе.
-   Корень ищем бисекцией: при больших скоростях тяга падает, и простая
-   итерация может «перелететь» равновесие. */
+/* Оценки для карточки сборки. Горизонт в Angle ограничен ассистентом
+   (model.vmaxH), но если сборка физически не может столько — показываем
+   физический предел: равновесие на максимальном наклоне ассистента. */
 function topSpeedEstimate(){
-  const sinT = Math.sin(MAX_TILT), cosT = Math.cos(MAX_TILT);
-  /* в горизонтальном полёте скорость в осях корпуса: вперёд cosT, вниз sinT */
+  const sinT = Math.sin(ANGLE_TILT_MAX), cosT = Math.cos(ANGLE_TILT_MAX);
+  /* в горизонтальном полёте скорость в осях корпуса: вперёд cosT, вниз sinT.
+     Тяга по вертикали уравновешена (T·cosθ = mg), значит в горизонте
+     доступно a = g·tgθ; дальше равновесие с сопротивлением. */
   const dragEff = DRAG_FRONT*cosT*cosT + DRAG_VERT*sinT*sinT;
+  const aMax = GRAVITY * Math.tan(ANGLE_TILT_MAX);
   let lo = 0, hi = 80;
   for(let i = 0; i < 40; i++){
     const v = (lo + hi) / 2;
-    const a = GRAVITY * perf.thrust * sinT * stallFactor(v * sinT);
-    if(a > dragCoef() * dragEff * v * v) lo = v; else hi = v;
+    if(aMax > dragCoef() * dragEff * v * v) lo = v; else hi = v;
   }
-  return (lo + hi) / 2;
+  return Math.min(model().vmaxH || 12, (lo + hi) / 2);
 }
 function climbEstimate(){
   let lo = 0, hi = 80;
@@ -935,7 +948,8 @@ const state = {
   vel: new THREE.Vector3(),
   yaw: 0, pitch: 0, roll: 0,
   quat: new THREE.Quaternion(),  // каноническая ориентация (acro — кватернионная интеграция)
-  ratePitch: 0, rateRoll: 0, rateYaw: 0   // текущие угловые скорости Acro, рад/с
+  ratePitch: 0, rateRoll: 0, rateYaw: 0,  // текущие угловые скорости Acro, рад/с
+  vErrInt: 0                     // интегратор высоты ассистента Angle, м/с²
 };
 
 /* ============================================================
@@ -949,8 +963,9 @@ try{ const sv = localStorage.getItem(FM_KEY); if(sv && FLIGHT_MODES[sv]) flightM
 function setFlightMode(m){
   if(!FLIGHT_MODES[m] || m === flightMode) return;
   flightMode = m;
-  /* при смене режима не переносим накопленные угловые скорости */
+  /* при смене режима не переносим накопленные угловые скорости и интегратор */
   state.ratePitch = state.rateRoll = state.rateYaw = 0;
+  state.vErrInt = 0;
   try{ localStorage.setItem(FM_KEY, m); }catch(_){}
   updateFlightModeUI();
 }
@@ -1860,7 +1875,7 @@ function updateCfgStats(){
     'Модель: ' + m.name,
     'макс. скорость ~' + vTop.toFixed(1) + ' м/с (' +
       Math.round(vTop*3.6) + ' км/ч)',
-    'вертикаль ~' + climbEstimate().toFixed(1) + ' м/с',
+    'вертикаль ~' + Math.min(climbEstimate(), ANGLE_VZ_UP).toFixed(1) + ' м/с',
     'висение ~' + Math.round(hoverThrottleNominal()*100) + '% газа',
     'тяга ×' + perf.thrust.toFixed(2),
     'полёт ~' + (BASE_ENDURANCE*perf.cap/60).toFixed(0) + ' мин',
@@ -7094,21 +7109,24 @@ function updatePhysics(dt){
   const ry = clamp(stickR.y + (camAdj?0:(keys.ArrowUp?1:0)) - (camAdj?0:(keys.ArrowDown?1:0)), -1, 1);
   syncStickVisuals(lx, ly, rx, ry);
 
-  const throttle = stickThrottle(ly);   // центр стика = расчётное висение
+  const throttle = stickThrottle(ly);   // центр стика = расчётное висение (Acro)
 
-  /* --- батарея: расход пропорционален газу, при разряде тяга падает --- */
-  const usage = 0.28 + 0.72*throttle*throttle;
+  /* --- батарея: расход пропорционален фактическому газу, при разряде тяга
+     падает. В Angle газ считает ассистент, поэтому берём значение прошлого
+     кадра (задержка в один кадр на расход не влияет). --- */
+  const usage = 0.28 + 0.72*appliedThrottle*appliedThrottle;
   batteryCharge = Math.max(0, batteryCharge - dt * usage / (BASE_ENDURANCE * perf.cap + 1));
   const bf = batteryFactor();
 
   if(flightMode === 'acro'){
+    appliedThrottle = throttle;
     updateAcroPhysics(dt, lx, ly, rx, ry, throttle, bf);
   } else {
     updateAnglePhysics(dt, lx, ly, rx, ry, throttle, bf);
   }
 
   /* --- винты: вращение и лёгкое размытие на высоком газе --- */
-  const spin = 8 + throttle*55;
+  const spin = 8 + appliedThrottle*55;
   const blurOpacity = clamp((spin - 16) / 54, 0, 1) * 0.26;
   if(propBlurMaterial) propBlurMaterial.opacity = blurOpacity;
   for(const p of propellers){
@@ -7130,7 +7148,7 @@ function updatePhysics(dt){
   updateCamTilt(dt);
   updateCamera(dt);
   updateCameraFov();
-  updateHUD(throttle, lx, ly, rx, ry);
+  updateHUD(appliedThrottle, lx, ly, rx, ry);
 }
 
 /* Ветер только на свободных и гоночных картах: в обучающих упражнениях
@@ -7185,24 +7203,100 @@ function applyFlightForces(dt, throttle, bf){
   }
 }
 
-/* ---------- Angle: автовыравнивание + общий конус наклона ---------- */
+/* ---------- Angle: ассистент «стик = скорость» + удержание высоты ---------- */
+/* Экспонента стика: мелкие отклонения мягче, полный ход остаётся полным. */
+function angleExpo(v){
+  const a = Math.abs(v);
+  return (v < 0 ? -1 : 1) * Math.pow(a, 1.35);
+}
+/* Экран земли — та же поправка, что и в applyFlightForces. */
+function groundEffectAt(agl){
+  return 1 + 0.15 * clamp(1 - agl/2, 0, 1);
+}
+/* Газ, дающий заданное вертикальное ускорение при текущем наклоне и условиях
+   полёта (обобщение hoverThrottle: там aVert = 0, наклон нулевой). */
+function angleThrottleFor(aVert, cosTilt, bf, agl){
+  const axial = state.vel.dot(_up) - _wind.dot(_up);
+  const base = GRAVITY * perf.thrust * ctrl.climb * bf *
+               stallFactor(axial) * groundEffectAt(agl) * Math.max(0.2, cosTilt);
+  if(base < 1e-4) return 0;
+  let thr = (GRAVITY + aVert) / base;
+  /* просадка напряжения зависит от самого газа — 3 итерации сходятся */
+  for(let i = 0; i < 3; i++){
+    const sag = 1 - 0.08 * thr * (1 - 0.5 * batteryCharge);
+    thr = (GRAVITY + aVert) / (base * Math.max(0.5, sag));
+  }
+  return clamp(thr, 0, 1);
+}
+
 function updateAnglePhysics(dt, lx, ly, rx, ry, throttle, bf){
+  /* ветер нужен и контуру высоты, и общей динамике сил */
+  updateWind();
   /* --- рыскание (с учётом возможного сноса при отказе) --- */
   state.yaw += (-lx * MAX_YAW_RATE * ctrl.yaw + ctrl.biasYaw) * dt;
 
-  /* --- тангаж/крен: цель, затем ограничение СУММАРНОГО угла наклона --- */
-  let pitchTarget = ry * MAX_PITCH * ctrl.pitch;   // стик вверх → нос вниз → вперёд
-  let rollTarget  = rx * MAX_ROLL  * ctrl.roll;    // стик вправо → крен вправо
-  const tilt = Math.acos(clamp(Math.cos(pitchTarget) * Math.cos(rollTarget), -1, 1));
-  if(tilt > MAX_TILT){
-    const k = MAX_TILT / tilt;
-    pitchTarget *= k; rollTarget *= k;
+  /* --- горизонт: стик задаёт ЦЕЛЕВУЮ скорость по земле ---
+     Ошибка скорости превращается в желаемое ускорение, ускорение — в наклон.
+     Поэтому отпущенные стики тормозят борт, а ветер компенсируется сам. */
+  const fx = Math.sin(state.yaw),  fz = Math.cos(state.yaw);    // вперёд
+  const gx = -Math.cos(state.yaw), gz = Math.sin(state.yaw);    // вправо
+  const vmax = (model().vmaxH || 12) * (0.70 + 0.30 * bf);
+  let vTf = angleExpo(ry) * vmax * ctrl.pitch;
+  let vTr = angleExpo(rx) * vmax * ctrl.roll;
+  /* диагональ не должна давать прироста сверх предела: ограничиваем модуль */
+  const vTlen = Math.hypot(vTf, vTr);
+  if(vTlen > vmax){ const k = vmax / vTlen; vTf *= k; vTr *= k; }
+  const vTx = fx*vTf + gx*vTr;
+  const vTz = fz*vTf + gz*vTr;
+
+  const kd = dragCoef();
+  const spdH = Math.hypot(state.vel.x, state.vel.z);
+  let ax = (vTx - state.vel.x) / ANGLE_TAU_V;
+  let az = (vTz - state.vel.z) / ANGLE_TAU_V;
+  /* feedforward: заранее покрываем квадратичное сопротивление, иначе на
+     рабочей скорости контур «недотягивает» до заданной скорости */
+  if(spdH > 1e-4){
+    ax += kd * DRAG_FRONT * spdH * state.vel.x;
+    az += kd * DRAG_FRONT * spdH * state.vel.z;
   }
+  const aMag = Math.hypot(ax, az);
+  if(aMag > ANGLE_ACC_H){
+    const k = ANGLE_ACC_H / aMag; ax *= k; az *= k;
+  }
+
+  /* --- наклон из ускорения: θ = atan(a/g), знак — по осям корпуса --- */
+  const aRef = Math.max(1e-5, Math.hypot(ax, az));
+  const theta = Math.min(ANGLE_TILT_MAX, Math.atan2(aRef, GRAVITY));
+  const pitchTarget = theta * ((ax*fx + az*fz) / aRef);   // вперёд → нос вниз
+  const rollTarget  = theta * ((ax*gx + az*gz) / aRef);   // вправо → крен вправо
+
   const lk = Math.min(1, LEVEL_RATE*dt);
   state.pitch += (pitchTarget - state.pitch) * lk;
   state.roll  += (rollTarget  - state.roll ) * lk;
-
   state.quat.setFromEuler(_e.set(state.pitch, state.yaw, state.roll, 'YXZ'));
+
+  /* --- высота: центр стика = держать высоту, отклонение = вертикальная скорость --- */
+  const agl = state.pos.y - GROUND_REST - groundHeightAt(state.pos.x, state.pos.z);
+  let vyCmd = (ly >= 0 ? ly * ANGLE_VZ_UP : ly * ANGLE_VZ_DOWN) * ctrl.climb;
+  /* подушка у земли: не вбиваемся в площадку и держим посадочную скорость */
+  if(agl < ANGLE_CUSHION && vyCmd < 0) vyCmd = Math.max(vyCmd, -Math.max(0.35, agl/0.9));
+  if(agl <= 0.03 && vyCmd < 0) vyCmd = 0;
+  /* ПД по вертикальной скорости + интеграл: он держит высоту и в вираже,
+     где наклонённый корпус даёт вертикальную составляющую сопротивления,
+     и при вертикальном порыве ветра. */
+  const vyErr = vyCmd - state.vel.y;
+  let aVert = vyErr / ANGLE_TAU_VY + state.vErrInt;
+  if(Math.abs(aVert) < ANGLE_ACC_V){
+    state.vErrInt = clamp(state.vErrInt + vyErr * 1.4 * dt, -3, 3);
+  }
+  aVert = clamp(aVert, -ANGLE_ACC_V, ANGLE_ACC_V);
+  if(agl <= 0.03 && aVert < 0) aVert = 0;
+
+  /* газ считаем из требуемой вертикальной тяги при текущем наклоне */
+  _up.set(0,1,0).applyQuaternion(state.quat);
+  throttle = angleThrottleFor(aVert, _up.y, bf, agl);
+  appliedThrottle = throttle;
+
   applyFlightForces(dt, throttle, bf);
   integrateDrone(dt);
 }
@@ -11379,9 +11473,9 @@ const LEVELS = [
   },
   {
     name:'Гонка на время',
-    brief:'Пролетите 8 ворот на время. Норматив — 20 с; уложитесь в 14 с для трёх звёзд.',
+    brief:'Пролетите 8 ворот на время. Норматив — 27 с; уложитесь в 22 с для трёх звёзд.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
-    timeLimit:30, star3:14, star2:20,
+    timeLimit:40, star3:22, star2:27,
     gates:[
       { type:'ring', pos:[ 6,6,10], r:2.8, faceYaw:-0.4 },
       { type:'ring', pos:[ 14,8,20], r:2.8, faceYaw:-0.9 },
@@ -11435,10 +11529,10 @@ const LEVELS = [
      компактные круги, старт и финиш — посадочная площадка в центре --- */
   {
     name:'Серпантин (UTT-1)',
-    brief:'Змейка по мотивам MultiGP UTT-1: три длинных прохода и быстрый возврат. Норматив — 31 с, три звезды — до 20 с.',
+    brief:'Змейка по мотивам MultiGP UTT-1: три длинных прохода и быстрый возврат. Норматив — 50 с, три звезды — до 40 с.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     race:true, raceId:'utt1', map:'stadium',
-    timeLimit:49, star3:20, star2:31,
+    timeLimit:75, star3:40, star2:50,
     gates:[
       { type:'ring', pos:[  0,5,16], r:2.9, faceYaw: 0 },
       { type:'ring', pos:[ 22,5,16], r:2.9, faceYaw: Math.PI/2 },
@@ -11454,10 +11548,10 @@ const LEVELS = [
   },
   {
     name:'Цунами (UTT-2)',
-    brief:'Петля с длинной прямой и пикированием сквозь вертикальные ворота (MultiGP UTT-2). Норматив — 19 с, три звезды — до 12 с.',
+    brief:'Петля с длинной прямой и пикированием сквозь вертикальные ворота (MultiGP UTT-2). Норматив — 34 с, три звезды — до 27 с.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     race:true, raceId:'utt2', map:'stadium',
-    timeLimit:30, star3:12, star2:19,
+    timeLimit:50, star3:27, star2:34,
     gates:[
       { type:'ring', pos:[  0,4,16], r:2.9, faceYaw: 0 },
       { type:'ring', pos:[-14,4,30], r:2.9, faceYaw:-0.79 },
@@ -11471,10 +11565,10 @@ const LEVELS = [
   },
   {
     name:'Спираль (UTT-5)',
-    brief:'Раковина Nautilus: ворота закручиваются внутрь с постоянным снижением (MultiGP UTT-5). Норматив — 21 с, три звезды — до 13 с.',
+    brief:'Раковина Nautilus: ворота закручиваются внутрь с постоянным снижением (MultiGP UTT-5). Норматив — 29 с, три звезды — до 23 с.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     race:true, raceId:'utt5', map:'stadium',
-    timeLimit:33, star3:13, star2:21,
+    timeLimit:45, star3:23, star2:29,
     gates:[
       { type:'ring', pos:[ 22,8,  6], r:3.0, faceYaw: 1.30 },
       { type:'ring', pos:[ 18,8, 22], r:2.9, faceYaw:-0.25 },
@@ -11489,10 +11583,10 @@ const LEVELS = [
   },
   {
     name:'Высокое напряжение (UTT-4)',
-    brief:'Городской слалом со сменой направления между домами и разворотом домой (MultiGP UTT-4). Норматив — 27 с, три звезды — до 17 с.',
+    brief:'Городской слалом со сменой направления между домами и разворотом домой (MultiGP UTT-4). Норматив — 45 с, три звезды — до 36 с.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     race:true, raceId:'utt4', map:'stadium',
-    timeLimit:42, star3:17, star2:27,
+    timeLimit:70, star3:36, star2:45,
     gates:[
       { type:'ring', pos:[  0,5,14], r:2.9, faceYaw: 0 },
       { type:'ring', pos:[-12,6,26], r:2.8, faceYaw:-0.79 },
@@ -11507,7 +11601,7 @@ const LEVELS = [
   },
   {
     name:'Лесная дорога (40 ворот)',
-    brief:'Длинная лесная гонка на время: 40 ворот вдоль дороги, рельеф то поднимается, то опускается. Держитесь дороги. Три звезды — до 73 с.',
+    brief:'Длинная лесная гонка на время: 40 ворот вдоль дороги, рельеф то поднимается, то опускается. Держитесь дороги. Норматив — 158 с, три звезды — до 126 с.',
     start:(()=>{
       const t0 = -1/80, p = forestPath(t0), tg = forestTangent(t0);
       return { x:p.x, y:GROUND_REST + forestTerrain(p.x, p.z), z:p.z, yaw:Math.atan2(tg.x, tg.z) };
@@ -11515,94 +11609,94 @@ const LEVELS = [
     terrain:'forest',
     race:true,
     raceId:'forest',
-    timeLimit:170, star3:73, star2:113,
+    timeLimit:240, star3:126, star2:158,
     gates: buildForestTrack(40),
   },
   {
     name:'Городская трасса (40 ворот)',
-    brief:'Длинная гонка по городским кварталам: 40 ворот вдоль асфальтового кольца, между домами и фонарями. Держитесь дороги и не врезайтесь в стены. Три звезды — до 71 с.',
+    brief:'Длинная гонка по городским кварталам: 40 ворот вдоль асфальтового кольца, между домами и фонарями. Держитесь дороги и не врезайтесь в стены. Норматив — 152 с, три звезды — до 122 с.',
     start: loopStart(cityPath, null),
     terrain:'city',
     race:true,
     raceId:'city',
-    timeLimit:166, star3:71, star2:110,
+    timeLimit:235, star3:122, star2:152,
     gates: buildLoopGates(cityPath, 40),
   },
   {
     name:'Деревенская дорога (40 ворот)',
-    brief:'Длинная гонка по деревне: 40 ворот вдоль грунтовки, мимо изб, заборов и полей. В центре — церковь и колодец. Три звезды — до 73 с.',
+    brief:'Длинная гонка по деревне: 40 ворот вдоль грунтовки, мимо изб, заборов и полей. В центре — церковь и колодец. Норматив — 147 с, три звезды — до 118 с.',
     start: loopStart(villagePath, null),
     terrain:'village',
     race:true,
     raceId:'village',
-    timeLimit:170, star3:73, star2:113,
+    timeLimit:225, star3:118, star2:147,
     gates: buildLoopGates(villagePath, 40),
   },
   {
     name:'Каменный карьер (40 ворот)',
-    brief:'Гонка по ступенчатому карьеру: 40 ворот на террасах и по краю чаши, между скалами и техникой. Перепад высот и пыль. Три звезды — до 72 с.',
+    brief:'Гонка по ступенчатому карьеру: 40 ворот на террасах и по краю чаши, между скалами и техникой. Перепад высот и пыль. Норматив — 145 с, три звезды — до 116 с.',
     start: loopStart(quarryPath, quarryTerrain),
     terrain:'quarry',
     race:true,
     raceId:'quarry',
-    timeLimit:169, star3:72, star2:113,
+    timeLimit:220, star3:116, star2:145,
     gates: buildLoopGates(quarryPath, 40, quarryTerrain),
   },
   {
     name:'Порт (40 ворот)',
-    brief:'Плотный слалом по причалам: 40 ворот среди контейнеров, кранов и складов, часть трассы — над водой. Три звезды — до 72 с.',
+    brief:'Плотный слалом по причалам: 40 ворот среди контейнеров, кранов и складов, часть трассы — над водой. Норматив — 144 с, три звезды — до 115 с.',
     start: loopStart(portPath, null),
     terrain:'port',
     race:true,
     raceId:'port',
-    timeLimit:168, star3:72, star2:112,
+    timeLimit:220, star3:115, star2:144,
     gates: buildLoopGates(portPath, 40),
   },
   {
     name:'Зимний перевал (40 ворот)',
-    brief:'Снежная горная гонка: 40 ворот через холмы и перевал, мимо шале, елей и канатной дороги. Длинные планирования. Три звезды — до 78 с.',
+    brief:'Снежная горная гонка: 40 ворот через холмы и перевал, мимо шале, елей и канатной дороги. Длинные планирования. Норматив — 164 с, три звезды — до 131 с.',
     start: loopStart(alpinePath, alpineTerrain),
     terrain:'alpine',
     race:true,
     raceId:'alpine',
-    timeLimit:181, star3:78, star2:121,
+    timeLimit:250, star3:131, star2:164,
     gates: buildLoopGates(alpinePath, 40, alpineTerrain),
   },
   {
     name:'Метро-депо (40 ворот)',
-    brief:'Четырёхлепестковая трасса в подземном депо: четыре прохода через центр на разных высотах, поезда и неон. Три звезды — до 82 с.',
+    brief:'Четырёхлепестковая трасса в подземном депо: четыре прохода через центр на разных высотах, поезда и неон. Норматив — 177 с, три звезды — до 142 с.',
     start: loopStart(metroPath, null),
     terrain:'metro',
     atmosphere:'metro',
     race:true,
     raceId:'metro',
-    timeLimit:188, star3:82, star2:122,
+    timeLimit:270, star3:142, star2:177,
     gates: buildCompactGates(metroPath,
       compactRoseHeights40([4, 12, 20, 28]),
       [0xffb03a,0x39d353,0x00d4ff,0xff5ad0]),
   },
   {
     name:'Небесный порт (40 ворот)',
-    brief:'Четырёхлепестковая трасса над перроном: четыре прохода через центр на разных высотах, самолёты и огни полосы. Три звезды — до 76 с.',
+    brief:'Четырёхлепестковая трасса над перроном: четыре прохода через центр на разных высотах, самолёты и огни полосы. Норматив — 167 с, три звезды — до 134 с.',
     start: loopStart(skyportPath, null),
     terrain:'skyport',
     atmosphere:'skyport',
     race:true,
     raceId:'skyport',
-    timeLimit:176, star3:76, star2:115,
+    timeLimit:255, star3:134, star2:167,
     gates: buildCompactGates(skyportPath,
       compactRoseHeights40([7, 15, 23, 31]),
       [0xffb03a,0x00d4ff,0xff5ad0,0x39d353]),
   },
   {
     name:'Кибер-завод (40 ворот)',
-    brief:'Трёхлепестковая трасса через цеха: литейный пол, трубы и три самопересечения на разных высотах. Три звезды — до 97 с.',
+    brief:'Трёхлепестковая трасса через цеха: литейный пол, трубы и три самопересечения на разных высотах. Норматив — 202 с, три звезды — до 162 с.',
     start: loopStart(foundryPath, null),
     terrain:'foundry',
     atmosphere:'foundry',
     race:true,
     raceId:'foundry',
-    timeLimit:224, star3:97, star2:145,
+    timeLimit:310, star3:162, star2:202,
     gates: buildCompactGates(foundryPath,
       compactTrefoilHeights40(),
       [0xffb03a,0xff5a3c,0x00d4ff,0x39d353]),
@@ -12184,9 +12278,11 @@ function loadLevel(index){
   state.yaw = lv.start.yaw || 0; state.pitch = 0; state.roll = 0;
   state.quat.setFromEuler(_e.set(0, state.yaw, 0, 'YXZ'));
   state.ratePitch = state.rateRoll = state.rateYaw = 0;
+  state.vErrInt = 0;
   stickL.x=stickR.x=stickL.y=stickR.y=0;
   for(const k in keys) keys[k]=false;
   batteryCharge = 1;                 // полный заряд на новом уровне
+  appliedThrottle = 0.5;
   /* сброс модификаторов управления (отказ мотора и т.п.) */
   ctrl.pitch=1; ctrl.roll=1; ctrl.yaw=1; ctrl.climb=1; ctrl.biasYaw=0; ctrl.emergency=false;
   levelState = { progress:0, hoverTime:0, headingTime:0, violationTime:0, done:false, elapsed:0, warn:false, aligned:false, emergencyAt:null };

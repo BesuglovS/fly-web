@@ -2272,7 +2272,9 @@ function relayWsUrlFromAddr(addr){
   return scheme + host + path;
 }
 function relayDefaultAddr(){
-  const q = NET_QS.get('relay');
+  /* relayaddr — адрес для мастера соревнования без включения режима релея
+     на https-сайте (иначе браузер блокирует ws:// из защищённой страницы). */
+  const q = NET_QS.get('relayaddr') || NET_QS.get('relay');
   if(q) return q;
   /* На сайте адрес по умолчанию всегда заполнен; на самом релее — его хост. */
   if(NET_RELAY) return location.host;
@@ -2836,7 +2838,12 @@ function compModeOptionsHtml(current){
 }
 function compSetupInit(){
   if(!compSetup.key){
-    try{ compSetup.key = localStorage.getItem('fly-comp-admin-key') || ''; }catch(_){}
+    /* Ключ из ссылки пульта NetcDrone (?admin=...) важнее сохранённого:
+       релей запущен именно с этим ADMIN_KEY. */
+    compSetup.key = NET_ADMIN_KEY || '';
+    if(!compSetup.key){
+      try{ compSetup.key = localStorage.getItem('fly-comp-admin-key') || ''; }catch(_){}
+    }
     if(!compSetup.key) compSetup.key = compGenKey();
   }
   if(!compSetup.relay) compSetup.relay = relayTarget || NET_RELAY_DEFAULT;
@@ -12698,6 +12705,12 @@ if(NET_AUTO_COMP){
   if(NET_AUTO_PAIR || NET_AUTO_DIRECTOR){
     hideStart();
     openNetModal();
+  }
+  /* Прямой вход в мастер соревнования с сайта (кнопка пульта NetcDrone):
+     открываем сетевую панель и мастер, не подключаясь к LAN-релею из HTTPS
+     (браузер блокирует ws:// из https-страницы). */
+  if(NET_QS.has('compsetup') && !NET_RELAY){
+    setTimeout(()=>{ openNetModal(); openCompSetup(); }, 0);
   }
 }
 

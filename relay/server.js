@@ -74,7 +74,7 @@ function stationSortKey(id) {
 }
 const COMP_MAX = 6;                 // одновременно в заезде
 const COMP_STUDENTS_MAX = 64;       // предохранитель для класса
-const COMP_ROSTER_MAX = 120;        // список auth-web для добавления между заездами
+const COMP_ROSTER_MAX = 1500;       // список auth-web для добавления между заездами
 const COMP_CAMERA_PICK_MS = 10000;  // выбор камеры (C) перед отсчётом
 const COMP_COUNTDOWN_MS = 5000;     // общий отсчёт до старта
 const COMP_NAME_MAX = 60;
@@ -2859,7 +2859,9 @@ function welcome(ws, client, room) {
 }
 
 /* ───────────────────────── WebSocket ───────────────────────── */
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+/* 256 КБ: comp_create несёт справочник auth-web целиком (до COMP_ROSTER_MAX
+   учеников; 64 КБ хватало примерно на 900 записей). */
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 });
 
 function makeClient(ws) {
   return {

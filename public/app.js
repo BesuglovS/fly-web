@@ -2793,7 +2793,9 @@ const compSetup = {
 /* Псевдогруппа для участников с учётной записью, но без класса (нет ни одной группы). */
 const COMP_NO_CLASS_ID = '__none__';
 const COMP_NO_CLASS_NAME = 'Без класса';
-const COMP_ROSTER_MAX = 120;
+/* Справочник auth-web передаётся в ссылке релея целиком: школа — это несколько
+   сотен учеников, поэтому запас большой (было 120 и список обрезался). */
+const COMP_ROSTER_MAX = 1500;
 function compGenKey(){
   return 'fly-' + Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 6);
 }
@@ -2851,9 +2853,57 @@ function compSetupInit(){
 function compSetupUserById(id){
   return compSetup.users.find(u => Number(u.id) === Number(id)) || null;
 }
-function compSetupStudentsForGroup(groupId){
-  if(!groupId) return [];
-  if(String(groupId) === COMP_NO_CLASS_ID){
+/* Подгруппа («7 В1», «7 В2») относится к основному классу «7 В»: в
+   соревновании ученики подгрупп показываются и выбираются как ученики
+   основного класса, отдельного пункта «7 В1» в списке классов нет. */
+function compMainClassName(name){
+  const raw = String(name == null ? '' : name).replace(/\s+/g, ' ').trim();
+  if(!raw) return '';
+  const m = /^(\d{1,2})\s*([A-Za-zА-Яа-яЁё])\s*\d+$/.exec(raw);
+  return m ? (m[1] + ' ' + m[2].toUpperCase()) : raw;
+}
+/* Классы для выбора: подгруппы объединены с основным классом. */
+function compSetupClasses(){
+  const byKey = new Map();
+  const nameById = new Map();
+  for(const g of compSetup.groups){
+    const name = String(g.name == null ? '' : g.name).replace(/\s+/g, ' ').trim();
+    if(!name) continue;
+    const key = compMainClassName(name);
+    nameById.set(String(g.id), name);
+    let cls = byKey.get(key);
+    if(!cls){
+      cls = { key, name: key, groupIds: [], baseId: '', count: 0 };
+      byKey.set(key, cls);
+    }
+    cls.groupIds.push(String(g.id));
+    if(!cls.baseId && name === key) cls.baseId = String(g.id);
+  }
+  const usersPerClass = new Map();
+  for(const m of compSetup.memberships){
+    const gid = String(m.group_id);
+    if(!nameById.has(gid)) continue;
+    const key = compMainClassName(nameById.get(gid));
+    if(!byKey.has(key)) continue;
+    if(!usersPerClass.has(key)) usersPerClass.set(key, new Set());
+    usersPerClass.get(key).add(Number(m.user_id));
+  }
+  for(const cls of byKey.values()){
+    const seen = usersPerClass.get(cls.key);
+    cls.count = seen ? seen.size : 0;
+  }
+  return Array.from(byKey.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, 'ru', { numeric: true }));
+}
+function compSetupClassByKey(key){
+  const k = String(key == null ? '' : key);
+  if(!k) return null;
+  return compSetupClasses().find(c => c.key === k) || null;
+}
+function compSetupStudentsForGroup(groupKey){
+  const key = String(groupKey == null ? '' : groupKey);
+  if(!key) return [];
+  if(key === COMP_NO_CLASS_ID){
     const memberIds = new Set(compSetup.memberships.map(m => Number(m.user_id)));
     return compSetup.users
       .filter(u => !memberIds.has(Number(u.id)))
@@ -2865,19 +2915,20 @@ function compSetupStudentsForGroup(groupId){
       }))
       .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   }
-  const g = compSetup.groups.find(x => String(x.id) === String(groupId));
-  const className = g ? g.name : '';
+  const cls = compSetupClassByKey(key);
+  if(!cls) return [];
+  const groupIds = new Set(cls.groupIds);
   const ids = new Set();
   for(const m of compSetup.memberships){
-    if(String(m.group_id) === String(groupId)) ids.add(Number(m.user_id));
+    if(groupIds.has(String(m.group_id))) ids.add(Number(m.user_id));
   }
   return compSetup.users
     .filter(u => ids.has(Number(u.id)))
     .map(u => ({
       id: Number(u.id),
       name: u.display_name || u.login || ('Ученик ' + u.id),
-      groupId: String(groupId),
-      className,
+      groupId: cls.key,
+      className: cls.name,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
 }
@@ -2885,45 +2936,48 @@ function compSetupStudents(){ return compSetupStudentsForGroup(compSetup.groupId
 /* Список auth-web для добавления участников между заездами: передаём состав
    всего загруженного справочника (класс + ученики), а не только выбранных. */
 function compSetupRoster(){
-  const groupNames = new Map(compSetup.groups.map(g => [String(g.id), g.name]));
-  const firstGroupOfUser = new Map();
+  const nameById = new Map(compSetup.groups.map(g => [String(g.id), g.name]));
+  const classOfUser = new Map();
   for(const m of compSetup.memberships){
     const uid = Number(m.user_id);
-    if(!uid || firstGroupOfUser.has(uid)) continue;
-    firstGroupOfUser.set(uid, String(m.group_id));
+    if(!uid || classOfUser.has(uid)) continue;
+    const gid = String(m.group_id);
+    if(!nameById.has(gid)) continue;
+    const cls = compMainClassName(nameById.get(gid));
+    if(cls) classOfUser.set(uid, cls);
   }
   /* Классы выбранных участников идут первыми, чтобы при ограничении списка
      в него точно попали ученики из соревнования. */
   const preferred = new Set();
   for(const rawId of compSetup.present){
     const uid = Number(rawId);
-    preferred.add(firstGroupOfUser.get(uid) || COMP_NO_CLASS_ID);
+    preferred.add(classOfUser.get(uid) || COMP_NO_CLASS_ID);
   }
   const seen = new Set();
   const out = [];
   for(const u of compSetup.users){
     const id = Number(u.id);
     if(!id || seen.has(id)) continue;
-    const gid = firstGroupOfUser.get(id) || COMP_NO_CLASS_ID;
+    const cls = classOfUser.get(id) || '';
     seen.add(id);
     out.push({
       id,
       name: String(u.display_name || u.login || ('Ученик ' + id)).slice(0, 60),
-      className: String((gid !== COMP_NO_CLASS_ID && groupNames.get(gid)) || COMP_NO_CLASS_NAME).slice(0, 60),
-      gid,
+      className: String(cls || COMP_NO_CLASS_NAME).slice(0, 60),
+      cls: cls || COMP_NO_CLASS_ID,
     });
   }
-  out.sort((a, b) => (preferred.has(a.gid) ? 0 : 1) - (preferred.has(b.gid) ? 0 : 1)
-    || a.className.localeCompare(b.className, 'ru')
+  out.sort((a, b) => (preferred.has(a.cls) ? 0 : 1) - (preferred.has(b.cls) ? 0 : 1)
+    || a.className.localeCompare(b.className, 'ru', { numeric: true })
     || a.name.localeCompare(b.name, 'ru'));
-  return out.slice(0, COMP_ROSTER_MAX).map(({ gid, ...row }) => row);
+  return out.slice(0, COMP_ROSTER_MAX).map(({ cls, ...row }) => row);
 }
 function compSetupParticipantMeta(id){
   const known = compSetup.participantMeta.get(Number(id));
   if(known) return known;
-  for(const g of compSetup.groups){
-    const found = compSetupStudentsForGroup(g.id).find(s => s.id === Number(id));
-    if(found) return { groupId: String(g.id), className: g.name };
+  for(const cls of compSetupClasses()){
+    const found = compSetupStudentsForGroup(cls.key).find(s => s.id === Number(id));
+    if(found) return { groupId: cls.key, className: cls.name };
   }
   return { groupId: '', className: COMP_NO_CLASS_NAME };
 }
@@ -2979,8 +3033,8 @@ function compSetupSelectGroup(groupId){
 }
 function compSetupGroupName(){
   if(String(compSetup.groupId) === COMP_NO_CLASS_ID) return COMP_NO_CLASS_NAME;
-  const g = compSetup.groups.find(x => String(x.id) === String(compSetup.groupId));
-  return g ? g.name : '';
+  const cls = compSetupClassByKey(compSetup.groupId);
+  return cls ? cls.name : '';
 }
 function compSetupAdminUrl(payload){
   let base;
@@ -3150,7 +3204,8 @@ function renderCompSetup(){
     return;
   }
   const noClassStudents = compSetupStudentsForGroup(COMP_NO_CLASS_ID);
-  if(!compSetup.groups.length && !noClassStudents.length){
+  const classes = compSetupClasses();
+  if(!classes.length && !noClassStudents.length){
     netStepsEl.innerHTML = '<p class="net-step">В auth-web не найдено ни классов, ни пользователей без класса. Проверьте, что вы вошли как администратор.</p>' +
       '<div class="gp-btns net-row"><button type="button" id="cpReload">🔄 Повторить</button>' +
       '<button type="button" id="cpBack">← Назад</button></div>';
@@ -3164,9 +3219,9 @@ function renderCompSetup(){
   const participants = compSetupParticipants();
   const totalParticipants = participants.length;
   const stationIds = compSetupStationList();
-  const groupOptions = compSetup.groups.map(g =>
-    '<option value="' + escapeHtml(g.id) + '"' + (String(g.id) === String(compSetup.groupId) ? ' selected' : '') + '>' +
-    escapeHtml(g.name) + (g.user_count != null ? ' · ' + g.user_count + ' чел.' : '') + '</option>').join('') +
+  const groupOptions = classes.map(c =>
+    '<option value="' + escapeHtml(c.key) + '"' + (c.key === String(compSetup.groupId) ? ' selected' : '') + '>' +
+    escapeHtml(c.name) + (c.count ? ' · ' + c.count + ' чел.' : '') + '</option>').join('') +
     (noClassStudents.length
       ? '<option value="' + COMP_NO_CLASS_ID + '"' + (String(compSetup.groupId) === COMP_NO_CLASS_ID ? ' selected' : '') + '>' +
         escapeHtml(COMP_NO_CLASS_NAME) + ' · ' + noClassStudents.length + ' чел.</option>'
@@ -3200,6 +3255,7 @@ function renderCompSetup(){
     '<div class="cp-setup">' +
       '<div class="cp-setup-head"><div class="cp-kicker">СОРЕВНОВАНИЕ</div>' +
         '<p class="cp-muted">Выберите класс и отметьте участников. Можно переключить класс и добавить участников из нескольких классов. ' +
+        'Ученики подгрупп (например, 7 В1 и 7 В2) входят в основной класс (7 В) — отдельных подгрупп в списке нет. ' +
         'Ученики с учётной записью, но без класса, доступны в пункте «Без класса». ' +
         'Формат турнира: заезды с отбором, олимпийская сетка 1×1 или накопление очков за несколько раундов.</p>' +
         '<p class="cp-muted">Выбор участников работает без релея. Для заездов запустите relay по инструкции ниже и нажмите «Создать и открыть доску».</p></div>' +
@@ -3363,9 +3419,9 @@ async function compLoadClasses(){
     compSetup.users = Array.isArray(ud.users) ? ud.users : [];
     compSetup.memberships = Array.isArray(md.memberships) ? md.memberships : [];
     compSetup.loaded = true;
-    const first = compSetup.groups[0];
+    const first = compSetupClasses()[0];
     const noClassStudents = compSetupStudentsForGroup(COMP_NO_CLASS_ID);
-    compSetup.groupId = first ? String(first.id) : (noClassStudents.length ? COMP_NO_CLASS_ID : '');
+    compSetup.groupId = first ? first.key : (noClassStudents.length ? COMP_NO_CLASS_ID : '');
     // В начале соревнования участники не отмечены — их выбирает учитель вручную.
     if(!compSetup.title){
       if(first) compSetup.title = 'Соревнование · ' + first.name;
@@ -3445,7 +3501,11 @@ function compCreateFromSite(){
   const groupName = (classNames.length ? classNames.join(' + ') : compSetupGroupName()) || COMP_NO_CLASS_NAME;
   const autoTitle = !compSetup.title || compSetup.title.indexOf('Соревнование · ') === 0;
   const title = (autoTitle ? ('Соревнование · ' + groupName) : compSetup.title).trim().slice(0, 60);
-  const classId = noClassGroup ? '' : (classNames.length > 1 ? 'mixed' : (compSetup.groupId || ''));
+  const classId = noClassGroup
+    ? ''
+    : (classNames.length > 1
+      ? 'mixed'
+      : (((compSetupClassByKey(compSetup.groupId) || {}).baseId) || compSetup.groupId || ''));
   const tracks = (compSetup.format || 'heats') === 'points'
     ? compSetupTrackList()
     : [compSetup.track];

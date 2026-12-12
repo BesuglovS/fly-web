@@ -93,11 +93,14 @@
   Строятся через `buildMetro()` (высокий зал,
   стены/колонны с OBB-коллайдерами, поезда, лифт), `buildSkyport()` (терминал, ангары, вышка, полоса,
   самолёты, багажный транспорт), `buildFoundry()` (ёмкости, печь, мостки,
-  кран, конвейер, роборуки), `buildCity17()` (кварталы, вокзал с поездом,
+  кран, конвейер, роборуки), `buildCity17()` (кварталы, вокзал с поездом и
+  навесом над платформой, бордюры/переходы, припаркованные машины,
   Цитадель `addCombineCitadel`, контрольные посты и силовые ограждения
   `addCombineCheckpoint`/`addCombineFence`) и `buildRavenholm()` (церковь на
   холме `addRavenholmChurch`, кладбище `addRavenholmGraveyard`, дома с
-  двускатными крышами `addRavenholmHouses`, огненные бочки `addFireBarrel`).
+  двускатными крышами и дымом из труб `addRavenholmHouses`, лесопилка
+  `addRavenholmSawmill`, поленницы/телеги/колодец `addRavenholmProps`,
+  огненные бочки `addFireBarrel`; дорога — каменная `makeRavenholmRoadTexture`).
   Атмосфера — `applyLevelAtmosphere(lv)` и
   `LEVEL_ATMOS` (ночной неон/сумерки/цех/оккупированный город/ночная деревня); движущиеся объекты и прожекторы
   обновляет `levelDyn` в общем цикле (`levelDyn = { solids, update(dt) }`),

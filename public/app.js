@@ -8526,6 +8526,39 @@ function makeVillageRoadTexture(){
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   return t;
 }
+function makeRavenholmRoadTexture(){
+  const W = 128, H = 128;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#4a4438'; g.fillRect(0, 0, W, H);
+  /* Неровная каменная кладка: старые булыжники и заплаты. */
+  for(let y = 0; y < H; y += 12){
+    for(let x = (y / 12 % 2) * 6; x < W; x += 13){
+      const shade = 58 + (rnd() * 26 | 0);
+      g.fillStyle = 'rgb(' + shade + ',' + (shade - 3) + ',' + (shade - 10) + ')';
+      g.fillRect(x + 1, y + 1, 11, 10);
+      g.strokeStyle = 'rgba(30,26,20,.32)';
+      g.strokeRect(x + .5, y + .5, 12, 11);
+    }
+  }
+  /* Колеи и грязные разводы. */
+  g.fillStyle = 'rgba(34,29,23,.30)';
+  g.fillRect(W * .22, 0, 11, H);
+  g.fillRect(W * .65, 0, 10, H);
+  g.fillStyle = 'rgba(120,112,92,.12)';
+  for(let i = 0; i < 90; i++){
+    g.fillRect(rnd() * W, rnd() * H, 1 + rnd() * 4, 1 + rnd() * 2);
+  }
+  /* Мох по краям. */
+  g.fillStyle = 'rgba(70,92,48,.16)';
+  for(let i = 0; i < 40; i++){
+    g.fillRect(rnd() * W, rnd() * H, 2 + rnd() * 5, 1 + rnd() * 3);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
 function makePavementTexture(){
   const W = 256, H = 256;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -8802,7 +8835,7 @@ function buildCity(){
   addAmbientDrone(cityPath, { offset:8, height:40, speed:.011, phase:.65, body:0xcfd8e2, led:0xff3b30 }, dyn);
   addBirdFlock(cityPath, { count:6, height:18, spread:4, speed:.02, color:0x3a3f44 }, dyn);
   /* Подвижные препятствия на траектории. */
-  addLoopHazard(cityPath, null, .1375, { kind:'truck', variant:'boxTruck', body:0x2f6fb0, accent:0xe8eef7, speed:.5, phase:.4, travel:4.4 }, dyn, dynSolids);
+  addLoopHazard(cityPath, null, .1375, { kind:'cargo', w:3.2, h:1.6, d:2.4, body:0x2f6fb0, speed:.5, phase:.4, travel:4.4 }, dyn, dynSolids);
   addLoopHazard(cityPath, null, .2875, { kind:'train', len:7, h:2.4, d:2.4, body:0x2f3d49, win:0x9fe8ff, cycle:7, duty:.32, phase:1.1 }, dyn, dynSolids);
   addLoopHazard(cityPath, null, .4375, { kind:'shutter', w:7.6, h:2.8, d:1.0, body:0x4a5560, cycle:5.0, phase:.6 }, dyn, dynSolids);
   addLoopHazard(cityPath, null, .5875, { kind:'drone', speed:.8, phase:.9, body:0xb9c6d2, led:0x00d4ff, travel:5.2, bob:true }, dyn, dynSolids);
@@ -9019,7 +9052,7 @@ function buildVillage(){
   addAmbientDrone(villagePath, { offset:7, height:22, speed:.012, phase:.72, body:0xcfd8e2, led:0x39d353 }, dyn);
   addBirdFlock(villagePath, { count:6, height:12, spread:4, speed:.019, color:0x33383c }, dyn);
   /* Подвижные препятствия на траектории. */
-  addLoopHazard(villagePath, null, .1375, { kind:'truck', variant:'pickup', body:0x6b5a3a, accent:0xc9a227, speed:.42, phase:.2, travel:4.2 }, dyn, dynSolids);
+  addLoopHazard(villagePath, null, .1375, { kind:'log', len:7, body:0x6b5a3a, speed:.42, phase:.2, travel:4.2 }, dyn, dynSolids);
   addLoopHazard(villagePath, null, .2875, { kind:'bag', len:6, body:0x6b7a4a, speed:.4, phase:1.0, travel:4.2 }, dyn, dynSolids);
   addLoopHazard(villagePath, null, .4375, { kind:'shutter', w:7.2, h:2.6, d:1.0, body:0x6b4a2f, cycle:5.6, phase:.7 }, dyn, dynSolids);
   addLoopHazard(villagePath, null, .5875, { kind:'drone', speed:.7, phase:.5, body:0xd6e0ea, led:0xffb03a, travel:4.8, bob:true }, dyn, dynSolids);
@@ -9262,7 +9295,7 @@ function buildQuarry(){
   /* Подвижные препятствия на траектории. */
   addLoopHazard(quarryPath, quarryTerrain, .1375, { kind:'press', w:3.2, h:1.8, d:2.6, body:0x8c8c8c, cycle:5.0, phase:.3, rod:.16 }, dyn, dynSolids);
   addLoopHazard(quarryPath, quarryTerrain, .2875, { kind:'rock', r:1.5, body:0x7c7367, motion:'drop', cycle:5.2, phase:1.6 }, dyn, dynSolids);
-  addLoopHazard(quarryPath, quarryTerrain, .4375, { kind:'truck', variant:'dumpTruck', body:0xd9a62e, accent:0x6b6f75, speed:.45, phase:.7, travel:4.4 }, dyn, dynSolids);
+  addLoopHazard(quarryPath, quarryTerrain, .4375, { kind:'rock', r:1.6, body:0x8a857a, motion:'drop', cycle:5.2, phase:.7 }, dyn, dynSolids);
   addLoopHazard(quarryPath, quarryTerrain, .5875, { kind:'train', len:7, h:2.4, d:2.4, body:0x5a4a3a, win:0xffb03a, cycle:7, duty:.32, phase:2.2 }, dyn, dynSolids);
   addLoopHazard(quarryPath, quarryTerrain, .7375, { kind:'hook', len:3.4, body:0x8c8c8c, speed:.46, phase:1.1, amp:.95 }, dyn, dynSolids);
   addLoopHazard(quarryPath, quarryTerrain, .8875, { kind:'cargo', w:3.2, h:1.6, d:2.4, body:0x8a7a5a, speed:.48, phase:3.0, travel:4.2 }, dyn, dynSolids);
@@ -9470,7 +9503,7 @@ function buildPort(){
   addLoopHazard(portPath, null, .2875, { kind:'train', len:8, h:2.6, d:2.6, body:0x5a3328, win:0xffb03a, cycle:7.5, duty:.3, phase:1.4 }, dyn, dynSolids);
   addLoopHazard(portPath, null, .4375, { kind:'hook', len:3.4, body:0xd9a62e, speed:.5, phase:2.3, amp:.95 }, dyn, dynSolids);
   addLoopHazard(portPath, null, .5875, { kind:'shutter', w:7.6, h:2.8, d:1.0, body:0x4a5560, cycle:5.2, phase:.8 }, dyn, dynSolids);
-  addLoopHazard(portPath, null, .7375, { kind:'truck', variant:'boxTruck', body:0xa83a3a, accent:0x3b9dff, speed:.5, phase:3.2, travel:4.4 }, dyn, dynSolids);
+  addLoopHazard(portPath, null, .7375, { kind:'cargo', w:3.4, h:2.2, d:2.6, body:0xa83a3a, speed:.5, phase:3.2, travel:4.4 }, dyn, dynSolids);
   addLoopHazard(portPath, null, .8875, { kind:'drone', speed:.8, phase:.6, body:0xcfd8e2, led:0xffb03a, travel:5.0, bob:true }, dyn, dynSolids);
   levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
@@ -9603,7 +9636,7 @@ function buildAlpine(){
     addWindsock(wx, alpineTerrain(wx, wz), wz, { yaw:.4, phase:wp }, dyn);
   }
   /* Подвижные препятствия на траектории. */
-  addLoopHazard(alpinePath, alpineTerrain, .1375, { kind:'truck', variant:'snowcat', body:0xdbe6ee, accent:0x4a6a86, speed:.4, phase:.3, travel:4.2 }, dyn, dynSolids);
+  addLoopHazard(alpinePath, alpineTerrain, .1375, { kind:'log', len:7, body:0x8a6a4a, speed:.4, phase:.3, travel:4.2 }, dyn, dynSolids);
   addLoopHazard(alpinePath, alpineTerrain, .2875, { kind:'rock', r:1.4, body:0xdfe8ef, motion:'drop', cycle:5.4, phase:1.5 }, dyn, dynSolids);
   addLoopHazard(alpinePath, alpineTerrain, .4375, { kind:'shutter', w:7.6, h:2.8, d:1.0, body:0x8a6a4a, cycle:5.2, phase:.9 }, dyn, dynSolids);
   addLoopHazard(alpinePath, alpineTerrain, .5875, { kind:'drone', speed:.7, phase:.4, body:0xd6e0ea, led:0x00d4ff, travel:4.8, bob:true }, dyn, dynSolids);
@@ -11713,6 +11746,7 @@ function addRavenholmHouses(pathFn, pts, opts){
   const windowMat = opts.windowMat || new THREE.MeshBasicMaterial({ color:0xffb45a });
   const darkWindow = new THREE.MeshBasicMaterial({ color:0x17110c });
   const placed = [];
+  const chimneys = [];
   const count = opts.count || 44;
   const centre = opts.centre || { x:0, z:18, r:47 };
   for(let i = 0; i < count; i++){
@@ -11724,6 +11758,7 @@ function addRavenholmHouses(pathFn, pts, opts){
     const x = p.x + nx * off + tg.x * (rnd() - .5) * 6;
     const z = p.z + nz * off + tg.z * (rnd() - .5) * 6;
     if(Math.hypot(x - centre.x, z - centre.z) < centre.r) continue;
+    if(opts.blocked && opts.blocked(x, z)) continue;
     const w = 5.5 + rnd() * 4.5, d = 6 + rnd() * 5.5, h = 3.2 + rnd() * 3.6;
     if(distToRoad(pts, x, z) < Math.hypot(w, d) * .5 + (opts.clear || 9)) continue;
     if(placed.some(o => Math.hypot(x - o.x, z - o.z) < o.r + Math.hypot(w, d) * .5 + 2)) continue;
@@ -11737,9 +11772,16 @@ function addRavenholmHouses(pathFn, pts, opts){
     const roof = new THREE.Mesh(makeGableRoofGeo(w * 1.16, d * 1.14, roofH), roofMats[(rnd() * roofMats.length) | 0]);
     roof.position.y = h; roof.castShadow = true; grp.add(roof);
     if(rnd() < .8){
+      const lx = w * .25, lz = -d * .2;
       const chim = new THREE.Mesh(new THREE.BoxGeometry(.6, 2.0, .6), brickMat);
-      chim.position.set(w * .25, h + roofH * .72, -d * .2);
+      chim.position.set(lx, h + roofH * .72, lz);
       chim.castShadow = true; grp.add(chim);
+      const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
+      chimneys.push({
+        x: x + lx * cyaw + lz * syaw,
+        y: h + roofH * .72 + 1.0,
+        z: z - lx * syaw + lz * cyaw,
+      });
     }
     for(const wx of [-w * .23, w * .23]){
       const win = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.35), rnd() < .72 ? windowMat : darkWindow);
@@ -11751,6 +11793,7 @@ function addRavenholmHouses(pathFn, pts, opts){
     addSolid(x, (h + roofH) / 2, z, w, h + roofH, d, yaw);
     placed.push({ x, z, r:Math.hypot(w, d) * .5 + 3 });
   }
+  return chimneys;
 }
 
 /* Церковь на холме в центре Равенхольма. */
@@ -11920,6 +11963,191 @@ function addRavenholmFences(pathFn, pts){
   mkInst(railGeo, rails, false);
 }
 
+/* Лесопилка Равенхольма: сарай с открытым фронтоном и дисковой пилой. */
+function addRavenholmSawmill(x, z, yaw, dyn){
+  const grp = new THREE.Group();
+  grp.position.set(x, 0, z);
+  grp.rotation.y = yaw;
+  const wood = new THREE.MeshStandardMaterial({ color:0x7a6650, roughness:.96 });
+  const woodDark = new THREE.MeshStandardMaterial({ color:0x3f342a, roughness:1 });
+  const roofMat = new THREE.MeshStandardMaterial({ color:0x3a3028, roughness:1 });
+  const bladeMat = new THREE.MeshStandardMaterial({ color:0xb9c4ce, roughness:.3, metalness:.75 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(14, 5.5, 9), wood);
+  body.position.y = 2.75; body.castShadow = true; body.receiveShadow = true; grp.add(body);
+  const roof = new THREE.Mesh(makeGableRoofGeo(16, 10, 3.6), roofMat);
+  roof.position.y = 5.5; roof.castShadow = true; grp.add(roof);
+  /* Тёмный проём и вывеска. */
+  const opening = new THREE.Mesh(new THREE.PlaneGeometry(7, 3.2),
+    new THREE.MeshStandardMaterial({ color:0x120e0b, roughness:1 }));
+  opening.position.set(0, 1.9, 4.52); grp.add(opening);
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 1.3),
+    new THREE.MeshBasicMaterial({
+      map:makeTextTexture('ПИЛОРАМА', 256, 64, '#1a120c', '#ffb45a', 'bold 44px sans-serif'),
+      transparent:true, side:THREE.DoubleSide,
+    }));
+  sign.position.set(0, 6.8, 5.06); grp.add(sign);
+  /* Вращающаяся пила перед проёмом. */
+  const spin = new THREE.Group();
+  spin.position.set(2.8, 2.6, 4.85);
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.5, .12, 20), bladeMat);
+  disc.rotation.x = Math.PI / 2; disc.castShadow = true; spin.add(disc);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(.2, .2, .28, 10), woodDark);
+  hub.rotation.x = Math.PI / 2; spin.add(hub);
+  for(let i = 0; i < 12; i++){
+    const tooth = new THREE.Mesh(new THREE.BoxGeometry(.2, .18, .13), bladeMat);
+    const a = i / 12 * Math.PI * 2;
+    tooth.position.set(Math.cos(a) * 1.56, Math.sin(a) * 1.56, 0);
+    tooth.rotation.z = a; spin.add(tooth);
+  }
+  grp.add(spin);
+  /* Штабель брёвен и опилки. */
+  for(let i = 0; i < 5; i++){
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(.34, .34, 6, 8), woodDark);
+    log.rotation.z = Math.PI / 2;
+    log.position.set(-4.4 + (i % 2) * .2, .34 + ((i / 2) | 0) * .62, 1.8 + (i % 2) * .5);
+    log.castShadow = true; grp.add(log);
+  }
+  const dust = new THREE.Mesh(new THREE.ConeGeometry(1.2, .5, 12),
+    new THREE.MeshStandardMaterial({ color:0xc9a86a, roughness:1 }));
+  dust.position.set(2.8, .25, 3.0); grp.add(dust);
+  /* Тёплый свет из проёма: пилорама работает даже ночью. */
+  const workLight = new THREE.PointLight(0xffa54a, 1.5, 20, 1.6);
+  workLight.position.set(0, 3.0, 3.7); grp.add(workLight);
+  levelRoot.add(grp);
+  addSolid(x, 2.75, z, 14, 5.5, 9, yaw);
+  if(dyn) dyn.push((t)=>{ spin.rotation.z = t * 5.5; });
+}
+
+/* Колодец, поленницы и старые телеги вдоль деревенской дороги. */
+function addRavenholmProps(pathFn, pts){
+  const wood = new THREE.MeshStandardMaterial({ color:0x5a4632, roughness:1 });
+  const stone = new THREE.MeshStandardMaterial({ color:0x77746a, roughness:.98 });
+  const spots = [[.07, -1], [.21, 1], [.36, -1], [.58, 1], [.77, -1], [.91, 1]];
+  for(const [u, side] of spots){
+    const p = pathFn(u), tg = loopTangent(pathFn, u);
+    const x = p.x + tg.z * side * 10.6, z = p.z - tg.x * side * 10.6;
+    if(distToRoad(pts, x, z) < 9.5) continue;
+    const grp = new THREE.Group();
+    grp.position.set(x, 0, z);
+    grp.rotation.y = Math.atan2(tg.x, tg.z);
+    for(let layer = 0; layer < 3; layer++){
+      for(let k = 0; k < 2; k++){
+        const log = new THREE.Mesh(new THREE.CylinderGeometry(.2, .2, 2.6, 7), wood);
+        log.rotation.z = Math.PI / 2;
+        log.position.set(0, .22 + layer * .4, (k - .5) * .46);
+        log.castShadow = true; grp.add(log);
+      }
+    }
+    levelRoot.add(grp);
+  }
+  /* Телеги у домов. */
+  for(const [u, side] of [[.33, -1], [.70, 1]]){
+    const p = pathFn(u), tg = loopTangent(pathFn, u);
+    const x = p.x + tg.z * side * 9.8, z = p.z - tg.x * side * 9.8;
+    const yaw = Math.atan2(tg.x, tg.z) + (side > 0 ? Math.PI : 0);
+    const v = makeVehicle('cart', { color:0x4a3a2c, accent:0x2a211b, detail:false, shadow:true });
+    v.grp.position.set(x, .04, z);
+    v.grp.rotation.y = yaw;
+    levelRoot.add(v.grp);
+    addSolid(x, .04 + v.dims.h / 2, z, v.dims.w, v.dims.h, v.dims.len, yaw);
+  }
+  /* Колодец у южной петли. */
+  const wp = pathFn(.55), wtg = loopTangent(pathFn, .55);
+  const wx = wp.x + wtg.z * 11.2, wz = wp.z - wtg.x * 11.2;
+  const well = new THREE.Group();
+  well.position.set(wx, 0, wz);
+  const ring = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.55, 1.0, 14), stone);
+  ring.position.y = .5; ring.castShadow = true; well.add(ring);
+  for(const sx of [-1, 1]){
+    const post = new THREE.Mesh(new THREE.BoxGeometry(.16, 2.6, .16), wood);
+    post.position.set(sx * 1.15, 1.3, 0); post.castShadow = true; well.add(post);
+  }
+  const wellRoof = new THREE.Mesh(makeGableRoofGeo(3.1, 2.2, 1.2),
+    new THREE.MeshStandardMaterial({ color:0x3a3028, roughness:1 }));
+  wellRoof.position.y = 2.5; wellRoof.castShadow = true; well.add(wellRoof);
+  levelRoot.add(well);
+  addSolid(wx, .5, wz, 2.9, 1.0, 2.9);
+}
+
+/* Городские бордюры вдоль дороги: узкие бетонные полосы по краям. */
+function addRoadCurbs(pathFn, opts){
+  opts = opts || {};
+  const n = opts.segments || 150;
+  const off = opts.offset || 5.45;
+  const curbMat = new THREE.MeshStandardMaterial({
+    color:opts.color || 0x8d96a0, roughness:.92,
+  });
+  const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), curbMat, n * 2);
+  inst.receiveShadow = true;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+  let k = 0;
+  for(let i = 0; i < n; i++){
+    const t = (i + .5) / n;
+    const p = pathFn(t), tg = loopTangent(pathFn, t);
+    const pa = pathFn(t - .4 / n), pb = pathFn(t + .4 / n);
+    const len = Math.hypot(pb.x - pa.x, pb.z - pa.z) * 1.04;
+    const yaw = Math.atan2(tg.x, tg.z);
+    q.setFromAxisAngle(Y_AXIS, yaw);
+    for(const side of [-1, 1]){
+      const x = p.x + tg.z * side * off, z = p.z - tg.x * side * off;
+      tr.set(x, opts.y != null ? opts.y : .11, z);
+      sc.set(opts.w || .22, opts.h || .16, Math.max(.4, len));
+      m.compose(tr, q, sc); inst.setMatrixAt(k++, m);
+    }
+  }
+  inst.count = k; inst.instanceMatrix.needsUpdate = true;
+  levelRoot.add(inst);
+}
+
+/* Пешеходные переходы: белые полосы поперёк дороги. */
+function addCrosswalks(pathFn, tList){
+  const stripes = 6;
+  const inst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshStandardMaterial({ color:0xd9e0e6, roughness:.78 }),
+    tList.length * stripes
+  );
+  inst.receiveShadow = true;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+  let k = 0;
+  for(const t of tList){
+    const p = pathFn(t), tg = loopTangent(pathFn, t);
+    const yaw = Math.atan2(tg.x, tg.z);
+    q.setFromAxisAngle(Y_AXIS, yaw);
+    for(let s = 0; s < stripes; s++){
+      const along = (s - (stripes - 1) / 2) * 1.25;
+      tr.set(p.x + tg.x * along, .137, p.z + tg.z * along);
+      /* local X — поперёк дороги, local Z — вдоль неё. */
+      sc.set(9.8, .02, .58);
+      m.compose(tr, q, sc); inst.setMatrixAt(k++, m);
+    }
+  }
+  inst.instanceMatrix.needsUpdate = true;
+  levelRoot.add(inst);
+}
+
+/* Припаркованные у тротуара машины: стоят на земле, а не висят в воздухе. */
+function addParkedCars(pathFn, list){
+  for(const item of list){
+    const p = pathFn(item.t), tg = loopTangent(pathFn, item.t);
+    const off = item.off || 6.75;
+    const side = item.side || 1;
+    const x = p.x + tg.z * side * off;
+    const z = p.z - tg.x * side * off;
+    const yaw = Math.atan2(tg.x, tg.z) + (item.dir ? Math.PI : 0) + (rnd() - .5) * .06;
+    const v = makeVehicle(item.type || 'car', {
+      color:item.color || 0x4a5360,
+      accent:item.accent || 0x2b323a,
+      detail:!!item.detail,
+      shadow:true,
+    });
+    v.grp.position.set(x, .14, z);
+    v.grp.rotation.y = yaw;
+    levelRoot.add(v.grp);
+    addSolid(x, .14 + v.dims.h / 2, z, v.dims.w, v.dims.h, v.dims.len, yaw);
+  }
+}
+
 function buildCity17(){
   seed = 170017;
   const pts = trackLoopPoints(city17Path, 220);
@@ -11934,6 +12162,8 @@ function buildCity17(){
   buildLoopRoad(city17Path, 7.4, .08, 0x626b76, null, 0);
   buildLoopRoad(city17Path, 5.2, .12, 0x3b434d, makeCityRoadTexture(), .4);
   buildLoopStartArch(city17Path, null, 0x2b333d);
+  addRoadCurbs(city17Path);
+  addCrosswalks(city17Path, [.06, .31, .56, .81]);
 
   const dyn = [], dynSolids = [];
   /* Центральная площадь под двумя проходами трассы. */
@@ -11959,6 +12189,16 @@ function buildCity17(){
     },
   });
   buildCityLamps(city17Path, 30, { head:0xbfe6ff, pole:0x2b333c });
+  addParkedCars(city17Path, [
+    { t:.04, side: 1, type:'car',      color:0x3e4852 },
+    { t:.15, side:-1, type:'van',      color:0x4a5360, dir:true },
+    { t:.27, side: 1, type:'boxTruck', color:0x39434f },
+    { t:.39, side:-1, type:'car',      color:0x55606c, dir:true },
+    { t:.51, side: 1, type:'car',      color:0x2f3742 },
+    { t:.63, side:-1, type:'van',      color:0x46505c, dir:true },
+    { t:.75, side: 1, type:'boxTruck', color:0x3e4852 },
+    { t:.87, side:-1, type:'car',      color:0x4a5360, dir:true },
+  ]);
 
   /* Вокзал, платформа и железная дорога. */
   const stationMat = new THREE.MeshStandardMaterial({ color:0x7a838e, roughness:.85 });
@@ -11974,6 +12214,17 @@ function buildCity17(){
   stationRoof.position.set(0, 14.3, 172); levelRoot.add(stationRoof);
   const platform = new THREE.Mesh(new THREE.BoxGeometry(92, .45, 6), new THREE.MeshStandardMaterial({ color:0x8a949f, roughness:.9 }));
   platform.position.set(0, .22, 150); levelRoot.add(platform);
+  /* Навес над платформой на тонких колоннах. */
+  const canopyMat = new THREE.MeshStandardMaterial({ color:0x3c4652, roughness:.8, metalness:.25 });
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(90, .35, 7.2), canopyMat);
+  canopy.position.set(0, 7.4, 150); canopy.castShadow = true; levelRoot.add(canopy);
+  for(let i = 0; i < 9; i++){
+    const cx = -40 + i * 10;
+    for(const cz of [146.8, 153.2]){
+      const col = new THREE.Mesh(new THREE.BoxGeometry(.38, 7.2, .38), canopyMat);
+      col.position.set(cx, 3.6, cz); col.castShadow = true; levelRoot.add(col);
+    }
+  }
   for(const zz of [129.4, 133.6]){
     const rail = new THREE.Mesh(new THREE.BoxGeometry(300, .12, .16), new THREE.MeshStandardMaterial({ color:0x8d96a0, metalness:.6, roughness:.4 }));
     rail.position.set(0, .18, zz); levelRoot.add(rail);
@@ -12010,7 +12261,7 @@ function buildCity17(){
   /* Подвижные помехи на трассе. */
   const c17h = compactCity17Heights40();
   const c17At = (u)=>c17h[Math.min(39, Math.max(0, Math.round(u * 40)))];
-  addCrossingHazard(city17Path, .18, c17At(.18), { span:24, travel:8, kind:'truck', variant:'boxTruck', body:0x46505c, accent:0x9fe8ff, speed:.42, phase:.4, supportH:c17At(.18) + 3.6 }, dyn, dynSolids);
+  addCrossingHazard(city17Path, .18, c17At(.18), { span:24, travel:8, kind:'cargo', w:3.2, h:1.8, d:2.4, body:0x46505c, speed:.42, phase:.4, supportH:c17At(.18) + 3.6 }, dyn, dynSolids);
   addCrossingHazard(city17Path, .31, c17At(.31), { span:24, kind:'shutter', w:8.2, h:3.0, d:1.0, body:0x323b45, beacon:0x63d4ff, cycle:5.4, phase:.8, supportH:c17At(.31) + 3.6 }, dyn, dynSolids);
   addCrossingHazard(city17Path, .44, c17At(.44), { span:24, kind:'train', len:8, h:2.5, d:2.4, body:0x2f3d49, win:0x9fe8ff, cycle:7.2, phase:1.1, supportH:c17At(.44) + 3.6 }, dyn, dynSolids);
   addCrossingHazard(city17Path, .56, c17At(.56), { span:24, travel:8, kind:'cargo', body:0x46525e, speed:.48, phase:2.2, supportH:c17At(.56) + 3.6 }, dyn, dynSolids);
@@ -12040,21 +12291,39 @@ function buildRavenholm(){
   ground.rotation.x = -Math.PI / 2; ground.position.y = .03;
   ground.receiveShadow = true; levelRoot.add(ground);
   buildLoopRoad(ravenholmPath, 6.6, .08, 0x50483d, null, 0);
-  buildLoopRoad(ravenholmPath, 4.8, .12, 0x3d382f, makeVillageRoadTexture(), .4);
+  buildLoopRoad(ravenholmPath, 4.8, .12, 0xffffff, makeRavenholmRoadTexture(), .4);
   buildLoopStartArch(ravenholmPath, null, 0x4a3c30);
 
   const dyn = [], dynSolids = [];
   addRavenholmChurch(0, 18, dyn);
   addRavenholmGraveyard(0, 18, dyn);
   const windowMat = new THREE.MeshBasicMaterial({ color:0xffb45a });
-  addRavenholmHouses(ravenholmPath, pts, { count:46, windowMat });
+  /* Место лесопилки резервируем до расстановки домов. */
+  const smT = .46, smSide = 1;
+  const smP = ravenholmPath(smT), smTg = loopTangent(ravenholmPath, smT);
+  const smX = smP.x + smTg.z * smSide * 20, smZ = smP.z - smTg.x * smSide * 20;
+  const smYaw = Math.atan2(-smTg.z * smSide, smTg.x * smSide);
+  const chimneys = addRavenholmHouses(ravenholmPath, pts, {
+    count:46, windowMat,
+    blocked:(x, z)=>Math.hypot(x - smX, z - smZ) < 16,
+  });
+  addRavenholmSawmill(smX, smZ, smYaw, dyn);
   addRavenholmFences(ravenholmPath, pts);
+  addRavenholmProps(ravenholmPath, pts);
   buildCityLamps(ravenholmPath, 16, { head:0xffb45a, pole:0x241f1b });
   buildScatterTrees(pts, 48, {
     rMin:52, rMax:205, roadClear:15,
     leafA:0x2a3028, leafB:0x20271f, trunkColor:0x3a3028,
     leafR:1.2, leafH:1.9,
   });
+
+  /* Дым из труб: деревня живая, а не декорация. */
+  const smokeStep = Math.max(1, Math.floor(chimneys.length / 5));
+  for(let i = 0, n = 0; i < chimneys.length && n < 5; i += smokeStep, n++){
+    const c = chimneys[i];
+    addSteamPlume(c.x, c.y, c.z,
+      { height:4.5, size:.55, count:6, rate:.18, drift:1.4, color:0x8a8a86, opacity:.10 }, dyn);
+  }
 
   /* Луна и холодный свет над деревней. */
   const moon = new THREE.Mesh(new THREE.SphereGeometry(15, 18, 14),
@@ -12090,7 +12359,7 @@ function buildRavenholm(){
   const rhAt = (u)=>rh[Math.min(39, Math.max(0, Math.round(u * 40)))];
   addCrossingHazard(ravenholmPath, .14, rhAt(.14), { span:20, travel:5.0, kind:'saw', len:4.2, speed:.5, phase:.4, body:0x4a3a30, supportH:rhAt(.14) + 3.6 }, dyn, dynSolids);
   addCrossingHazard(ravenholmPath, .29, rhAt(.29), { span:20, travel:5.0, kind:'log', len:7, body:0x4a3a2c, speed:.42, phase:1.2, supportH:rhAt(.29) + 3.6 }, dyn, dynSolids);
-  addCrossingHazard(ravenholmPath, .44, rhAt(.44), { span:20, travel:5.0, kind:'truck', variant:'pickup', body:0x4a4238, accent:0x2a211b, speed:.4, phase:2.0, supportH:rhAt(.44) + 3.6 }, dyn, dynSolids);
+  addCrossingHazard(ravenholmPath, .44, rhAt(.44), { span:20, travel:5.0, kind:'log', len:6.5, body:0x4a3a2c, speed:.4, phase:2.0, supportH:rhAt(.44) + 3.6 }, dyn, dynSolids);
   addCrossingHazard(ravenholmPath, .59, rhAt(.59), { span:20, kind:'shutter', w:8.0, h:3.0, d:.8, body:0x4a3a30, beacon:0xff9a3c, cycle:5.6, phase:.7, supportH:rhAt(.59) + 3.6 }, dyn, dynSolids);
   addCrossingHazard(ravenholmPath, .74, rhAt(.74), { span:20, kind:'hook', len:3.2, body:0x5a3d26, speed:.44, phase:2.8, amp:.85, supportH:rhAt(.74) + 3.6 }, dyn, dynSolids);
   addCrossingHazard(ravenholmPath, .89, rhAt(.89), { span:20, travel:5.0, kind:'cargo', body:0x4a3a30, speed:.46, phase:3.6, supportH:rhAt(.89) + 3.6 }, dyn, dynSolids);

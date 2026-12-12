@@ -13163,7 +13163,7 @@ function buildRavenholm(){
     closestSportT(RAVENHOLM_SPORT, -35, -20),
     closestSportT(RAVENHOLM_SPORT, -65, 30),
   ], { frame:0x4a3a2c, wood:true });
-  addSportSignPerp(RAVENHOLM_SPORT, .85, '↺ РАЗВОРОТ', '#ff5a3c', { dy:5.2 });
+  addSportSignPerp(RAVENHOLM_SPORT, .775, '↺ РАЗВОРОТ', '#ff5a3c', { dy:5.2 });
   addSportSign(RAVENHOLM_SPORT, closestSportT(RAVENHOLM_SPORT, -90, 60), 'СПИРАЛЬ ↑', '#ffb45a', -1);
   addSportSign(RAVENHOLM_SPORT, cubeT, 'КУБ', '#9fe8ff', 1);
 

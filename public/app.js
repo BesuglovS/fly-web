@@ -9850,12 +9850,12 @@ const CITY17_GATE_GROUPS = [
   { kind:'uturn', ts:[.076, .083] },
   { kind:'uturn', ts:[.177, .183] },
   { kind:'uturn', ts:[.837, .892] },
-  { kind:'vert',  ts:[.481, .554] },
-  { kind:'vert',  ts:[.492, .566] },
+  { kind:'vert',  ts:[.481, .554], beams:false },
+  { kind:'vert',  ts:[.492, .566], beams:false },
   { kind:'vert',  ts:[.099, .163] },
   { kind:'right', ts:[.070, .093] },
   { kind:'right', ts:[.256, .269] },
-  { kind:'hspiral', ts:[.505, .535, .580] },
+  { kind:'hspiral', ts:[.505, .535, .580], beams:false },
   { kind:'vspiral', ts:[.110, .130, .150] },
 ];
 const CITY17_GATE_COLORS = {
@@ -9907,6 +9907,7 @@ function addCity17GateRig(){
     );
   };
   for(const g of CITY17_GATE_GROUPS){
+    if(g.beams === false) continue;
     const mat = mats[g.kind];
     if(!mat) continue;
     if(g.kind === 'uturn'){
@@ -12420,6 +12421,9 @@ function addSportSpiralRig(cx, cz, r, y0, y1, theme, dyn){
   const mast = new THREE.Mesh(new THREE.CylinderGeometry(.55, .9, mastH, 8), frameMat);
   mast.position.set(cx, mastH / 2, cz); mast.castShadow = true; levelRoot.add(mast);
   addSolid(cx, mastH / 2, cz, 1.4, mastH, 1.4);
+  /* Синие линии спиралей можно спутать с траекторией — для Сити-17
+     оставляем только мачту, без колец и спиральной направляющей. */
+  if(theme.lines === false) return;
   const ringMat = new THREE.MeshBasicMaterial({
     color:theme.edge, transparent:true, opacity:.55, depthWrite:false,
   });
@@ -13003,8 +13007,8 @@ function buildCity17(){
   /* Спортивные элементы: куб, спирали, разворот, опоры верхнего яруса. */
   const cubeT = closestSportT(CITY17_SPORT, 0, 40);
   addSportCube(CITY17_SPORT, cubeT, 16, { frame:0x2a333c, edge:0x63d4ff, face:0x1e6a8a }, dyn);
-  addSportSpiralRig(-100, 55, 14, 8, 27, { frame:0x2b333c, edge:0x63d4ff }, dyn);
-  addSportSpiralRig(100, 0, 16, 27, 7, { frame:0x2b333c, edge:0x63d4ff }, dyn);
+  addSportSpiralRig(-100, 55, 14, 8, 27, { frame:0x2b333c, edge:0x63d4ff, lines:false }, dyn);
+  addSportSpiralRig(100, 0, 16, 27, 7, { frame:0x2b333c, edge:0x63d4ff, lines:false }, dyn);
   addSportSupports(CITY17_SPORT, [
     closestSportT(CITY17_SPORT, -40, 70),
     closestSportT(CITY17_SPORT, 20, 60),

@@ -9921,7 +9921,10 @@ function addCity17GateRig(){
       for(let i = 0; i < g.ts.length - 1; i++){
         beam(top(g.ts[i]), top(g.ts[i + 1]), mat, .14);
       }
-      beam(top(g.ts[g.ts.length - 1]), top(g.ts[0]), mat, .11);
+      /* Жёлтый треугольник у 28–30 ворот не замыкаем. */
+      if(g.kind !== 'hspiral'){
+        beam(top(g.ts[g.ts.length - 1]), top(g.ts[0]), mat, .11);
+      }
     }
   }
 }
@@ -11137,19 +11140,16 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
       const k = u < 1 ? u : 2 - u;
       car.position.x = -travel + 2 * travel * k;
     } else if(motion === 'pass'){
-      const cycle = opts.cycle || 6.5, duty = opts.duty || .34;
+      /* Без телепорта: объект плавно едет туда и обратно, не исчезая
+         и не появляясь в поле зрения игрока. */
+      const cycle = opts.cycle || 6.5;
       const u = (((tsec + phase) / cycle) % 1 + 1) % 1;
       const half = span/2 + size[0] / 2;
-      if(u < duty){
-        car.visible = true; car.position.y = 0;
-        car.position.x = -half + (u / duty) * (2 * half);
-      } else {
-        /* Ждём у конца балки, а не появляемся из ниоткуда. */
-        car.visible = true; car.position.y = 0;
-        car.position.x = -half;
-      }
-      const warn = u > .82 || u < .04;
-      warnMat.color.setHex(warn && Math.sin(tsec * 18) > 0 ? 0xff3b30 : 0x3a1512);
+      const k = .5 - .5 * Math.cos(u * Math.PI * 2);
+      car.visible = true; car.position.y = 0;
+      car.position.x = -half + k * 2 * half;
+      const warn = k < .10 || k > .90;
+      if(warnMat) warnMat.color.setHex(warn && Math.sin(tsec * 18) > 0 ? 0xff3b30 : 0x3a1512);
     } else if(motion === 'drop'){
       const cycle = opts.cycle || 5.2;
       const u = (((tsec + phase) / cycle) % 1 + 1) % 1;
@@ -12898,7 +12898,7 @@ function buildCity17(){
   buildLoopRoad(city17Path, 7.4, .08, 0x626b76, null, 0);
   buildLoopRoad(city17Path, 5.2, .12, 0x3b434d, makeCityRoadTexture(), .4);
   buildSportStartArch(CITY17_SPORT, 0x2b333d, 'metal');
-  addSportLine(CITY17_SPORT, 0x63d4ff);
+  addSportLine(CITY17_SPORT, 0xd6b8ff);
   addRoadCurbs(city17Path);
   addCrosswalks(city17Path, [.12, .38, .64, .88]);
 
@@ -13020,6 +13020,7 @@ function buildCity17(){
   addSportSign(CITY17_SPORT, .2625, '↰ 90°', '#39d353', 1);
   addSportSign(CITY17_SPORT, .5425, 'СПИРАЛЬ ↻', '#ffd23f', -1);
   addSportSign(CITY17_SPORT, .130, 'СПИРАЛЬ ↺', '#b57bff', 1);
+  addSportSign(CITY17_SPORT, .742, '↺ РАЗВОРОТ', '#ff5a3c', 1);
   addSportSign(CITY17_SPORT, cubeT, 'КУБ', '#ff7a2f', 1);
   addCity17GateRig();
 

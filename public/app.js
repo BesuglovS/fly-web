@@ -7057,7 +7057,7 @@ compInitUi();
    Камеры
    ============================================================ */
 const CAM_MODES = ['Погоня', 'Сверху', 'Фиксированная', 'От 1-го лица'];
-let camMode = 0;
+let camMode = 3;   /* по умолчанию — вид от 1-го лица (FPV) */
 function cycleCamera(){
   camMode = (camMode+1) % CAM_MODES.length;
   updateCamBtn();

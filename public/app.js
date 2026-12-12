@@ -12724,6 +12724,41 @@ function addCanalBranch(dyn){
   }
 }
 
+/* Туннель в самом канале: вода проходит сквозь бетонный портал.
+   Это локация, а не ворота; трасса сюда не заходит, поэтому ничего не перекрывает. */
+function addCanalTunnel(dyn){
+  const cx = -155, z0 = -100, z1 = -60, len = z1 - z0, zc = (z0 + z1) / 2;
+  const mat = new THREE.MeshStandardMaterial({ color:0x56616b, roughness:.92 });
+  for(const sx of [-1, 1]){
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(1.2, 8, len), mat);
+    wall.position.set(cx + sx * 9.2, 4, zc); wall.castShadow = true; wall.receiveShadow = true; levelRoot.add(wall);
+  }
+  const ceiling = new THREE.Mesh(new THREE.BoxGeometry(19.6, .7, len), mat);
+  ceiling.position.set(cx, 8.15, zc); ceiling.castShadow = true; levelRoot.add(ceiling);
+  const lightMat = new THREE.MeshBasicMaterial({ color:0x9fe8ff });
+  for(const zz of [z0 + 8, zc, z1 - 8]){
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(.25, .18, 6), lightMat);
+    strip.position.set(cx, 7.65, zz); levelRoot.add(strip);
+  }
+  for(const zz of [z0, z1]){
+    for(const sx of [-1, 1]){
+      const post = new THREE.Mesh(new THREE.BoxGeometry(.9, 8.8, .9), mat);
+      post.position.set(cx + sx * 9.2, 4.4, zz); post.castShadow = true; levelRoot.add(post);
+    }
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(20.0, 1.0, .9), mat);
+    lintel.position.set(cx, 8.9, zz); lintel.castShadow = true; levelRoot.add(lintel);
+  }
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(12, 2.4),
+    new THREE.MeshBasicMaterial({
+      map:makeTextTexture('КАНАЛ · C17', 512, 96, '#0b131c', '#9fe8ff', 'bold 58px sans-serif'),
+      transparent:true, side:THREE.DoubleSide,
+    }));
+  sign.position.set(cx, 10.2, z1 + .5); levelRoot.add(sign);
+  if(dyn){
+    dyn.push((t)=>{ lightMat.color.setHSL(.55, .8, .55 + .12 * Math.sin(t * 2.2)); });
+  }
+}
+
 /* Здание с туннелем: путь проходит сквозь дом, как через портал. */
 function addBuildingTunnel(sport, t0, t1){
   addTunnelAlongPath(sport, t0, t1, { width:11, height:7.4, segments:8, color:0x5a636e, light:0xfff0b8 });
@@ -12902,10 +12937,8 @@ function buildCity17(){
   });
   addCityCanal(dyn);
   addCanalBranch(dyn);
-  /* Два туннеля — часть локации, а не ворота. */
-  addTunnelAlongPath(CITY17_SPORT, .075, .095, {
-    width:10, height:7.4, segments:10, color:0x56616b, light:0x9fe8ff, piers:true,
-  });
+  /* Туннель в канале — вне трассы, чтобы не перекрывать ворота 6–10. */
+  addCanalTunnel(dyn);
   addBuildingTunnel(CITY17_SPORT, .21, .23);
   buildCityLamps(city17Path, 30, { head:0xbfe6ff, pole:0x2b333c });
   addParkedCars(city17Path, [

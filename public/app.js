@@ -12354,6 +12354,17 @@ function addSportSign(sport, t, text, color, side, offset){
   addBillboard(text, p.x + nx * off, p.y + 3.2, p.z + nz * off,
     Math.atan2(-nx, -nz), color, '#090f16');
 }
+/* Знак, плоскость которого перпендикулярна траектории: пилот видит его
+   анфас, а не сбоку. */
+function addSportSignPerp(sport, t, text, color, opts){
+  const o = opts || {};
+  const p = sport.point(t), tg = sport.tangent(t);
+  const yaw = Math.atan2(tg.x, tg.z) + Math.PI;
+  const nx = tg.z, nz = -tg.x;
+  const side = o.side || 0;
+  addBillboard(text, p.x + nx * side, p.y + (o.dy != null ? o.dy : 4.8),
+    p.z + nz * side, yaw, color, '#090f16');
+}
 function addSportCube(sport, t, size, theme, dyn){
   const p = sport.point(t), tg = sport.tangent(t);
   const yaw = Math.atan2(tg.x, tg.z);
@@ -13024,7 +13035,7 @@ function buildCity17(){
   addSportSign(CITY17_SPORT, .2625, '↰ 90°', '#39d353', 1);
   addSportSign(CITY17_SPORT, .5425, 'СПИРАЛЬ ↻', '#ffd23f', -1);
   addSportSign(CITY17_SPORT, .130, 'СПИРАЛЬ ↺', '#b57bff', 1);
-  addSportSign(CITY17_SPORT, .742, '↺ РАЗВОРОТ', '#ff5a3c', 1);
+  addSportSignPerp(CITY17_SPORT, .720, '↺ РАЗВОРОТ', '#ff5a3c', { dy:5.2 });
   addSportSign(CITY17_SPORT, cubeT, 'КУБ', '#ff7a2f', 1);
   addCity17GateRig();
 
@@ -13082,7 +13093,7 @@ function buildRavenholm(){
   buildLoopRoad(ravenholmPath, 6.6, .08, 0x50483d, null, 0);
   buildLoopRoad(ravenholmPath, 4.8, .12, 0xffffff, makeRavenholmRoadTexture(), .4);
   buildSportStartArch(RAVENHOLM_SPORT, 0x4a3c30, 'wood');
-  addSportLine(RAVENHOLM_SPORT, 0xffb45a);
+  addSportLine(RAVENHOLM_SPORT, 0xd6b8ff);
 
   const dyn = [], dynSolids = [];
   addRavenholmChurch(0, 18, dyn);
@@ -13142,8 +13153,8 @@ function buildRavenholm(){
   /* Спортивные элементы: куб, спирали, разворот, опоры верхнего яруса. */
   const cubeT = closestSportT(RAVENHOLM_SPORT, 0, -25);
   addSportCube(RAVENHOLM_SPORT, cubeT, 14, { frame:0x4a3a2c, edge:0xffb45a, face:0x5a3a1e }, dyn);
-  addSportSpiralRig(-105, 60, 15, 6, 26, { frame:0x4a3a2c, edge:0xffb45a, wood:true }, dyn);
-  addSportSpiralRig(80, 20, 15, 26, 6, { frame:0x4a3a2c, edge:0xffb45a, wood:true }, dyn);
+  addSportSpiralRig(-105, 60, 15, 6, 26, { frame:0x4a3a2c, edge:0xffb45a, wood:true, lines:false }, dyn);
+  addSportSpiralRig(80, 20, 15, 26, 6, { frame:0x4a3a2c, edge:0xffb45a, wood:true, lines:false }, dyn);
   addSportSupports(RAVENHOLM_SPORT, [
     closestSportT(RAVENHOLM_SPORT, -35, 92),
     closestSportT(RAVENHOLM_SPORT, 35, 70),
@@ -13152,7 +13163,7 @@ function buildRavenholm(){
     closestSportT(RAVENHOLM_SPORT, -35, -20),
     closestSportT(RAVENHOLM_SPORT, -65, 30),
   ], { frame:0x4a3a2c, wood:true });
-  addSportSign(RAVENHOLM_SPORT, closestSportT(RAVENHOLM_SPORT, 162, 45), 'РАЗВОРОТ', '#ffd23f', 1);
+  addSportSignPerp(RAVENHOLM_SPORT, .85, '↺ РАЗВОРОТ', '#ff5a3c', { dy:5.2 });
   addSportSign(RAVENHOLM_SPORT, closestSportT(RAVENHOLM_SPORT, -90, 60), 'СПИРАЛЬ ↑', '#ffb45a', -1);
   addSportSign(RAVENHOLM_SPORT, cubeT, 'КУБ', '#9fe8ff', 1);
 

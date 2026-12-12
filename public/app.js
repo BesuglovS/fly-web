@@ -9829,19 +9829,34 @@ function buildSportGates(sport, n, palette){
    22 «элементных» ворот + 18 обычных = 40. */
 const CITY17_GATE_PLAN = [
   { t:.000, tag:'regular' }, { t:.015, tag:'regular' }, { t:.030, tag:'regular' },
-  { t:.050, tag:'regular' }, { t:.070, tag:'regular' }, { t:.085, tag:'regular' },
-  { t:.095, tag:'right' },  { t:.100, tag:'uturn' },   { t:.105, tag:'vert' },
-  { t:.110, tag:'vspiral' },{ t:.115, tag:'right' },   { t:.125, tag:'vert' },
-  { t:.130, tag:'vspiral' },{ t:.135, tag:'uturn' },   { t:.150, tag:'vspiral' },
-  { t:.165, tag:'vert' },   { t:.185, tag:'vert' },
-  { t:.210, tag:'regular' },{ t:.250, tag:'regular' }, { t:.300, tag:'regular' },
-  { t:.350, tag:'regular' },{ t:.400, tag:'regular' }, { t:.445, tag:'regular' },
-  { t:.490, tag:'hspiral' },{ t:.500, tag:'uturn' },   { t:.505, tag:'vert' },
-  { t:.510, tag:'right' },  { t:.525, tag:'right' },   { t:.535, tag:'uturn' },
-  { t:.545, tag:'hspiral' },{ t:.565, tag:'vert' },    { t:.580, tag:'hspiral' },
-  { t:.620, tag:'regular' },{ t:.670, tag:'regular' }, { t:.720, tag:'regular' },
-  { t:.780, tag:'regular' },{ t:.837, tag:'uturn' },   { t:.892, tag:'uturn' },
-  { t:.920, tag:'regular' },{ t:.960, tag:'regular' },
+  { t:.050, tag:'regular' }, { t:.062, tag:'regular' },
+  { t:.070, tag:'right' },   { t:.076, tag:'uturn' },   { t:.083, tag:'uturn' },
+  { t:.093, tag:'right' },   { t:.099, tag:'vert' },    { t:.110, tag:'vspiral' },
+  { t:.130, tag:'vspiral' }, { t:.150, tag:'vspiral' }, { t:.163, tag:'vert' },
+  { t:.177, tag:'uturn' },   { t:.183, tag:'uturn' },
+  { t:.200, tag:'regular' }, { t:.225, tag:'regular' },
+  { t:.256, tag:'right' },   { t:.269, tag:'right' },
+  { t:.300, tag:'regular' }, { t:.340, tag:'regular' }, { t:.380, tag:'regular' },
+  { t:.420, tag:'regular' }, { t:.455, tag:'regular' },
+  { t:.481, tag:'vert' },    { t:.492, tag:'vert' },    { t:.505, tag:'hspiral' },
+  { t:.535, tag:'hspiral' }, { t:.554, tag:'vert' },    { t:.566, tag:'vert' },
+  { t:.580, tag:'hspiral' },
+  { t:.620, tag:'regular' }, { t:.670, tag:'regular' }, { t:.720, tag:'regular' },
+  { t:.780, tag:'regular' }, { t:.837, tag:'uturn' },   { t:.892, tag:'uturn' },
+  { t:.920, tag:'regular' }, { t:.960, tag:'regular' },
+];
+/* Группы для видимых сдвоенных/тройных рам: общая балка/стойки. */
+const CITY17_GATE_GROUPS = [
+  { kind:'uturn', ts:[.076, .083] },
+  { kind:'uturn', ts:[.177, .183] },
+  { kind:'uturn', ts:[.837, .892] },
+  { kind:'vert',  ts:[.481, .554] },
+  { kind:'vert',  ts:[.492, .566] },
+  { kind:'vert',  ts:[.099, .163] },
+  { kind:'right', ts:[.070, .093] },
+  { kind:'right', ts:[.256, .269] },
+  { kind:'hspiral', ts:[.505, .535, .580] },
+  { kind:'vspiral', ts:[.110, .130, .150] },
 ];
 const CITY17_GATE_COLORS = {
   regularLow:0x9fe8ff, regularHigh:0xffb03a,
@@ -9859,6 +9874,56 @@ function buildCity17Gates(){
       faceYaw:Math.atan2(tg.x, tg.z), baseColor:color,
     };
   });
+}
+/* Видимые сдвоенные/тройные рамы: общая верхняя балка, боковые стойки
+   или угловая связка. Это не коллайдеры — только каркас элемента. */
+function addCity17GateRig(){
+  const kindMat = {
+    uturn:CITY17_GATE_COLORS.uturn, vert:CITY17_GATE_COLORS.vert,
+    right:CITY17_GATE_COLORS.right, hspiral:CITY17_GATE_COLORS.hspiral,
+    vspiral:CITY17_GATE_COLORS.vspiral,
+  };
+  const mats = {};
+  for(const k in kindMat) mats[k] = new THREE.MeshBasicMaterial({ color:kindMat[k] });
+  const beam = (a, b, mat, radius)=>{
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const len = dir.length();
+    if(len < .05) return;
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, len, 6), mat);
+    m.position.copy(a).add(b).multiplyScalar(.5);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    levelRoot.add(m);
+  };
+  const top = (t)=>{
+    const p = CITY17_SPORT.point(t);
+    return new THREE.Vector3(p.x, GROUND_REST + p.y + 2.9, p.z);
+  };
+  const side = (t, sd)=>{
+    const p = CITY17_SPORT.point(t), tg = CITY17_SPORT.tangent(t);
+    return new THREE.Vector3(
+      p.x + tg.z * sd * 2.9,
+      GROUND_REST + p.y,
+      p.z - tg.x * sd * 2.9
+    );
+  };
+  for(const g of CITY17_GATE_GROUPS){
+    const mat = mats[g.kind];
+    if(!mat) continue;
+    if(g.kind === 'uturn'){
+      beam(top(g.ts[0]), top(g.ts[1]), mat, .17);
+    } else if(g.kind === 'vert'){
+      for(const sd of [-1, 1]) beam(side(g.ts[0], sd), side(g.ts[1], sd), mat, .16);
+    } else if(g.kind === 'right'){
+      const corner = top((g.ts[0] + g.ts[1]) / 2);
+      beam(top(g.ts[0]), corner, mat, .17);
+      beam(corner, top(g.ts[1]), mat, .17);
+    } else {
+      for(let i = 0; i < g.ts.length - 1; i++){
+        beam(top(g.ts[i]), top(g.ts[i + 1]), mat, .14);
+      }
+      beam(top(g.ts[g.ts.length - 1]), top(g.ts[0]), mat, .11);
+    }
+  }
 }
 
 function buildCompactGates(pathFn, heights, colors){
@@ -12281,10 +12346,11 @@ function buildSportStartArch(sport, color, theme){
     addSolid(p.x + nx * sx * W / 2, H / 2, p.z + nz * sx * W / 2, .65, H, .65, yaw);
   }
 }
-function addSportSign(sport, t, text, color, side){
+function addSportSign(sport, t, text, color, side, offset){
   const p = sport.point(t), tg = sport.tangent(t);
-  const sd = side || 1, nx = tg.z * sd, nz = -tg.x * sd;
-  addBillboard(text, p.x + nx * 9, p.y + 3.2, p.z + nz * 9,
+  const sd = side || 1, off = offset || 9;
+  const nx = tg.z * sd, nz = -tg.x * sd;
+  addBillboard(text, p.x + nx * off, p.y + 3.2, p.z + nz * off,
     Math.atan2(-nx, -nz), color, '#090f16');
 }
 function addSportCube(sport, t, size, theme, dyn){
@@ -12590,10 +12656,6 @@ function addTunnelPortal(sport, t, w, h, mat){
   const sill = new THREE.Mesh(new THREE.BoxGeometry(w + 2.0, .55, .7), mat);
   sill.position.y = -h / 2 - .28; grp.add(sill);
   levelRoot.add(grp);
-  const nx = tg.z, nz = -tg.x;
-  for(const sx of [-1, 1]){
-    addSolid(p.x + nx * sx * (w / 2 + .5), p.y, p.z + nz * sx * (w / 2 + .5), .8, h + 1.2, .8, yaw);
-  }
 }
 function addTunnelAlongPath(sport, t0, t1, opts){
   opts = opts || {};
@@ -12624,18 +12686,11 @@ function addTunnelAlongPath(sport, t0, t1, opts){
     const strip = new THREE.Mesh(new THREE.BoxGeometry(w * .5, .1, .1), lightMat);
     strip.position.y = h / 2 - .15; grp.add(strip);
     levelRoot.add(grp);
-    const nx = Math.cos(yaw), nz = -Math.sin(yaw);
-    for(const sx of [-1, 1]){
-      addSolid(mx + nx * sx * w / 2, my, mz + nz * sx * w / 2, th + .15, h, len, yaw);
-    }
-    addSolid(mx, my + h / 2, mz, w, th + .1, len, yaw);
-    addSolid(mx, my - h / 2, mz, w, th + .1, len, yaw);
     if(opts.piers && i % 2 === 0){
       const floorY = my - h / 2 - .3;
       if(floorY > 1.0){
         const pier = new THREE.Mesh(new THREE.BoxGeometry(.9, floorY, .9), mat);
         pier.position.set(mx, floorY / 2, mz); pier.castShadow = true; levelRoot.add(pier);
-        addSolid(mx, floorY / 2, mz, 1.0, floorY, 1.0, yaw);
       }
     }
   }
@@ -12925,14 +12980,15 @@ function buildCity17(){
     closestSportT(CITY17_SPORT, -20, -10),
     closestSportT(CITY17_SPORT, -30, -30),
   ], { frame:0x3a444e });
-  addSportSign(CITY17_SPORT, .1175, '↺ РАЗВОРОТ', '#ff5a3c', 1);
-  addSportSign(CITY17_SPORT, .5175, '↺ РАЗВОРОТ', '#ff5a3c', -1);
+  addSportSign(CITY17_SPORT, .0795, '↺ РАЗВОРОТ', '#ff5a3c', 1, 4.2);
+  addSportSign(CITY17_SPORT, .180, '↺ РАЗВОРОТ', '#ff5a3c', -1);
   addSportSign(CITY17_SPORT, .8645, '↺ РАЗВОРОТ', '#ff5a3c', 1);
-  addSportSign(CITY17_SPORT, .105, '↰ 90°', '#39d353', -1);
-  addSportSign(CITY17_SPORT, .515, '↰ 90°', '#39d353', 1);
-  addSportSign(CITY17_SPORT, .535, 'СПИРАЛЬ ↻', '#ffd23f', -1);
+  addSportSign(CITY17_SPORT, .0815, '↰ 90°', '#39d353', -1, 4.2);
+  addSportSign(CITY17_SPORT, .2625, '↰ 90°', '#39d353', 1);
+  addSportSign(CITY17_SPORT, .5425, 'СПИРАЛЬ ↻', '#ffd23f', -1);
   addSportSign(CITY17_SPORT, .130, 'СПИРАЛЬ ↺', '#b57bff', 1);
   addSportSign(CITY17_SPORT, cubeT, 'КУБ', '#ff7a2f', 1);
+  addCity17GateRig();
 
   /* Фоновое движение: патрули, техника, поезд, дроны-сканеры и Strider. */
   addCarTraffic(city17Path, { count:4, y:.18, lane:2.0, side:1, speed:.012, vehicle:'van', colors:[0x39424e, 0x2f3742, 0x4a5360, 0x55606c] }, dyn);

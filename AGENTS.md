@@ -95,8 +95,13 @@
   `[x,z,y]`), нижний ярус ~6–8 м и верхний ~26–27 м, разворот-шпилька,
   спираль `sportHelix`/`addSportSpiralRig`, куб `addSportCube`, опоры
   верхнего яруса `addSportSupports`, светящаяся линия `addSportLine`,
-  ворота `buildSportGates` (цвет нижнего/верхнего яруса), стартовая арка
-  `buildSportStartArch`. Свои `raceId` и `TRACK_LOOPS`
+  стартовая арка `buildSportStartArch`. У Сити-17 свой план
+  `CITY17_GATE_PLAN`/`buildCity17Gates`: 3 сдвоенных разворота, 3 вертикальные
+  пары, тройные горизонтальные ворота по часовой, тройные вертикальные против
+  часовой и 2 пары под прямым углом; на резких поворотах — стрелки
+  `addSportSign`. Два туннеля — часть локации: `addTunnelAlongPath` в канале
+  (ответвление `addCanalBranch`) и `addBuildingTunnel` сквозь дом. Свои
+  `raceId` и `TRACK_LOOPS`
   (`metroPath`, `skyportPath`, `foundryPath`, `city17Path`, `ravenholmPath`,
   у последних есть `height` для сетевого спавна). Строятся через
   `buildMetro()` (высокий зал, стены/колонны с OBB-коллайдерами, поезда,

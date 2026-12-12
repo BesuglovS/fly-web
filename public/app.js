@@ -9825,6 +9825,42 @@ function buildSportGates(sport, n, palette){
   return gates;
 }
 
+/* План ворот Сити-17: спортивные элементы сгруппированы по типам.
+   22 «элементных» ворот + 18 обычных = 40. */
+const CITY17_GATE_PLAN = [
+  { t:.000, tag:'regular' }, { t:.015, tag:'regular' }, { t:.030, tag:'regular' },
+  { t:.050, tag:'regular' }, { t:.070, tag:'regular' }, { t:.085, tag:'regular' },
+  { t:.095, tag:'right' },  { t:.100, tag:'uturn' },   { t:.105, tag:'vert' },
+  { t:.110, tag:'vspiral' },{ t:.115, tag:'right' },   { t:.125, tag:'vert' },
+  { t:.130, tag:'vspiral' },{ t:.135, tag:'uturn' },   { t:.150, tag:'vspiral' },
+  { t:.165, tag:'vert' },   { t:.185, tag:'vert' },
+  { t:.210, tag:'regular' },{ t:.250, tag:'regular' }, { t:.300, tag:'regular' },
+  { t:.350, tag:'regular' },{ t:.400, tag:'regular' }, { t:.445, tag:'regular' },
+  { t:.490, tag:'hspiral' },{ t:.500, tag:'uturn' },   { t:.505, tag:'vert' },
+  { t:.510, tag:'right' },  { t:.525, tag:'right' },   { t:.535, tag:'uturn' },
+  { t:.545, tag:'hspiral' },{ t:.565, tag:'vert' },    { t:.580, tag:'hspiral' },
+  { t:.620, tag:'regular' },{ t:.670, tag:'regular' }, { t:.720, tag:'regular' },
+  { t:.780, tag:'regular' },{ t:.837, tag:'uturn' },   { t:.892, tag:'uturn' },
+  { t:.920, tag:'regular' },{ t:.960, tag:'regular' },
+];
+const CITY17_GATE_COLORS = {
+  regularLow:0x9fe8ff, regularHigh:0xffb03a,
+  uturn:0xff5a3c, vert:0x63d4ff, hspiral:0xffd23f,
+  vspiral:0xb57bff, right:0x39d353,
+};
+function buildCity17Gates(){
+  return CITY17_GATE_PLAN.map(item => {
+    const p = CITY17_SPORT.point(item.t), tg = CITY17_SPORT.tangent(item.t);
+    const color = item.tag === 'regular'
+      ? (p.y > 16 ? CITY17_GATE_COLORS.regularHigh : CITY17_GATE_COLORS.regularLow)
+      : CITY17_GATE_COLORS[item.tag];
+    return {
+      type:'ring', pos:[p.x, GROUND_REST + p.y, p.z], r:2.9,
+      faceYaw:Math.atan2(tg.x, tg.z), baseColor:color,
+    };
+  });
+}
+
 function buildCompactGates(pathFn, heights, colors){
   return heights.map((h, i) => {
     const t = i / heights.length;
@@ -12538,6 +12574,147 @@ function makeStrider(x, z, yaw, opts, dyn){
   }
 }
 
+/* --- туннели как часть локации (не ворота) --- */
+function addTunnelPortal(sport, t, w, h, mat){
+  const p = sport.point(t), tg = sport.tangent(t);
+  const yaw = Math.atan2(tg.x, tg.z);
+  const grp = new THREE.Group();
+  grp.position.set(p.x, p.y, p.z); grp.rotation.y = yaw;
+  for(const sx of [-1, 1]){
+    const post = new THREE.Mesh(new THREE.BoxGeometry(.7, h + 1.2, .7), mat);
+    post.position.set(sx * (w / 2 + .5), 0, 0);
+    post.castShadow = true; grp.add(post);
+  }
+  const lintel = new THREE.Mesh(new THREE.BoxGeometry(w + 2.0, .8, .7), mat);
+  lintel.position.y = h / 2 + .4; lintel.castShadow = true; grp.add(lintel);
+  const sill = new THREE.Mesh(new THREE.BoxGeometry(w + 2.0, .55, .7), mat);
+  sill.position.y = -h / 2 - .28; grp.add(sill);
+  levelRoot.add(grp);
+  const nx = tg.z, nz = -tg.x;
+  for(const sx of [-1, 1]){
+    addSolid(p.x + nx * sx * (w / 2 + .5), p.y, p.z + nz * sx * (w / 2 + .5), .8, h + 1.2, .8, yaw);
+  }
+}
+function addTunnelAlongPath(sport, t0, t1, opts){
+  opts = opts || {};
+  const n = opts.segments || 10;
+  const w = opts.width || 10;
+  const h = opts.height || 7.4;
+  const th = opts.thickness || .5;
+  const mat = new THREE.MeshStandardMaterial({ color:opts.color || 0x5a636e, roughness:.92 });
+  const lightMat = new THREE.MeshBasicMaterial({ color:opts.light || 0x9fe8ff });
+  for(let i = 0; i < n; i++){
+    const u0 = t0 + (t1 - t0) * i / n;
+    const u1 = t0 + (t1 - t0) * (i + 1) / n;
+    const a = sport.point(u0), b = sport.point(u1);
+    const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, my = (a.y + b.y) / 2;
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const len = Math.hypot(dx, dz) + .8;
+    const yaw = Math.atan2(dx, dz);
+    const grp = new THREE.Group();
+    grp.position.set(mx, my, mz); grp.rotation.y = yaw;
+    for(const sx of [-1, 1]){
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(th, h, len), mat);
+      wall.position.set(sx * w / 2, 0, 0); wall.castShadow = true; wall.receiveShadow = true; grp.add(wall);
+    }
+    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(w, th, len), mat);
+    ceiling.position.y = h / 2; ceiling.castShadow = true; grp.add(ceiling);
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(w, th, len), mat);
+    floor.position.y = -h / 2; grp.add(floor);
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(w * .5, .1, .1), lightMat);
+    strip.position.y = h / 2 - .15; grp.add(strip);
+    levelRoot.add(grp);
+    const nx = Math.cos(yaw), nz = -Math.sin(yaw);
+    for(const sx of [-1, 1]){
+      addSolid(mx + nx * sx * w / 2, my, mz + nz * sx * w / 2, th + .15, h, len, yaw);
+    }
+    addSolid(mx, my + h / 2, mz, w, th + .1, len, yaw);
+    addSolid(mx, my - h / 2, mz, w, th + .1, len, yaw);
+    if(opts.piers && i % 2 === 0){
+      const floorY = my - h / 2 - .3;
+      if(floorY > 1.0){
+        const pier = new THREE.Mesh(new THREE.BoxGeometry(.9, floorY, .9), mat);
+        pier.position.set(mx, floorY / 2, mz); pier.castShadow = true; levelRoot.add(pier);
+        addSolid(mx, floorY / 2, mz, 1.0, floorY, 1.0, yaw);
+      }
+    }
+  }
+  addTunnelPortal(sport, t0, w, h, mat);
+  addTunnelPortal(sport, t1, w, h, mat);
+}
+
+/* Ответвление канала к туннелю. */
+function addCanalBranch(dyn){
+  const zc = 43, x0 = -155, x1 = -84, len = x1 - x0, xc = (x0 + x1) / 2;
+  const tex = makeWaterTexture();
+  tex.repeat.set(10, 3);
+  const water = new THREE.Mesh(
+    new THREE.PlaneGeometry(len, 12),
+    new THREE.MeshStandardMaterial({
+      map:tex, color:0x8fb8c0, roughness:.28, metalness:.18,
+      transparent:true, opacity:.86,
+    })
+  );
+  water.rotation.x = -Math.PI / 2; water.position.set(xc, .3, zc); levelRoot.add(water);
+  const wallMat = new THREE.MeshStandardMaterial({ color:0x58636c, roughness:.92 });
+  for(const sz of [-1, 1]){
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(len, 2.2, 1.2), wallMat);
+    wall.position.set(xc, 1.1, zc + sz * 6.6); wall.castShadow = true; wall.receiveShadow = true; levelRoot.add(wall);
+  }
+  if(dyn){
+    dyn.push((t)=>{
+      tex.offset.x = (t * .02) % 1;
+      tex.offset.y = Math.sin(t * .13) * .02;
+    });
+  }
+}
+
+/* Здание с туннелем: путь проходит сквозь дом, как через портал. */
+function addBuildingTunnel(sport, t0, t1){
+  addTunnelAlongPath(sport, t0, t1, { width:11, height:7.4, segments:8, color:0x5a636e, light:0xfff0b8 });
+  const tm = (t0 + t1) / 2;
+  const p = sport.point(tm), tg = sport.tangent(tm);
+  const yaw = Math.atan2(tg.x, tg.z);
+  const facade = makeCityFacadeTexture();
+  const bodyMat = new THREE.MeshStandardMaterial({ map:facade, color:0x8a7a66, roughness:.9 });
+  const roofMat = new THREE.MeshStandardMaterial({ color:0x3a3028, roughness:1 });
+  const grp = new THREE.Group();
+  grp.position.set(p.x, 0, p.z); grp.rotation.y = yaw;
+  const W = 39, D = 34, H = 45;
+  const sideW = 14, gap = 11, holeBottom = p.y - 3.7, holeTop = p.y + 3.7;
+  /* Боковые массивы. */
+  for(const sx of [-1, 1]){
+    const block = new THREE.Mesh(new THREE.BoxGeometry(sideW, H, D), bodyMat);
+    block.position.set(sx * (gap / 2 + sideW / 2), H / 2, 0);
+    block.castShadow = true; block.receiveShadow = true; grp.add(block);
+  }
+  /* Массив под туннелем и над ним. */
+  const bottom = new THREE.Mesh(new THREE.BoxGeometry(gap, holeBottom, D), bodyMat);
+  bottom.position.set(0, holeBottom / 2, 0); bottom.castShadow = true; bottom.receiveShadow = true; grp.add(bottom);
+  const top = new THREE.Mesh(new THREE.BoxGeometry(W, H - holeTop, D), bodyMat);
+  top.position.set(0, holeTop + (H - holeTop) / 2, 0); top.castShadow = true; top.receiveShadow = true; grp.add(top);
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(W + 1, .6, D + 1), roofMat);
+  roof.position.y = H + .3; roof.castShadow = true; grp.add(roof);
+  /* Вывеска над порталом. */
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(10, 2),
+    new THREE.MeshBasicMaterial({
+      map:makeTextTexture('ТОННЕЛЬ · C17', 512, 96, '#111820', '#9fe8ff', 'bold 58px sans-serif'),
+      transparent:true, side:THREE.DoubleSide,
+    }));
+  sign.position.set(0, holeTop + 2.4, D / 2 + .35); grp.add(sign);
+  levelRoot.add(grp);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const wlocal = (lx, ly, lz)=>({ x:p.x + lx * cy + lz * sy, y:ly, z:p.z - lx * sy + lz * cy });
+  for(const sx of [-1, 1]){
+    const q = wlocal(sx * (gap / 2 + sideW / 2), H / 2, 0);
+    addSolid(q.x, q.y, q.z, sideW, H, D, yaw);
+  }
+  let q = wlocal(0, holeBottom / 2, 0);
+  addSolid(q.x, q.y, q.z, gap, holeBottom, D, yaw);
+  q = wlocal(0, holeTop + (H - holeTop) / 2, 0);
+  addSolid(q.x, q.y, q.z, W, H - holeTop, D, yaw);
+}
+
 /* Городские бордюры вдоль дороги: узкие бетонные полосы по краям. */
 function addRoadCurbs(pathFn, opts){
   opts = opts || {};
@@ -12656,6 +12833,7 @@ function buildCity17(){
     blocked: (x, z) => {
       const near = (cx, cz, r) => Math.hypot(x - cx, z - cz) < r;
       return near(0, 8, 21) || near(0, 40, 18) || near(0, 0, 22)
+        || near(-45, 72, 34) || near(-95, 43, 20)
         || near(0, 172, 58) || x < -130 || (Math.abs(z - 132) < 9 && Math.abs(x) < 90);
     },
   });
@@ -12668,6 +12846,12 @@ function buildCity17(){
     tints:[0xb8a98f, 0x9a8a76, 0xc4b49a],
   });
   addCityCanal(dyn);
+  addCanalBranch(dyn);
+  /* Два туннеля — часть локации, а не ворота. */
+  addTunnelAlongPath(CITY17_SPORT, .075, .095, {
+    width:10, height:7.4, segments:10, color:0x56616b, light:0x9fe8ff, piers:true,
+  });
+  addBuildingTunnel(CITY17_SPORT, .21, .23);
   buildCityLamps(city17Path, 30, { head:0xbfe6ff, pole:0x2b333c });
   addParkedCars(city17Path, [
     { t:.04, side: 1, type:'car',      color:0x3e4852 },
@@ -12741,8 +12925,13 @@ function buildCity17(){
     closestSportT(CITY17_SPORT, -20, -10),
     closestSportT(CITY17_SPORT, -30, -30),
   ], { frame:0x3a444e });
-  addSportSign(CITY17_SPORT, closestSportT(CITY17_SPORT, 158, 50), 'РАЗВОРОТ', '#ffd23f', 1);
-  addSportSign(CITY17_SPORT, closestSportT(CITY17_SPORT, -90, 20), 'СПИРАЛЬ ↑', '#9fe8ff', -1);
+  addSportSign(CITY17_SPORT, .1175, '↺ РАЗВОРОТ', '#ff5a3c', 1);
+  addSportSign(CITY17_SPORT, .5175, '↺ РАЗВОРОТ', '#ff5a3c', -1);
+  addSportSign(CITY17_SPORT, .8645, '↺ РАЗВОРОТ', '#ff5a3c', 1);
+  addSportSign(CITY17_SPORT, .105, '↰ 90°', '#39d353', -1);
+  addSportSign(CITY17_SPORT, .515, '↰ 90°', '#39d353', 1);
+  addSportSign(CITY17_SPORT, .535, 'СПИРАЛЬ ↻', '#ffd23f', -1);
+  addSportSign(CITY17_SPORT, .130, 'СПИРАЛЬ ↺', '#b57bff', 1);
   addSportSign(CITY17_SPORT, cubeT, 'КУБ', '#ff7a2f', 1);
 
   /* Фоновое движение: патрули, техника, поезд, дроны-сканеры и Strider. */
@@ -13262,10 +13451,7 @@ const LEVELS = [
     race:true,
     raceId:'city17',
     timeLimit:270, star3:155, star2:195,
-    gates: buildSportGates(CITY17_SPORT, 40, {
-      lower:[0x63d4ff, 0x9fe8ff],
-      upper:[0xffb03a, 0xff7a2f],
-    }),
+    gates: buildCity17Gates(),
   },
   {
     name:'Равенхольм · спорт (40 ворот)',

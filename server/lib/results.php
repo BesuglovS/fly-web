@@ -40,6 +40,28 @@ function flyResultsRequireToken(): void
     }
 }
 
+/**
+ * Нижняя граница времени события: результаты старше неё получены на старой
+ * физике и не принимаются из синхронизации. 0 — ограничения нет.
+ * Значение можно задать через FLY_RESULTS_MIN_TS или файл data/results_min_ts.
+ */
+function flyResultsMinFinishedAt(): int
+{
+    $env = getenv('FLY_RESULTS_MIN_TS');
+    if (is_string($env) && (int) $env > 0) {
+        return (int) $env;
+    }
+    $file = FlyDb::dataDir() . DIRECTORY_SEPARATOR . 'results_min_ts';
+    if (is_file($file)) {
+        $text = @file_get_contents($file);
+        $n = (int) trim((string) $text);
+        if ($n > 0) {
+            return $n;
+        }
+    }
+    return 0;
+}
+
 function flyResultsBool($v): bool
 {
     return !empty($v);
@@ -347,6 +369,384 @@ function flyResultsAdminQuery(PDO $db, array $filters): array
             'classes' => $classes,
             'tracks' => $tracks,
             'sources' => $sources,
+        ],
+    ];
+}
+
+/* ─── доска рекордов трасс ─────────────────────────────────────────────
+   Объединяет личные рекорды одиночных полётов (solo_records) и результаты
+   соревнований (race_events/race_rows). Наружу отдаёт лучший результат
+   каждого пилота на трассе в каждом режиме, сгруппированный по трассе и
+   режиму. Фильтры: тип (одиночный/тренировка/рейтинг), трасса, режим,
+   класс, имя и даты. */
+
+/** Основной класс из названия группы auth-web: «7 В1» → «7 В». */
+function flyResultsMainClassName(string $name): string
+{
+    $raw = preg_replace('/\s+/u', ' ', trim($name)) ?? '';
+    if ($raw === '') {
+        return '';
+    }
+    if (preg_match('/^(\d{1,2})\s*([A-Za-zА-Яа-яЁё])\s*\d+$/u', $raw, $m)) {
+        return $m[1] . ' ' . mb_strtoupper($m[2]);
+    }
+    return $raw;
+}
+
+/**
+ * Классы участников по данным auth-web (группы + членство).
+ * Возвращает [user_id => основной класс]. При недоступности портала — [].
+ * @param array<int,int> $userIds
+ * @return array<int,string>
+ */
+function flyResultsClassNames(array $userIds): array
+{
+    $ids = [];
+    foreach ($userIds as $id) {
+        $id = (int) $id;
+        if ($id > 0) {
+            $ids[$id] = true;
+        }
+    }
+    if (!$ids) {
+        return [];
+    }
+    $groups = AuthClient::getGroups();
+    $members = AuthClient::getMemberships();
+    if (!is_array($groups) || !is_array($members)) {
+        return [];
+    }
+    $nameById = [];
+    foreach ($groups as $group) {
+        if (!is_array($group)) {
+            continue;
+        }
+        $gid = (string) ($group['id'] ?? '');
+        $name = trim((string) ($group['name'] ?? ''));
+        if ($gid !== '' && $name !== '') {
+            $nameById[$gid] = $name;
+        }
+    }
+    $out = [];
+    foreach ($members as $member) {
+        if (!is_array($member)) {
+            continue;
+        }
+        $uid = (int) ($member['user_id'] ?? 0);
+        if ($uid <= 0 || !isset($ids[$uid])) {
+            continue;
+        }
+        $gid = (string) ($member['group_id'] ?? '');
+        $name = $nameById[$gid] ?? '';
+        if ($name === '') {
+            continue;
+        }
+        /* В auth-web кроме классов есть служебные группы — берём только
+           названия, начинающиеся с номера класса («7 В», «10 А»). */
+        if (!preg_match('/^\d{1,2}\s*[A-Za-zА-Яа-яЁё]/u', $name)) {
+            continue;
+        }
+        $main = flyResultsMainClassName($name);
+        if ($main === '') {
+            continue;
+        }
+        /* Если ученик в нескольких группах — оставляем более короткий
+           основной класс («7 В» вместо «7 В2»). */
+        if (!isset($out[$uid]) || mb_strlen($main) < mb_strlen($out[$uid])) {
+            $out[$uid] = $main;
+        }
+    }
+    return $out;
+}
+
+/**
+ * Записать личный рекорд одиночного полёта. Новое время становится лучшим
+ * только если оно меньше; число попыток увеличивается всегда.
+ * @return array{best:float,previous:?float,improved:bool,attempts:int,stars:int}
+ */
+function flyResultsSoloUpsert(
+    PDO $db,
+    int $userId,
+    string $name,
+    string $className,
+    string $track,
+    string $mode,
+    float $time,
+    int $stars,
+    int $now
+): array {
+    $stmt = $db->prepare(
+        'SELECT time, stars, attempts FROM solo_records WHERE user_id = ? AND track = ? AND mode = ?'
+    );
+    $stmt->execute([$userId, $track, $mode]);
+    $row = $stmt->fetch();
+    $previous = $row ? (float) $row['time'] : null;
+    $attempts = ($row ? (int) $row['attempts'] : 0) + 1;
+    $improved = $previous === null || $time < $previous - 0.005;
+    $bestStars = $row ? (int) $row['stars'] : 0;
+    if ($improved) {
+        $bestStars = $stars;
+    }
+    $db->prepare(
+        'INSERT INTO solo_records
+            (user_id, name, class_name, track, mode, time, stars, attempts, best_at, last_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+         ON CONFLICT(user_id, track, mode) DO UPDATE SET
+            name = CASE WHEN excluded.name <> \'\' THEN excluded.name ELSE solo_records.name END,
+            class_name = CASE WHEN excluded.class_name <> \'\' THEN excluded.class_name ELSE solo_records.class_name END,
+            time = MIN(solo_records.time, excluded.time),
+            stars = CASE WHEN excluded.time < solo_records.time THEN excluded.stars ELSE solo_records.stars END,
+            best_at = CASE WHEN excluded.time < solo_records.time THEN excluded.best_at ELSE solo_records.best_at END,
+            attempts = solo_records.attempts + 1,
+            last_at = excluded.last_at'
+    )->execute([$userId, $name, $className, $track, $mode, $time, $bestStars, $now, $now]);
+
+    $chk = $db->prepare(
+        'SELECT time, stars, attempts FROM solo_records WHERE user_id = ? AND track = ? AND mode = ?'
+    );
+    $chk->execute([$userId, $track, $mode]);
+    $saved = $chk->fetch() ?: ['time' => $time, 'stars' => $bestStars, 'attempts' => $attempts];
+    return [
+        'best' => (float) $saved['time'],
+        'previous' => $previous,
+        'improved' => $improved,
+        'attempts' => (int) $saved['attempts'],
+        'stars' => (int) $saved['stars'],
+    ];
+}
+
+/** Приоритет типа результата при равном времени (рейтинг важнее тренировки). */
+function flyResultsKindPriority(string $kind): int
+{
+    return $kind === 'rated' ? 3 : ($kind === 'training' ? 2 : 1);
+}
+
+/**
+ * Доска рекордов трасс. Без авторизации: данные уже публичны в истории.
+ * @return array{groups:array,total:int,summary:array,facets:array}
+ */
+function flyResultsRecords(PDO $db, array $filters): array
+{
+    $kind = (string) ($filters['kind'] ?? '');
+    if (!in_array($kind, ['solo', 'comp', 'training', 'rated'], true)) {
+        $kind = '';
+    }
+    $track = (string) ($filters['track'] ?? '');
+    if (!in_array($track, FLY_RACES, true)) {
+        $track = '';
+    }
+    $mode = (string) ($filters['mode'] ?? '');
+    if (!in_array($mode, ['angle', 'acro'], true)) {
+        $mode = '';
+    }
+    $class = trim((string) ($filters['class'] ?? ''));
+    $q = trim((string) ($filters['q'] ?? ''));
+    $per = (int) ($filters['per'] ?? 10);
+    if ($per < 1 || $per > 50) {
+        $per = 10;
+    }
+    $from = trim((string) ($filters['from'] ?? ''));
+    $to = trim((string) ($filters['to'] ?? ''));
+    $fromTs = $from !== '' ? strtotime($from . ' 00:00:00') : false;
+    $toTs = $to !== '' ? strtotime($to . ' 23:59:59') : false;
+
+    $params = [];
+    $soloWhere = ['time > 0'];
+    $compWhere = ['r.done = 1', 'r.failed = 0', 'r.fin IS NOT NULL', 'r.fin > 0', "e.track <> ''"];
+
+    if ($track !== '') {
+        $soloWhere[] = 'track = :s_track';
+        $compWhere[] = 'e.track = :c_track';
+        $params[':s_track'] = $track;
+        $params[':c_track'] = $track;
+    }
+    if ($mode !== '') {
+        $soloWhere[] = 'mode = :s_mode';
+        $compWhere[] = 'e.mode = :c_mode';
+        $params[':s_mode'] = $mode;
+        $params[':c_mode'] = $mode;
+    }
+    if ($class !== '') {
+        if ($class === '__none__') {
+            $soloWhere[] = "class_name = ''";
+            $compWhere[] = "COALESCE(NULLIF(r.class_name, ''), e.class_name) = ''";
+        } else {
+            $soloWhere[] = 'class_name = :s_class';
+            $compWhere[] = "COALESCE(NULLIF(r.class_name, ''), e.class_name) = :c_class";
+            $params[':s_class'] = $class;
+            $params[':c_class'] = $class;
+        }
+    }
+    if ($q !== '') {
+        $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q) . '%';
+        $soloWhere[] = "name LIKE :s_q ESCAPE '\\'";
+        $compWhere[] = "r.name LIKE :c_q ESCAPE '\\'";
+        $params[':s_q'] = $like;
+        $params[':c_q'] = $like;
+    }
+    if ($fromTs !== false) {
+        $soloWhere[] = 'best_at >= :s_from';
+        $compWhere[] = 'e.finished_at >= :c_from';
+        $params[':s_from'] = (int) $fromTs;
+        $params[':c_from'] = (int) $fromTs;
+    }
+    if ($toTs !== false) {
+        $soloWhere[] = 'best_at <= :s_to';
+        $compWhere[] = 'e.finished_at <= :c_to';
+        $params[':s_to'] = (int) $toTs;
+        $params[':c_to'] = (int) $toTs;
+    }
+
+    $parts = [];
+    if ($kind === '' || $kind === 'solo') {
+        $parts[] =
+            "SELECT user_id, name, class_name, track, mode, time, stars,
+                    best_at AS ts, attempts, 'solo' AS kind
+             FROM solo_records WHERE " . implode(' AND ', $soloWhere);
+    }
+    if ($kind !== 'solo') {
+        if ($kind === 'training') {
+            $compWhere[] = 'e.rated = 0';
+        } elseif ($kind === 'rated') {
+            $compWhere[] = 'e.rated = 1';
+        }
+        $parts[] =
+            "SELECT r.user_id, r.name,
+                    COALESCE(NULLIF(r.class_name, ''), e.class_name) AS class_name,
+                    e.track, e.mode, r.fin AS time, 0 AS stars,
+                    e.finished_at AS ts, 1 AS attempts,
+                    CASE WHEN e.rated = 1 THEN 'rated' ELSE 'training' END AS kind
+             FROM race_rows r
+             JOIN race_events e ON e.id = r.event_id
+             WHERE " . implode(' AND ', $compWhere);
+    }
+
+    $best = [];
+    $summary = ['runs' => 0, 'solo' => 0, 'training' => 0, 'rated' => 0];
+    if ($parts) {
+        $sql = implode(' UNION ALL ', $parts);
+        $stmt = $db->prepare($sql);
+        foreach ($params as $key => $value) {
+            /* В зависимости от фильтра типа в запросе может не быть части
+               плейсхолдеров (solo/comp) — привязываем только присутствующие. */
+            if (strpos($sql, $key) === false) {
+                continue;
+            }
+            $stmt->bindValue($key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
+        }
+        $stmt->execute();
+        foreach ($stmt->fetchAll() as $row) {
+            $time = (float) $row['time'];
+            if ($time <= 0) {
+                continue;
+            }
+            $rowKind = (string) $row['kind'];
+            if ($rowKind === 'solo') {
+                /* В solo_records хранится лучшая попытка, а attempts — их число. */
+                $attempts = max(1, (int) $row['attempts']);
+                $summary['runs'] += $attempts;
+                $summary['solo'] += $attempts;
+            } else {
+                $summary['runs']++;
+                $summary[$rowKind] = (int) ($summary[$rowKind] ?? 0) + 1;
+            }
+
+            $uid = (int) $row['user_id'];
+            $name = trim((string) $row['name']);
+            $who = $uid > 0 ? ('u' . $uid) : ('n' . mb_strtolower($name));
+            $groupKey = (string) $row['track'] . '|' . (string) $row['mode'];
+            $entryKey = $groupKey . '|' . $who;
+            $candidate = [
+                'user_id' => $uid,
+                'name' => $name !== '' ? $name : ('Участник ' . $uid),
+                'class_name' => (string) $row['class_name'],
+                'track' => (string) $row['track'],
+                'mode' => (string) $row['mode'],
+                'time' => $time,
+                'stars' => (int) $row['stars'],
+                'ts' => (int) $row['ts'],
+                'kind' => $rowKind,
+                'attempts' => (int) $row['attempts'],
+            ];
+            if (!isset($best[$entryKey])) {
+                $best[$entryKey] = $candidate;
+                continue;
+            }
+            $cur = $best[$entryKey];
+            $cur['attempts'] += $candidate['attempts'];
+            $better = $candidate['time'] < $cur['time'] - 0.005
+                || (abs($candidate['time'] - $cur['time']) <= 0.005
+                    && flyResultsKindPriority($candidate['kind']) > flyResultsKindPriority($cur['kind']));
+            if ($better) {
+                $candidate['attempts'] = $cur['attempts'];
+                if ($candidate['class_name'] === '' && $cur['class_name'] !== '') {
+                    $candidate['class_name'] = $cur['class_name'];
+                }
+                $best[$entryKey] = $candidate;
+            } else {
+                if ($cur['class_name'] === '' && $candidate['class_name'] !== '') {
+                    $cur['class_name'] = $candidate['class_name'];
+                }
+                $best[$entryKey] = $cur;
+            }
+        }
+    }
+
+    $grouped = [];
+    foreach ($best as $rec) {
+        $grouped[$rec['track'] . '|' . $rec['mode']][] = $rec;
+    }
+    $trackOrder = array_flip(FLY_RACES);
+    $groups = [];
+    foreach ($grouped as $list) {
+        usort($list, static function (array $a, array $b): int {
+            return ($a['time'] <=> $b['time'])
+                ?: strcmp((string) $a['name'], (string) $b['name']);
+        });
+        $total = count($list);
+        $slice = array_slice($list, 0, $per);
+        foreach ($slice as $i => &$rec) {
+            $rec['rank'] = $i + 1;
+        }
+        unset($rec);
+        $groups[] = [
+            'track' => (string) $slice[0]['track'],
+            'mode' => (string) $slice[0]['mode'],
+            'record' => (float) $slice[0]['time'],
+            'total' => $total,
+            'rows' => $slice,
+        ];
+    }
+    usort($groups, static function (array $a, array $b) use ($trackOrder): int {
+        $ta = $trackOrder[$a['track']] ?? 999;
+        $tb = $trackOrder[$b['track']] ?? 999;
+        if ($ta !== $tb) {
+            return $ta <=> $tb;
+        }
+        return ($a['mode'] === 'angle' ? 0 : 1) <=> ($b['mode'] === 'angle' ? 0 : 1);
+    });
+
+    $classes = [];
+    foreach ($db->query(
+        "SELECT class_name FROM solo_records WHERE class_name <> ''
+         UNION
+         SELECT COALESCE(NULLIF(r.class_name, ''), e.class_name)
+         FROM race_rows r JOIN race_events e ON e.id = r.event_id
+         WHERE COALESCE(NULLIF(r.class_name, ''), e.class_name) <> ''"
+    )->fetchAll(PDO::FETCH_COLUMN) as $c) {
+        $classes[] = (string) $c;
+    }
+    usort($classes, 'strnatcasecmp');
+
+    return [
+        'groups' => $groups,
+        'total' => count($best),
+        'summary' => $summary,
+        'facets' => [
+            'classes' => $classes,
+            'tracks' => FLY_RACES,
+            'modes' => ['angle', 'acro'],
+            'kinds' => ['solo', 'comp', 'training', 'rated'],
         ],
     ];
 }

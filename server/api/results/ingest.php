@@ -46,6 +46,11 @@ FlyDb::immediateTxn($db, function (PDO $db) use ($events, &$accepted, &$duplicat
             $errors[] = ['key' => $key, 'error' => $norm['error']];
             continue;
         }
+        $minTs = flyResultsMinFinishedAt();
+        if ($minTs > 0 && (int) $norm['event']['finished_at'] < $minTs) {
+            $errors[] = ['key' => $key, 'error' => 'old physics'];
+            continue;
+        }
         $res = flyResultsInsertEvent($db, $norm['event']);
         if ($res['status'] === 'accepted') {
             $accepted[] = $norm['event']['key'];

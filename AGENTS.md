@@ -22,16 +22,19 @@
   рыскание, висение, слалом, развороты, точная посадка, полоса препятствий,
   восьмёрка, коридор, гонка на время (timeLimit), диагонали, узкие ворота
   (constraints.maxRoll), отказ мотора (emergency), свободный полёт).
-- **Гонки на время** (`race:true`): 13 трасс — 4 по мотивам MultiGP
+- **Гонки на время** (`race:true`): 15 трасс — 4 по мотивам MultiGP
   Universal Time Trial — «Серпантин» (UTT-1), «Цунами» (UTT-2, вертикальные
   ворота), «Спираль» (UTT-5 Nautilus), «Высокое напряжение» (UTT-4), плюс
   длинные кольцевые трассы с 40 воротами: лесная «Лесная дорога» (рельеф),
   «Городская трасса» (кварталы, фонари, асфальт), «Деревенская дорога»
   (избы, заборы, поля, церковь), «Каменный карьер» (террасы, скалы, техника),
   «Порт» (контейнеры, краны, вода) и «Зимний перевал» (снежные холмы, шале,
-  канатная дорога), плюс три компактные многоуровневые трассы с ночным
+  канатная дорога), плюс пять компактных многоуровневых трасс с ночным
   освещением и движущимися объектами: «Метро-депо» (`metro`), «Небесный порт»
-  (`skyport`) и «Кибер-завод» (`foundry`): `timeLimit`
+  (`skyport`), «Кибер-завод» (`foundry`), а также две трассы в стиле Half-Life 2 —
+  «Сити-17» (`city17`: оккупированный город, Цитадель, вокзал, силовые
+  ограждения Combine) и «Равенхольм» (`ravenholm`: ночная шахтёрская деревня,
+  церковь на холме, кладбище, лесопилка и бочки с огнём): `timeLimit`
   (звёзды по времени); 4 трассы UTT проходят внутри **стадиона** (`buildStadium`,
   `map:'stadium'`): тёмное поле с разметкой/логотипом, борта, LED-борта, трибуны
   с козырьком, мачты прожекторов и табло с названием трассы. Габариты арены
@@ -47,6 +50,12 @@
   рельеф/в застройку) — стартовая арка строится внутри `buildForest` /
   `buildCity` / `buildVillage` / `buildQuarry` / `buildPort` / `buildAlpine`.
 - **Свободный полёт**: карты Луг / Город / Каньон (процедурный декор).
+- **Доска рекордов трасс** (`records.html`): на сайте доступна после входа
+  через портал (как и рейтинг); на LAN-рееле — локальный архив без входа.
+  Лучшее время каждого пилота на трассе из одиночных полётов и соревнований
+  (тренировочных и рейтинговых), фильтры по трассе, режиму Angle/Acro, классу,
+  датам и участнику. Одиночный результат сохраняется после финиша трассы:
+  на сайте — в `solo_records`, на LAN-рееле — в `relay/data/solo.json`.
 - **Лесная трасса** (`terrain:'forest'`, `race:true` — в гоночном списке): длинная
    дорога-кольцо среди деревьев, **40 ворот**, рельеф поднимается и опускается.
    Высота задаётся `forestTerrain(x,z)`
@@ -74,20 +83,29 @@
    ёлки со снежными шапками (`buildScatterTrees(..., {snow:true})`), шале
    (`buildAlpineChalets`) и канатная дорога (`buildAlpineCableCar`).
    У всех трёх — свои `TIME`-лимиты, мини-карта и сетевой спавн.
-- **Компактные многоуровневые трассы** (`terrain:'metro'/'skyport'/'foundry'`):
-  по 40 ворот, 230–240 с, многолепестковые траектории с самопересечениями на
+- **Компактные многоуровневые трассы**
+  (`terrain:'metro'/'skyport'/'foundry'/'city17'/'ravenholm'`):
+  по 40 ворот, 210–340 с, многолепестковые траектории с самопересечениями на
   разных высотах (роза `rose4Path` у метро и порта, трилистник `trefoilPath`
-  у завода; высоты — `compactHeightsFromAnchors`), свои `raceId` и `TRACK_LOOPS`
-  (`metroPath`, `skyportPath`, `foundryPath`). Строятся через `buildMetro()` (высокий зал,
+  у завода и Равенхольма, лемниската `figure8Path` у Сити-17; высоты —
+  `compactHeightsFromAnchors`), свои `raceId` и `TRACK_LOOPS`
+  (`metroPath`, `skyportPath`, `foundryPath`, `city17Path`, `ravenholmPath`).
+  Строятся через `buildMetro()` (высокий зал,
   стены/колонны с OBB-коллайдерами, поезда, лифт), `buildSkyport()` (терминал, ангары, вышка, полоса,
-  самолёты, багажный транспорт) и `buildFoundry()` (ёмкости, печь, мостки,
-  кран, конвейер, роборуки). Атмосфера — `applyLevelAtmosphere(lv)` и
-  `LEVEL_ATMOS` (ночной неон/сумерки/цех); движущиеся объекты и прожекторы
+  самолёты, багажный транспорт), `buildFoundry()` (ёмкости, печь, мостки,
+  кран, конвейер, роборуки), `buildCity17()` (кварталы, вокзал с поездом,
+  Цитадель `addCombineCitadel`, контрольные посты и силовые ограждения
+  `addCombineCheckpoint`/`addCombineFence`) и `buildRavenholm()` (церковь на
+  холме `addRavenholmChurch`, кладбище `addRavenholmGraveyard`, дома с
+  двускатными крышами `addRavenholmHouses`, огненные бочки `addFireBarrel`).
+  Атмосфера — `applyLevelAtmosphere(lv)` и
+  `LEVEL_ATMOS` (ночной неон/сумерки/цех/оккупированный город/ночная деревня); движущиеся объекты и прожекторы
   обновляет `levelDyn` в общем цикле (`levelDyn = { solids, update(dt) }`),
   поэтому они живут и в обычном полёте, и в режиме наблюдателя. По трассе
   ходят подвижные помехи `addCrossingHazard` (направляющая поперёк коридора
-  и тело; 6+6+6): каретки, контейнеры, ковши, вагон депо, багажные тележки,
-  пресс, крюк на тросе, сервисный дрон, гермозатвор и раскалённая заготовка.
+  и тело; по 6 на трассу): каретки, контейнеры, ковши, вагон депо, багажные
+  тележки, пресс, крюк на тросе, сервисный дрон, гермозатвор, раскалённая
+  заготовка, дисковые пилы (`kind:'saw'`) и техника Combine.
   Движение задаёт `opts.motion` (`swing`, `shuttle`, `pass`, `drop`,
   `pendulum`, `door`), внешний вид — `opts.kind`; их AABB лежат в
   `levelDyn.solids` и обрабатываются `resolveCollisions` — в них можно
@@ -131,8 +149,8 @@
   трафик P2P; синхронизация 20 Гц (позиция + кватернион), аппарат соперника —
   клон меша с подписью имени (sprite/CanvasTexture). Ручных кодов нет.
 - **Парная гонка 1×1 (админ)**: админ создаёт комнату с `params.pair` и
-  `params.race` (любая из 13 гоночных трасс:
-  `utt1/utt2/utt5/utt4/forest/city/village/quarry/port/alpine/metro/skyport/foundry`).
+  `params.race` (любая из 15 гоночных трасс:
+  `utt1/utt2/utt5/utt4/forest/city/village/quarry/port/alpine/metro/skyport/foundry/city17/ravenholm`).
   В комнате 3 слота: админ-наблюдатель (`role:'spectator'`) + 2 гонщика.
   Админ не летит: его клиент получает `st` обоих бортов и рисует сплит-скрин
   FPV (две камеры 105°) + статистику (место, ворота, время, скорость, высота),
@@ -226,10 +244,15 @@
      (на сайте — после входа; на релее — локальный архив);
    - `results-admin.html` + `results-admin.js` + `results-admin.css` — полная
      история с фильтрами и пагинацией (только администратор auth-web);
+   - `records.html` + `records.js` + `records.css` — доска рекордов трасс
+     (на сайте — после входа через auth-web; на релее — локальный архив):
+     личные одиночные полёты и соревнования (тренировка/рейтинг), фильтры по
+     трассе, режиму, классу, датам и участнику;
    - `three.module.min.js` — локальная копия three.js r160 (670 КБ);
      не редактировать, не заменять на CDN.
    - `api/signal/*.php` — тонкие фронт-контроллеры, зовущие `../app` (см. `_bootstrap.php`);
-   - `api/results/*.php` — ingest/report/leaderboard/history, зовут `../app`;
+   - `api/results/*.php` — ingest/report/leaderboard/history/records/solo,
+     зовут `../app` (records и solo — после входа; ingest — по sync-токену);
    - `server/` (снаружи `public/`) — PHP-код сигналинга, архива результатов
      (`lib/rating.php`, `lib/results.php`, `api/results/*`) + `AuthClient`;
      деплоится в `../app`.
@@ -385,8 +408,9 @@ AGENTS.md               # этот файл
    напр. BetaFPV) — кнопка в `#gpModal`, `navigator.hid.requestDevice({filters:[]})`,
    разбор `device.collections`, синтетический пэд `WEBHID_PAD_INDEX=1000` вливается
    в тот же `gamepad.axes/buttons` (калибровка общая); авто-реконнект через `getDevices()`.
-5. **Уровни**: `LEVELS` (15 упражнений + 13 трасс-гонок `race:true`, включая
-   компактные `metro`/`skyport`/`foundry` с ночной атмосферой и `levelDyn`); ворота
+5. **Уровни**: `LEVELS` (15 упражнений + 15 трасс-гонок `race:true`, включая
+   компактные `metro`/`skyport`/`foundry`/`city17`/`ravenholm` с ночной
+   атмосферой и `levelDyn`); ворота
    `ring|hover|heading|altitude|land`; ограничения
    `constraints.{maxAlt,maxSpeed,maxRoll}` / `timeLimit` / `star3` / `star2` /
    `emergency`;
@@ -457,7 +481,7 @@ AGENTS.md               # этот файл
    не создаёт `RTCPeerConnection` (борт сразу виден).
    `players.slot` (0..3, наименьший свободный) — персональная точка спавна:
    `netSpawn(slot)` возвращает `{x,y,z}` — для плоских карт прежняя сетка `NET_SPAWNS`
-   у нуля, для кольцевых трасс (`TRACK_LOOPS`: forest/city/village/quarry/port/alpine/metro/skyport/foundry) —
+   у нуля, для кольцевых трасс (`TRACK_LOOPS`: forest/city/village/quarry/port/alpine/metro/skyport/foundry/city17/ravenholm) —
    точки вдоль дороги у старта на высоте местного рельефа (`GROUND_REST + terrain`,
    для плоских — `GROUND_REST`); при старте борта стоят рядом, а не в одной точке.
    `loadLevel()` сбрасывает дрон в `lv.start`, поэтому после него
@@ -468,7 +492,7 @@ AGENTS.md               # этот файл
    прямо в цикле при `frozen`, иначе до старта она бы не переключалась.
    **Парная гонка** (`params.pair`, создаёт только админ): размер комнаты
    фиксирован `FLY_PAIR_MAX=3` (наблюдатель + 2 гонщика), хост — `spectator`.
-   `params.race` (`utt1/utt2/utt5/utt4/forest/city/village/quarry/port/alpine/metro/skyport/foundry`) выбирает трассу; `applyNetGame`
+   `params.race` (`utt1/utt2/utt5/utt4/forest/city/village/quarry/port/alpine/metro/skyport/foundry/city17/ravenholm`) выбирает трассу; `applyNetGame`
    грузит уровень по `raceId` (а не только `map/forest`), `netLevelIndex()` —
    единая точка выбора. Гонщику клон админа не рисуется (`role:'spectator'`),
    админ не отправляет `st`/`race`. Клиент админа: `netSpectator` (в паре —
@@ -565,6 +589,34 @@ AGENTS.md               # этот файл
    `history.php`), CSP — только same-origin. Полная история для админов —
    `/results-admin.html` и `/api/results/admin_history.php` (фильтры, пагинация,
    проверка `flyIsAdmin` на сервере).
+   **Доска рекордов трасс** — `records.html` + `/api/results/records.php`
+   (на сайте — после входа через auth-web; на релее — локальный архив):
+   объединяет личные рекорды одиночных полётов
+   (`solo_records`, миграция БД v6: лучшее время на `user_id+track+mode`,
+   звёзды и число попыток) и лучшие результаты соревнований из
+   `race_events/race_rows`. Отдаёт лучший результат каждого пилота на
+   трассу+режим, сгруппированный по трассе и режиму; фильтры `kind`
+   (solo/comp/training/rated), `track`, `mode`, `class`, `q`, `from/to`, `per`.
+   `completeLevel()` после финиша трассы шлёт `POST /api/results/solo.php`
+   (на сайте; при 401 подсказывает войти) или `solo_result` по WebSocket
+   релея (на LAN). Класс для фильтра берётся из auth-web
+   (`flyResultsClassNames`: группы + членство, подгруппы «7 В1/7 В2»
+   сводятся к «7 В»), а в `report.php` добирается для строк сетевых
+   гонок/турниров. На LAN-рееле `/api/results/records` строит ту же доску
+   по локальному архиву соревнований и `relay/data/solo.json`
+   (`relay/results.js`; личность — имя ученика, рекорды сайта не видны).
+   **Обслуживание архива** — `POST /api/results/purge.php` (только по
+   sync-токену, как ingest): `{before, dry_run, confirm}`. В dry-run отдаёт
+   количество событий/строк/solo до `before` и разбивку по дням; для удаления
+   нужен `confirm: "PURGE"`; при применении удаляет
+   `race_events`/`race_rows` с `finished_at < before` и `solo_records` с
+   `best_at < before`, затем полностью пересчитывает Elo. Граница также
+   пишется в `data/results_min_ts` (или `FLY_RESULTS_MIN_TS`), и `ingest.php`
+   больше не принимает события старше неё — старый архив релея не вернёт
+   удалённые записи при повторной синхронизации. На самом релее разово:
+   `node relay/purge-old-results.js [cutoff]` — чистит `results.json`/solo,
+   пересобирает рейтинг и пишет `relay/data/min_finished_at` (мс); `addEvent`
+   не принимает события старше этой границы.
 8. **Persist ключи**: `pioneer-web-fly-cfg` (сборка), `pioneer-web-fly-mode`
    (Angle/Acro), `pioneer-web-fly-gamepad` (расклад пульта),
    `pioneer-web-fly-camtilt` (наклон камеры к БПЛА, рад),
@@ -583,7 +635,8 @@ AGENTS.md               # этот файл
 
 ## 🧪 Проверки (вручную; тестов и CI нет)
 
-- Локально: `node --check public\app.js` (синтаксис), осмотр `style.css`-скобки,
+- Локально: `node --check public\app.js` и `public\records.js`, проверка
+  `relay\results.js` (`node --check`), осмотр `style.css`-скобки,
   `php -l` по всем файлам `server/` и `public/api/`.
 - Как минимум после каждого деплоя: `https://fly.nayanovaacademy.ru/` → 200,
   `Cache-Control: no-cache` на HTML и на `app.js` (иначе браузеры залипнут),
@@ -593,6 +646,17 @@ AGENTS.md               # этот файл
   хост создаёт игру, 1–4 участника подключаются, хост меняет карту/режим и
   стартует — состав, имена и карта приходят всем, окно закрывается само; выход
   хоста переназначает хоста.
+- Доска рекордов: `/api/results/records.php` анонимно → `401`; с кукой и
+  фильтрами `kind=solo|comp|training|rated`, `track`, `mode`, `class`
+  (`__none__` — без класса), `q`, `from/to`, `per` приходят только лучшие
+  результаты и непустые группы. `POST /api/results/solo.php` без куки → `401`,
+  с кукой обновляет лучшее время/звёзды и увеличивает `attempts`.
+  `records.html` без куки показывает приглашение войти, с кукой — доску.
+  На релее: `solo_result` по WS пишет `relay/data/solo.json`, а
+  `/api/results/records` сразу отдаёт обновлённую локальную доску.
+  `/api/results/purge.php` без токена → `403`, с токеном и `dry_run:true`
+  только считает; с `dry_run:false` и `confirm:"PURGE"` удаляет старые
+  результаты и пересчитывает Elo (используется после смены физики).
 - TURN: `systemctl is-active coturn` → active, порт `3478` слушается, relay из
   `49160-49200` выделяется. Проверка авторизации: сгенерировать креденшел
   (`username = now+3600:uid`, `credential = base64(hmac-sha1(secret, username))`)

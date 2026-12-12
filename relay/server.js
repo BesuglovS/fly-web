@@ -45,7 +45,7 @@ const PUBDIR = path.join(__dirname, '..', 'public');
 const MAPS = ['meadow', 'city', 'canyon', 'forest'];
 const MODES = ['angle', 'acro'];
 /* Гоночные трассы: стадионные UTT и лесная. ID общие с public/app.js. */
-const RACES = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village', 'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry'];
+const RACES = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village', 'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry', 'city17', 'ravenholm'];
 const MAX_OPTIONS = [2, 4, 6, 8];
 const MAX_HARD = 8;
 const PUBLIC_MAX = 4;                 // больше — только администратор
@@ -137,6 +137,7 @@ const COMP_TIMEOUT = {             // страховка на случай «з�
   forest: 330000, city: 350000, village: 370000,
   quarry: 390000, port: 350000, alpine: 410000,
   metro: 330000, skyport: 320000, foundry: 360000,
+  city17: 250000, ravenholm: 390000,
 };
 /* Турнир сохраняется между перезапусками релея (каталог data/ в .gitignore). */
 const COMP_STATE_DIR = path.join(__dirname, 'data');
@@ -3103,6 +3104,19 @@ wss.on('connection', (ws) => {
           mode: (room.params && room.params.mode) || 'angle',
           raceKey: msg.race_key,
           rows,
+        });
+        break;
+      }
+
+      case 'solo_result': {
+        /* Одиночный полёт на трассе: доска рекордов релея. Работает и вне
+           комнаты — результат привязан к имени ученика. */
+        results.archiveSoloResult({
+          name: client.name,
+          track: msg.track,
+          mode: msg.mode,
+          time: msg.time,
+          stars: msg.stars,
         });
         break;
       }

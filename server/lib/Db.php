@@ -114,6 +114,10 @@ class FlyDb
             self::migrateV5($db);
             $db->exec('PRAGMA user_version = 5');
         }
+        if ($version < 6) {
+            self::migrateV6($db);
+            $db->exec('PRAGMA user_version = 6');
+        }
     }
 
     /**
@@ -258,6 +262,39 @@ class FlyDb
             CREATE INDEX IF NOT EXISTS idx_race_events_rated ON race_events(rated, finished_at);
             CREATE INDEX IF NOT EXISTS idx_race_events_finished ON race_events(finished_at);
             CREATE INDEX IF NOT EXISTS idx_race_rows_user ON race_rows(user_id);
+        ");
+    }
+
+    /**
+     * Миграция v6: личные рекорды одиночных полётов по трассам.
+     *
+     * Одна строка на пользователя/трассу/режим: best_time, лучшие звёзды и
+     * число попыток. Для доски рекордов важны лучшие результаты, поэтому
+     * каждая новая попытка обновляет только минимум времени, но увеличивает
+     * счётчик попыток. Личные рекорды не участвуют в Elo.
+     */
+    private static function migrateV6(PDO $db): void
+    {
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS solo_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                class_name TEXT NOT NULL DEFAULT '',
+                track TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'angle',
+                time REAL NOT NULL,
+                stars INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 1,
+                best_at INTEGER NOT NULL DEFAULT 0,
+                last_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id, track, mode)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_solo_records_track
+                ON solo_records(track, mode, time);
+            CREATE INDEX IF NOT EXISTS idx_solo_records_class
+                ON solo_records(class_name);
         ");
     }
 

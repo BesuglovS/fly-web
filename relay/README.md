@@ -70,6 +70,10 @@ auth-web (либо из пункта «Без класса» — аккаунт�
   закрытие турнира архив не удаляет.
 - Локальный рейтинг Elo и история доступны на
   `http://<IP-релея>:8080/results.html` и через `/api/results/*`.
+- Доска рекордов трасс — `http://<IP-релея>:8080/records.html`: лучшие
+  результаты соревнований и одиночных полётов (личность — имя ученика,
+  одиночные рекорды лежат в `relay/data/solo.json`). Фильтры по типу,
+  трассе, режиму, классу, датам и участнику.
 - Для синхронизации с сайтом задайте при запуске:
   ```powershell
   $env:FLY_SYNC_URL="https://fly.nayanovaacademy.ru"
@@ -130,7 +134,7 @@ auth-web (либо из пункта «Без класса» — аккаунт�
 relay/
   server.js       # HTTP-статика + WebSocket /ws, турнир класса
   results.js      # архив заездов, рейтинг Elo, очередь синхронизации
-  data/           # competition.json, results.json, sync-state.json (.gitignore)
+  data/           # competition.json, results.json, solo.json, sync-state.json (.gitignore)
   package.json    # зависимость ws
   README.md
 ../public/        # та же статика, что деплоится на прод (используется релеем)
@@ -151,7 +155,7 @@ relay/
 - `join{roomId}` — подключиться;
 - `quick` — быстрая игра (в первую неполную или новая; парные комнаты пропускаются);
 - `control{map,mode,started,max,title,race?}` — управление (только хост);
-  `race` - ID трассы (`utt1/utt2/utt5/utt4/forest/city/village/quarry/port/alpine/metro/skyport/foundry`);
+  `race` - ID трассы (`utt1/utt2/utt5/utt4/forest/city/village/quarry/port/alpine/metro/skyport/foundry/city17/ravenholm`);
 - `comp_create{title,classId,className,track,tracks?,adminName,students[],stations[],format?,rounds?,mode?,rated?,roster?}` —
   создать соревнование (только администратор); `students` — участники из одного
   или нескольких классов либо аккаунты без класса (`className: 'Без класса'`),

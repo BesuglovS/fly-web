@@ -31,6 +31,7 @@
     city: 'Городская трасса', village: 'Деревенская дорога',
     quarry: 'Каменный карьер', port: 'Порт', alpine: 'Зимний перевал',
     metro: 'Метро-депо', skyport: 'Небесный порт', foundry: 'Кибер-завод',
+    city17: 'Сити-17', ravenholm: 'Равенхольм',
   };
   function trackName(t){
     return TRACK_NAMES[t] || (t ? t.toUpperCase() : '');

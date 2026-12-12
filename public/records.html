@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Доска рекордов трасс · fly-web</title>
+  <link rel="stylesheet" href="results.css">
+  <link rel="stylesheet" href="results-admin.css">
+  <link rel="stylesheet" href="records.css">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <main class="res-wrap">
+    <header class="res-head">
+      <div>
+        <div class="res-kicker">fly.nayanovaacademy.ru · симулятор БПЛА</div>
+        <h1>Доска рекордов трасс</h1>
+        <p class="res-sub">Лучшее время каждого пилота на трассе. Одиночные полёты и соревнования
+          (тренировочные и рейтинговые) — с фильтрами по трассе, режиму, классу, датам и участнику.
+          На сайте доступна после входа через портал; на LAN-рееле — локальный архив.</p>
+      </div>
+      <div class="res-head-actions">
+        <button type="button" id="recRefresh" class="res-btn">Обновить</button>
+        <a class="res-btn res-ghost" href="/results.html">Рейтинг</a>
+        <a class="res-btn res-ghost" href="/">На симулятор</a>
+      </div>
+    </header>
+
+    <div id="recAuth" class="res-note res-auth" hidden>
+      <b>Доска рекордов доступна после входа.</b>
+      <a id="recLogin" href="#" rel="noopener">Войти через портал</a>
+      <span>или откройте страницу на релее, где локальный архив доступен без входа.</span>
+    </div>
+    <div id="recError" class="res-note res-error" hidden></div>
+    <div id="recStatus" class="res-note" hidden></div>
+
+    <form id="recFilters" class="adm-filters">
+      <label>Тип<select id="fKind">
+        <option value="">Все результаты</option>
+        <option value="solo">Одиночные полёты</option>
+        <option value="comp">Соревнования (все)</option>
+        <option value="training">Соревнования · тренировка</option>
+        <option value="rated">Соревнования · рейтинг</option>
+      </select></label>
+      <label>Трасса<select id="fTrack"><option value="">Все трассы</option></select></label>
+      <label>Режим<select id="fMode">
+        <option value="">Все режимы</option>
+        <option value="angle">Стабилизация (Angle)</option>
+        <option value="acro">Акро (Acro)</option>
+      </select></label>
+      <label>Класс<select id="fClass"><option value="">Все классы</option></select></label>
+      <label>С даты<input type="date" id="fFrom"></label>
+      <label>По дату<input type="date" id="fTo"></label>
+      <label>Участник<input type="search" id="fQ" placeholder="часть имени"></label>
+      <label>Мест на трассу<select id="fPer">
+        <option value="3">3</option>
+        <option value="5">5</option>
+        <option value="10" selected>10</option>
+        <option value="20">20</option>
+      </select></label>
+      <div class="adm-filter-actions">
+        <button type="submit" class="res-btn adm-primary">Показать</button>
+        <button type="button" id="recReset" class="res-btn res-ghost">Сброс</button>
+      </div>
+    </form>
+
+    <div id="recSummary" class="adm-summary"></div>
+    <div id="recBoard" class="rec-board"></div>
+
+    <p class="rec-help">Одиночный результат сохраняется автоматически после финиша трассы, если вы вошли
+      через портал. Соревнования попадают на доску из архива заездов; в зачёт идёт лучший результат
+      пилота на каждой трассе и в каждом режиме. На LAN-рееле доступен его локальный архив
+      (одиночные полёты и соревнования), рекорды сайта там не видны.</p>
+  </main>
+
+  <script src="records.js" defer></script>
+</body>
+</html>

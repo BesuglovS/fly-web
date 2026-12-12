@@ -105,6 +105,7 @@ if (isset($params['roster']) && is_array($params['roster'])) {
         if ($uid > 0) {
             $roster[$uid] = [
                 'name' => mb_substr(trim((string) ($p['name'] ?? '')), 0, FLY_NAME_MAX),
+                'class_name' => mb_substr(trim((string) ($p['class_name'] ?? $p['className'] ?? '')), 0, 60),
                 'slot' => (int) ($p['slot'] ?? -1),
                 'role' => (string) ($p['role'] ?? 'racer'),
             ];
@@ -118,6 +119,7 @@ if (!$roster) {
         $spectateRoom = !empty($params['pair']) || !empty($params['director']);
         $roster[(int) $p['user_id']] = [
             'name' => mb_substr(trim((string) $p['name']), 0, FLY_NAME_MAX),
+            'class_name' => '',
             'slot' => (int) $p['slot'],
             'role' => ($spectateRoom && (int) $p['user_id'] === (int) $room['host_user_id'])
                 ? 'spectator' : 'racer',
@@ -148,10 +150,12 @@ foreach ($rowsRaw as $raw) {
     if (!$done) {
         $fin = null;
     }
+    $rawClass = trim((string) ($raw['class_name'] ?? ''));
+    $rosterClass = trim((string) ($roster[$uid]['class_name'] ?? ''));
     $rows[] = [
         'user_id' => $uid,
         'name' => $roster[$uid]['name'] ?: ('Участник ' . $uid),
-        'class_name' => mb_substr(trim((string) ($raw['class_name'] ?? '')), 0, 60),
+        'class_name' => mb_substr($rawClass !== '' ? $rawClass : $rosterClass, 0, 60),
         'place' => 0,
         'fin' => $fin,
         'time' => max(0.0, (float) ($raw['time'] ?? 0)),
@@ -189,6 +193,31 @@ foreach ($rows as &$row) {
 }
 unset($row);
 
+/* Класс участника: из отчёта, из ростера турнира либо из auth-web.
+   Это нужно фильтру «класс» на доске рекордов. */
+$needClass = [];
+foreach ($rows as $row) {
+    if ((string) $row['class_name'] === '') {
+        $needClass[] = (int) $row['user_id'];
+    }
+}
+if ($needClass) {
+    $resolvedClasses = flyResultsClassNames($needClass);
+    foreach ($rows as &$row) {
+        if ((string) $row['class_name'] === '' && isset($resolvedClasses[(int) $row['user_id']])) {
+            $row['class_name'] = $resolvedClasses[(int) $row['user_id']];
+        }
+    }
+    unset($row);
+}
+$eventClasses = [];
+foreach ($rows as $row) {
+    if ((string) $row['class_name'] !== '') {
+        $eventClasses[(string) $row['class_name']] = true;
+    }
+}
+$eventClass = count($eventClasses) === 1 ? (string) array_key_first($eventClasses) : '';
+
 $event = [
     'key' => $recordKey,
     'source' => $isTournament ? 'comp' : 'net',
@@ -198,7 +227,7 @@ $event = [
         ? mb_substr((trim((string) $room['title']) ?: 'Турнир') . ' · Заезд ' . $tournamentRound, 0, 80)
         : (mb_substr(trim((string) $room['title']), 0, 80) ?: 'Сетевая гонка'),
     'class_id' => '',
-    'class_name' => '',
+    'class_name' => $eventClass,
     'track' => $track,
     'mode' => ((string) ($params['mode'] ?? 'angle')) === 'acro' ? 'acro' : 'angle',
     'format' => $isTournament ? 'points' : 'race',

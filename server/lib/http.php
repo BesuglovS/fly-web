@@ -23,7 +23,7 @@ const FLY_PUBLIC_MAX    = 4;                   // больше — только 
 const FLY_PAIR_MAX      = 3;                   // парная гонка: наблюдатель-админ + 2 гонщика
 const FLY_DIRECTOR_MAX  = 7;                   // гонка с наблюдателем: админ + до 6 гонщиков
 const FLY_DIRECTOR_RACERS = 6;
-const FLY_RACES         = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village', 'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry'];
+const FLY_RACES         = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village', 'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry', 'city17', 'ravenholm'];
 /* Турнир на сайте (без релея): серия заездов с очками среди вошедших
    пользователей. Потолок — размер WebRTC-mesh, 8 человек. */
 const FLY_TOURNAMENT_MAX        = 8;

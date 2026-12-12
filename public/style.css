@@ -116,6 +116,9 @@
   #overlay button.primary{background:#2f8fff;border-color:#2f8fff;color:#fff}
   #overlay button.primary:hover{background:#4aa0ff}
   #overlay .stars{font-size:22px;letter-spacing:4px;color:#ffd23f;margin:2px 0 10px}
+  #overlay .solo-note{margin:2px 0 12px!important;font-size:12px!important;color:#8fa6bd!important}
+  #overlay .solo-note.good{color:#39d353!important}
+  #overlay .solo-note.warn{color:#ffd8a8!important}
   #overlay .results{margin:6px 0 14px;text-align:left;min-width:270px}
   #overlay .res-row{display:flex;gap:10px;align-items:center;padding:5px 8px;border-radius:8px;font-variant-numeric:tabular-nums}
   #overlay .res-row:nth-child(odd){background:rgba(255,255,255,.04)}

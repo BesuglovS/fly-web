@@ -22,6 +22,12 @@ const RATING_PROV_K = 32;
 const RATING_PROV_RACES = 5;
 const RATING_MIN_PLAYERS = 2;
 const POINTS = [25, 22, 20, 18, 16, 15];
+const RECORD_TRACKS = [
+  'utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village',
+  'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry',
+  'city17', 'ravenholm',
+];
+const KIND_PRIORITY = { rated: 3, training: 2, solo: 1 };
 const SYNC_INTERVAL_MS = 30000;
 const SYNC_BATCH = 25;
 
@@ -33,6 +39,8 @@ const state = {
   eventKeys: new Set(),
   pending: new Set(),
   ratings: new Map(),
+  solo: new Map(),
+  minTs: 0,
   syncBusy: false,
   syncTimer: null,
   lastSyncAt: 0,
@@ -135,6 +143,55 @@ function saveRatingsSnapshot() {
     provisionalRaces: RATING_PROV_RACES,
     ratings: leaderboard(200),
   });
+}
+
+function soloKey(name, track, mode) {
+  return String(name).trim().toLowerCase() + '|' + track + '|' + mode;
+}
+
+function saveSolo() {
+  writeJsonAtomic(filePath('solo.json'), {
+    version: 1,
+    updatedAt: Date.now(),
+    records: [...state.solo.values()],
+  });
+}
+
+/* Личный рекорд одиночного полёта на LAN-рееле. Ученик не авторизован,
+   поэтому личность — имя, введённое в клиенте; для учебной доски этого
+   достаточно. Хранится лучшее время на трассу/режим и число попыток. */
+function archiveSoloResult(data) {
+  if (!data || typeof data !== 'object') return false;
+  const name = String(data.name || '').trim().slice(0, 60);
+  const track = String(data.track || '');
+  const mode = data.mode === 'acro' ? 'acro' : 'angle';
+  const time = Number(data.time);
+  const stars = Math.max(0, Math.min(3, Math.round(Number(data.stars) || 0)));
+  if (!name || !RECORD_TRACKS.includes(track) || !(time > 0) || time > 7200) return false;
+  const key = soloKey(name, track, mode);
+  const now = Date.now();
+  const rec = state.solo.get(key) || {
+    name,
+    class_name: '',
+    track,
+    mode,
+    time,
+    stars,
+    attempts: 0,
+    best_at: now,
+    last_at: now,
+  };
+  rec.name = name;
+  rec.attempts += 1;
+  rec.last_at = now;
+  if (time < rec.time - 0.005) {
+    rec.time = time;
+    rec.stars = stars;
+    rec.best_at = now;
+  }
+  state.solo.set(key, rec);
+  saveSolo();
+  return true;
 }
 
 function rowScore(a, b) {
@@ -304,6 +361,7 @@ function makeEvent(comp, heat, opts) {
 
 function addEvent(event, localOnly) {
   if (!validEvent(event)) return false;
+  if (state.minTs > 0 && (Number(event.finishedAt) || 0) < state.minTs) return false;
   if (state.eventKeys.has(event.key)) return false;
   /* Заезд только из локально добавленных участников (user_id <= 0) сайт
      принять не сможет: держим его только в локальном архиве. */
@@ -316,6 +374,49 @@ function addEvent(event, localOnly) {
   if (!local) saveSyncState();
   if (!local) scheduleSync(1500);
   return true;
+}
+
+/* Удалить результаты, полученные до смены физики, и запомнить границу,
+   чтобы старый competition.json/повторная архивация не вернули их. */
+function purgeBefore(ts) {
+  ts = Number(ts) || 0;
+  if (!(ts > 0)) return null;
+  /* На релее finishedAt/best_at в миллисекундах; cutoff принимаем в секундах. */
+  const cutoffMs = ts < 1e12 ? ts * 1000 : ts;
+  const before = state.archive.events.length;
+  state.archive.events = state.archive.events.filter(
+    (e) => (Number(e.finishedAt) || 0) >= cutoffMs
+  );
+  const removed = before - state.archive.events.length;
+  state.eventKeys = new Set(state.archive.events.map((e) => e.key));
+  for (const key of [...state.pending]) {
+    if (!state.eventKeys.has(key)) state.pending.delete(key);
+  }
+  let soloRemoved = 0;
+  for (const [key, rec] of [...state.solo.entries()]) {
+    if ((Number(rec.best_at) || 0) < cutoffMs) {
+      state.solo.delete(key);
+      soloRemoved += 1;
+    }
+  }
+  if (cutoffMs >= state.minTs) {
+    state.minTs = Math.max(state.minTs, cutoffMs);
+    try {
+      fs.writeFileSync(filePath('min_finished_at'), String(state.minTs), 'utf8');
+    } catch (err) {
+      console.warn('[results] min_finished_at write failed:', err && err.message ? err.message : err);
+    }
+  }
+  saveArchive();
+  saveSyncState();
+  rebuildRatings();
+  if (soloRemoved) saveSolo();
+  return {
+    removed,
+    soloRemoved,
+    remaining: state.archive.events.length,
+    minTs: state.minTs,
+  };
 }
 
 function archiveCompHeat(comp, heat, reason) {
@@ -518,6 +619,32 @@ function initResults(opts) {
   state.archive = { version: 1, updatedAt: Number(raw && raw.updatedAt) || Date.now(), events };
   state.eventKeys = new Set(events.map((e) => e.key));
 
+  try {
+    const rawMin = Math.max(0, Number(fs.readFileSync(filePath('min_finished_at'), 'utf8')) || 0);
+    /* В файле могут быть и секунды (старый формат), и миллисекунды. */
+    state.minTs = rawMin > 0 && rawMin < 1e12 ? rawMin * 1000 : rawMin;
+  } catch (_) {
+    state.minTs = 0;
+  }
+
+  const soloRaw = readJson(filePath('solo.json'), null);
+  state.solo = new Map();
+  for (const rec of (soloRaw && Array.isArray(soloRaw.records) ? soloRaw.records : [])) {
+    if (!rec || !rec.name || !RECORD_TRACKS.includes(rec.track)) continue;
+    const mode = rec.mode === 'acro' ? 'acro' : 'angle';
+    state.solo.set(soloKey(rec.name, rec.track, mode), {
+      name: String(rec.name).slice(0, 60),
+      class_name: String(rec.class_name || '').slice(0, 60),
+      track: rec.track,
+      mode,
+      time: Number(rec.time) || 0,
+      stars: Math.max(0, Math.min(3, Number(rec.stars) || 0)),
+      attempts: Math.max(1, Number(rec.attempts) || 1),
+      best_at: Number(rec.best_at) || 0,
+      last_at: Number(rec.last_at) || 0,
+    });
+  }
+
   const sync = readJson(filePath('sync-state.json'), null);
   const lanKeys = new Set(events.filter((e) => e.source === 'lan').map((e) => e.key));
   if (sync && Array.isArray(sync.pending)) {
@@ -536,6 +663,179 @@ function initResults(opts) {
   }
   console.log('[results] archive:', events.length, 'events, ratings:', state.ratings.size,
     syncConfigured() ? '(sync on)' : '(local only)');
+}
+
+/* ─── доска рекордов (локальный архив релея) ───────────────────────────
+   На релее нет PHP/auth-web, поэтому доска строится по локальному архиву
+   соревнований, сетевых заездов и одиночным рекордам (solo.json, личность —
+   имя ученика). Рекорды сайта сюда не попадают: они хранятся на сервере и
+   доступны на fly.nayanovaacademy.ru. */
+
+function records(urlObj) {
+  const params = urlObj.searchParams;
+  const kindRaw = String(params.get('kind') || '');
+  const kind = ['solo', 'comp', 'training', 'rated'].includes(kindRaw) ? kindRaw : '';
+  const trackRaw = String(params.get('track') || '');
+  const track = RECORD_TRACKS.includes(trackRaw) ? trackRaw : '';
+  const modeRaw = String(params.get('mode') || '');
+  const mode = modeRaw === 'angle' || modeRaw === 'acro' ? modeRaw : '';
+  const className = String(params.get('class') || '').trim();
+  const q = String(params.get('q') || '').trim().toLowerCase();
+  const per = Math.max(1, Math.min(50, Number(params.get('per')) || 10));
+  const fromRaw = String(params.get('from') || '');
+  const toRaw = String(params.get('to') || '');
+  const fromTs = fromRaw ? new Date(fromRaw + 'T00:00:00').getTime() : 0;
+  const toTs = toRaw ? new Date(toRaw + 'T23:59:59').getTime() : 0;
+
+  const best = new Map();
+  const summary = { runs: 0, solo: 0, training: 0, rated: 0 };
+
+  /* На релее нет auth-id, поэтому личность — имя. Одинаковые имена
+     объединяются: так одиночный рекорд и результат соревнования одного
+     ученика попадают в одну строку доски. */
+  function pushCandidate(candidate) {
+    const entryKey = candidate.track + '|' + candidate.mode + '|n' +
+      String(candidate.name).trim().toLowerCase();
+    const cur = best.get(entryKey);
+    if (!cur) {
+      best.set(entryKey, candidate);
+      return;
+    }
+    cur.attempts += candidate.attempts;
+    const better = candidate.time < cur.time - 0.005
+      || (Math.abs(candidate.time - cur.time) <= 0.005
+        && (KIND_PRIORITY[candidate.kind] || 0) > (KIND_PRIORITY[cur.kind] || 0));
+    if (better) {
+      candidate.attempts = cur.attempts;
+      if (!candidate.class_name && cur.class_name) candidate.class_name = cur.class_name;
+      best.set(entryKey, candidate);
+    } else if (!cur.class_name && candidate.class_name) {
+      cur.class_name = candidate.class_name;
+    }
+  }
+
+  if (kind !== 'solo') {
+    for (const event of state.archive.events) {
+      if (!event || !Array.isArray(event.rows) || !event.track) continue;
+      if (track && event.track !== track) continue;
+      if (mode && (event.mode || 'angle') !== mode) continue;
+      if (kind === 'training' && event.rated) continue;
+      if (kind === 'rated' && !event.rated) continue;
+      const ts = Number(event.finishedAt) || 0;
+      if (fromTs && ts < fromTs) continue;
+      if (toTs && ts > toTs) continue;
+      const eventKind = event.rated ? 'rated' : 'training';
+      for (const row of event.rows) {
+        if (!row || !row.done || row.failed || row.fin == null) continue;
+        const time = Number(row.fin);
+        if (!(time > 0)) continue;
+        const rowClass = String(row.class_name || event.className || '');
+        if (className === '__none__') {
+          if (rowClass) continue;
+        } else if (className && rowClass !== className) {
+          continue;
+        }
+        const name = String(row.name || '');
+        if (q && !name.toLowerCase().includes(q)) continue;
+        summary.runs += 1;
+        summary[eventKind] += 1;
+        pushCandidate({
+          user_id: Number(row.user_id) || 0,
+          name: name || ('Участник ' + (Number(row.user_id) || 0)),
+          class_name: rowClass,
+          track: event.track,
+          mode: event.mode || 'angle',
+          time,
+          stars: 0,
+          ts,
+          kind: eventKind,
+          attempts: 1,
+        });
+      }
+    }
+  }
+
+  if (kind === '' || kind === 'solo') {
+    for (const rec of state.solo.values()) {
+      if (track && rec.track !== track) continue;
+      if (mode && rec.mode !== mode) continue;
+      if (className === '__none__') {
+        if (rec.class_name) continue;
+      } else if (className && rec.class_name !== className) {
+        continue;
+      }
+      if (q && !String(rec.name).toLowerCase().includes(q)) continue;
+      const time = Number(rec.time);
+      if (!(time > 0)) continue;
+      const ts = Number(rec.best_at) || 0;
+      if (fromTs && ts < fromTs) continue;
+      if (toTs && ts > toTs) continue;
+      const attempts = Math.max(1, Number(rec.attempts) || 1);
+      summary.runs += attempts;
+      summary.solo += attempts;
+      pushCandidate({
+        user_id: 0,
+        name: rec.name,
+        class_name: rec.class_name || '',
+        track: rec.track,
+        mode: rec.mode,
+        time,
+        stars: Math.max(0, Math.min(3, Number(rec.stars) || 0)),
+        ts,
+        kind: 'solo',
+        attempts,
+      });
+    }
+  }
+
+  const grouped = new Map();
+  for (const rec of best.values()) {
+    const key = rec.track + '|' + rec.mode;
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(rec);
+  }
+  const groups = [];
+  for (const list of grouped.values()) {
+    list.sort((a, b) => (a.time - b.time) || String(a.name).localeCompare(String(b.name), 'ru'));
+    const total = list.length;
+    const rows = list.slice(0, per).map((r, i) => Object.assign({}, r, { rank: i + 1 }));
+    groups.push({
+      track: rows[0].track,
+      mode: rows[0].mode,
+      record: rows[0].time,
+      total,
+      rows,
+    });
+  }
+  groups.sort((a, b) => {
+    const ta = RECORD_TRACKS.indexOf(a.track);
+    const tb = RECORD_TRACKS.indexOf(b.track);
+    if (ta !== tb) return (ta < 0 ? 999 : ta) - (tb < 0 ? 999 : tb);
+    return (a.mode === 'angle' ? 0 : 1) - (b.mode === 'angle' ? 0 : 1);
+  });
+
+  const classes = new Set();
+  for (const event of state.archive.events) {
+    for (const row of event.rows || []) {
+      const cls = String(row.class_name || event.className || '');
+      if (cls) classes.add(cls);
+    }
+  }
+  const classList = [...classes].sort((a, b) => a.localeCompare(b, 'ru'));
+
+  return {
+    source: 'local',
+    updatedAt: state.archive.updatedAt,
+    groups,
+    total: best.size,
+    summary,
+    facets: {
+      classes: classList,
+      tracks: RECORD_TRACKS,
+      modes: ['angle', 'acro'],
+      kinds: ['solo', 'comp', 'training', 'rated'],
+    },
+  };
 }
 
 function writeJson(res, code, data) {
@@ -569,6 +869,10 @@ function handleHttp(req, res, urlObj) {
       updatedAt: state.archive.updatedAt,
       events: history(Number(urlObj.searchParams.get('limit')) || 30),
     });
+    return true;
+  }
+  if (pathname === '/api/results/records') {
+    writeJson(res, 200, records(urlObj));
     return true;
   }
   if (pathname === '/api/results/student') {
@@ -610,8 +914,11 @@ module.exports = {
   archiveAllDone,
   archiveInterrupted,
   archiveNetEvent,
+  archiveSoloResult,
+  purgeBefore,
   leaderboard,
   history,
+  records,
   ratingFor,
   ratingTop: leaderboard,
   compRatingPublic,

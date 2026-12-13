@@ -2,8 +2,11 @@
 
 Самодостаточная статическая страница-симулятор полёта (three.js, vanilla JS).
 
-Прод: `https://fly.nayanovaacademy.ru` — nginx-статика, серверной части нет;
-репозитория git нет (по решению владельца) — источник для правок: этот каталог.
+Прод: `https://fly.nayanovaacademy.ru` — nginx-статика (+ PHP-бэкенд `server/`);
+источник для правок — этот каталог, он же git-репозиторий:
+`origin` = `https://github.com/BesuglovS/fly-web.git`, рабочая ветка `main`.
+Правки вносим в рабочее дерево, коммитим и пушим в `origin/main`;
+подтягивать чужие изменения — `git pull --ff-only`.
 Симулятор перенесён сюда из `C:\websites\na\pioneer-web\fly\` (там теперь только
 редирект `/fly/` → этот домен; ссылки главной/гамбургера pioneer ведут сюда).
 
@@ -339,6 +342,7 @@ fly.nayanovaacademy.ru  # nginx-конфиг: 80→301; wildcard cert.pem/key.pe
                         # security-набор продублирован в каждом location с add_header
 deploy.ps1              # public/ → webroot, server/ → app/; см. «Команды»
 .env / .env.example     # DEPLOY_SSH_HOST/PORT/USER/KEY/DEPLOY_REMOTE_PATH
+.git/                   # репозиторий: origin = github.com/BesuglovS/fly-web, ветка main
 AGENTS.md               # этот файл
 ```
 
@@ -355,6 +359,11 @@ AGENTS.md               # этот файл
 ## 🛠 Команды (Windows PowerShell)
 
 ```bash
+git pull --ff-only      # подтянуть изменения из origin/main (репозиторий — этот каталог)
+git status -sb          # что изменено / насколько отстаём от origin/main
+git add -A; git commit -m "…"   # фиксируем правки
+git push origin main    # отправить в github.com/BesuglovS/fly-web
+
 .\deploy.ps1 -DryRun    # просмотр команд
 .\deploy.ps1            # деплой: tar public/ | ssh rm -rf + mkdir + untar;
                         # затем scp nginx-конфиг → /tmp;
@@ -363,6 +372,7 @@ AGENTS.md               # этот файл
 ```
 
 Билда нет: контент — готовая статика; правки в `public/` сразу уходят в прод.
+Git и деплой независимы: `push` обновляет GitHub, прод меняет только `deploy.ps1`.
 
 ## 💻 Конвенции app.js (структура кода)
 

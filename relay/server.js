@@ -2962,6 +2962,7 @@ function makeClient(ws) {
     compHeatId: 0,
     compSid: 0,
     joined: 0,
+    seenAt: Date.now(),
     windowStart: Date.now(),
     stCount: 0,
     ctrlCount: 0,
@@ -2998,6 +2999,7 @@ wss.on('connection', (ws) => {
     let msg;
     try { msg = JSON.parse(raw); } catch (_) { return; }
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
+    client.seenAt = Date.now();
     if (!allow(client, msg.t)) return;
 
     switch (msg.t) {
@@ -3010,13 +3012,18 @@ wss.on('connection', (ws) => {
         const station = sanitizeStation(msg.station);
         if (station && station !== client.station) {
           let conflict = null;
+          const now = Date.now();
           for (const other of clients.values()) {
             if (other === client || other.station !== station) continue;
-            /* Живой компьютер, уже сидящий в комнате соревнования, не
-               выкидываем: иначе вторая вкладка с ?station=... выбивала
-               настоящую машину из турнира и получала её состояние. */
             const alive = other.ws && other.ws.readyState === 1;
-            if (alive && comp && comp.roomId && other.roomId === comp.roomId) {
+            /* Живой компьютер метку не отдаёт: иначе вторая вкладка с
+               ?station=... выбивала настоящую машину из турнира и получала
+               её состояние. Исключение — сокет, который «завис» без комнаты
+               (закрытая вкладка, оборванный Wi-Fi): через 45 с молчания
+               метку можно занять. */
+            const idleFor = now - Number(other.seenAt || 0);
+            const staleIdle = !other.roomId && idleFor > 45000;
+            if (alive && !staleIdle) {
               conflict = other;
               break;
             }

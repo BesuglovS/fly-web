@@ -122,6 +122,10 @@ class FlyDb
             self::migrateV7($db);
             $db->exec('PRAGMA user_version = 7');
         }
+        if ($version < 8) {
+            self::migrateV8($db);
+            $db->exec('PRAGMA user_version = 8');
+        }
     }
 
     /**
@@ -318,6 +322,24 @@ class FlyDb
         }
         if (!isset($cols['finishes'])) {
             $db->exec('ALTER TABLE ratings ADD COLUMN finishes INTEGER NOT NULL DEFAULT 0');
+        }
+    }
+
+    /**
+     * Миграция v8: подтверждение приёма SDP.
+     *
+     * Раньше сигнал удалялся сразу при чтении, ещё до отправки ответа: обрыв
+     * HTTP после коммита терял offer/answer безвозвратно. Теперь сигнал
+     * помечается доставленным и удаляется только по ack клиента (или по TTL).
+     */
+    private static function migrateV8(PDO $db): void
+    {
+        $cols = [];
+        foreach ($db->query('PRAGMA table_info(signals)') as $row) {
+            $cols[(string) $row['name']] = true;
+        }
+        if (!isset($cols['delivered_at'])) {
+            $db->exec('ALTER TABLE signals ADD COLUMN delivered_at INTEGER NOT NULL DEFAULT 0');
         }
     }
 

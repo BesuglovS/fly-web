@@ -191,6 +191,53 @@ function flyRateLimit(PDO $db, int $userId): void
     }
 }
 
+/**
+ * Забрать входящие SDP. Сигнал помечается доставленным, но НЕ удаляется:
+ * удаление — только по ack клиента (flySignalsAck) или по TTL в cleanup.
+ * Если ответ потерялся по дороге, через $redeliverAfter секунд сигнал
+ * выдаётся снова (at-least-once) — иначе пара восстанавливалась только
+ * watchdog'ом через ~7 с.
+ *
+ * @return array<int,array{id:int,from_user_id:int,sdp_type:string,sdp:string}>
+ */
+function flySignalsFetch(PDO $db, int $roomId, int $userId, int $now, int $redeliverAfter = 5): array
+{
+    $stmt = $db->prepare(
+        'SELECT id, from_user_id, sdp_type, sdp
+           FROM signals
+          WHERE room_id = ? AND to_user_id = ? AND (delivered_at = 0 OR delivered_at <= ?)
+          ORDER BY id ASC
+          LIMIT 32'
+    );
+    $stmt->execute([$roomId, $userId, $now - $redeliverAfter]);
+    $rows = $stmt->fetchAll();
+    if ($rows) {
+        $ids = array_map(static fn(array $r): int => (int) $r['id'], $rows);
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $db->prepare("UPDATE signals SET delivered_at = ? WHERE id IN ($placeholders)")
+            ->execute(array_merge([$now], $ids));
+    }
+    return $rows;
+}
+
+/** Подтверждение приёма: удаляем только свои и только подтверждённые. */
+function flySignalsAck(PDO $db, int $roomId, int $userId, array $ids): void
+{
+    $clean = [];
+    foreach ($ids as $id) {
+        $id = (int) $id;
+        if ($id > 0) {
+            $clean[$id] = true;
+        }
+    }
+    if (!$clean) {
+        return;
+    }
+    $list = implode(',', array_map('intval', array_keys($clean)));
+    $db->prepare("DELETE FROM signals WHERE room_id = ? AND to_user_id = ? AND id IN ($list)")
+        ->execute([$roomId, $userId]);
+}
+
 /** @return array<int,array{user_id:int,name:string,slot:int,role:string}> */
 function flyParticipants(PDO $db, int $roomId, ?int $spectatorId = null): array
 {

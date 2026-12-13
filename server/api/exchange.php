@@ -42,11 +42,17 @@ if (count($send) > FLY_MAX_PLAYERS) {
     $send = array_slice($send, 0, FLY_MAX_PLAYERS);
 }
 $control = isset($body['control']) && is_array($body['control']) ? $body['control'] : null;
+$ack = isset($body['ack']) && is_array($body['ack']) ? array_slice($body['ack'], 0, 64) : [];
 
-$signals = FlyDb::immediateTxn($db, function (PDO $db) use ($send, $roomId, $userId, $now, $control, $isAdmin): array {
+$signals = FlyDb::immediateTxn($db, function (PDO $db) use ($send, $roomId, $userId, $now, $control, $isAdmin, $ack): array {
     // ─── управление игрой хостом ───
     if ($control !== null) {
         flyApplyControl($db, $roomId, $userId, $control, $now, $isAdmin);
+    }
+
+    // ─── подтверждение уже обработанных SDP ───
+    if ($ack) {
+        flySignalsAck($db, $roomId, $userId, $ack);
     }
 
     // ─── исходящие SDP ───
@@ -85,22 +91,12 @@ $signals = FlyDb::immediateTxn($db, function (PDO $db) use ($send, $roomId, $use
     $db->prepare('UPDATE players SET seen_at = ? WHERE user_id = ?')->execute([$now, $userId]);
     flyEnsureHost($db, $roomId);
 
-    $stmt = $db->prepare(
-        'SELECT id, from_user_id, sdp_type, sdp
-           FROM signals
-          WHERE room_id = ? AND to_user_id = ?
-          ORDER BY id ASC'
-    );
-    $stmt->execute([$roomId, $userId]);
-    $rows = $stmt->fetchAll();
-
-    if ($rows) {
-        $ids = array_map(static fn(array $r): int => (int) $r['id'], $rows);
-        $placeholders = implode(',', array_fill(0, count($ids), '?'));
-        $db->prepare("DELETE FROM signals WHERE id IN ($placeholders)")->execute($ids);
-    }
+    /* Сигналы не удаляем при чтении: клиент подтвердит их следующим запросом
+       (ack), а потерянный ответ приведёт к повторной выдаче через 5 с. */
+    $rows = flySignalsFetch($db, $roomId, $userId, $now);
 
     return array_map(static fn(array $r): array => [
+        'id' => (int) $r['id'],
         'from_user_id' => (int) $r['from_user_id'],
         'type' => (string) $r['sdp_type'],
         'sdp' => (string) $r['sdp'],

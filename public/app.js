@@ -4145,6 +4145,9 @@ function stopNet(skipRelayLeave){
   netRoom.pending = [];
   netRoom.control = {};
   netRoom.active = false;
+  /* Подтверждения и дедупликация SDP живут только в пределах комнаты. */
+  netRoom.signalAck = [];
+  netRoom.signalSeen = null;
   netRaceStop();
   netRoom.polling = false;
   netRoom.info = null;
@@ -4204,10 +4207,16 @@ async function netPollOnce(){
     const control = (netRoom.control && Object.keys(netRoom.control).length) ? netRoom.control : null;
     const body = { room_id: netRoom.id, send };
     if(control) body.control = control;
+    /* Подтверждаем уже обработанные SDP: сервер удаляет их только по ack. */
+    const ack = (netRoom.signalAck || []).slice(0, 64);
+    if(ack.length) body.ack = ack;
     const data = await netApi('exchange.php', body);
     /* Пока ждали ответ, игрок мог выйти из комнаты: применять данные к
        остановленной сессии нельзя (иначе восстанавливались пиры и уровень). */
     if(!netRoom.active || netRoom.id !== pollRoomId) return;
+    if(ack.length && netRoom.signalAck){
+      netRoom.signalAck = netRoom.signalAck.filter(id => ack.indexOf(id) === -1);
+    }
     if(send.length) netRoom.pending = netRoom.pending.filter(x => send.indexOf(x) === -1);
     if(control) netRoom.control = {};
     if(data.room) netRoom.info = data.room;
@@ -4217,7 +4226,16 @@ async function netPollOnce(){
     if(Array.isArray(data.maxOptions) && data.maxOptions.length) netRoom.maxOptions = data.maxOptions;
     applyParticipants(data.participants || []);
     applyNetGame(false);
-    for(const sig of (data.signals || [])) await handleSignal(sig);
+    for(const sig of (data.signals || [])){
+      /* Подтверждаем только успешно обработанные: иначе сигнал потеряется
+         (сервер удаляет его по ack). */
+      const ok = await handleSignal(sig);
+      const sid = Number(sig.id) || 0;
+      if(ok && sid){
+        netRoom.signalAck = netRoom.signalAck || [];
+        if(netRoom.signalAck.indexOf(sid) === -1) netRoom.signalAck.push(sid);
+      }
+    }
     netRoom.pollTimeouts = 0;
     updateNetStatusText();
     renderNetBody();
@@ -5191,9 +5209,21 @@ function netQueueSdp(to, type, sdp){
 
 async function handleSignal(sig){
   const from = Number(sig.from_user_id);
-  if(!from || from === netRoom.selfId) return;
+  const sid = Number(sig.id) || 0;
+  /* Повторная доставка (at-least-once): уже обработанный сигнал игнорируем,
+     чтобы не создавать второй ответ на тот же offer. */
+  netRoom.signalSeen = netRoom.signalSeen || new Set();
+  if(sid && netRoom.signalSeen.has(sid)) return true;
+  if(sid){
+    netRoom.signalSeen.add(sid);
+    if(netRoom.signalSeen.size > 400){
+      const oldest = netRoom.signalSeen.values().next().value;
+      netRoom.signalSeen.delete(oldest);
+    }
+  }
+  if(!from || from === netRoom.selfId) return true;
   const p = ensurePeer(from);
-  if(!p.pc) return;
+  if(!p.pc) return false;
   let sdp = sig.sdp, type = sig.type;
   // Совместимость со старым форматом (слал JSON описания целиком как sdp).
   if(typeof sdp === 'string' && sdp.charAt(0) === '{'){
@@ -5212,7 +5242,12 @@ async function handleSignal(sig){
         await p.pc.setRemoteDescription(desc);
       }
     }
-  }catch(_){}
+  }catch(_){
+    /* Не подтверждаем: сервер выдаст сигнал повторно через 5 с. */
+    if(sid) netRoom.signalSeen.delete(sid);
+    return false;
+  }
+  return true;
 }
 
 function netIceDone(p){

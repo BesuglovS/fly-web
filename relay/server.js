@@ -53,6 +53,13 @@ process.on('uncaughtException', (err) => {
 process.on('unhandledRejection', (err) => {
   console.error('[relay] unhandled rejection:', err && err.stack ? err.stack : err);
 });
+/* Архив пишется пакетом (300 мс); при штатном выходе сбрасываем хвост. */
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    try { results.flushArchive(); } catch (_) {}
+    process.exit(0);
+  });
+}
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const PUBDIR = path.join(__dirname, '..', 'public');
@@ -92,6 +99,7 @@ const COMP_STUDENTS_MAX = 64;       // предохранитель для кл�
 const COMP_ROSTER_MAX = 1500;       // список auth-web для добавления между заездами
 const COMP_CAMERA_PICK_MS = 10000;  // выбор камеры (C) перед отсчётом
 const COMP_COUNTDOWN_MS = 5000;     // общий отсчёт до старта
+const COMP_REBIND_GRACE_MS = 10000; // время на переподключение (F5/Wi-Fi) до DNF
 const COMP_NAME_MAX = 60;
 /* Форматы турнира:
    heats   — отборочные заезды с проходом лучших (режим по умолчанию);
@@ -316,6 +324,7 @@ function compStateSnapshot() {
       rounds: comp.rounds.map((r) => ({
         index: Number(r.index) || 1,
         name: String(r.name || ''),
+        qualify: Number(r.qualify) || 0,
         heats: r.heats.map((h) => ({
           id: Number(h.id),
           number: Number(h.number) || Number(h.id),
@@ -367,8 +376,10 @@ function compSaveState() {
     try {
       fs.renameSync(tmp, COMP_STATE_FILE);
     } catch (_) {
-      try { fs.rmSync(COMP_STATE_FILE, { force: true }); } catch (__) {}
-      fs.renameSync(tmp, COMP_STATE_FILE);
+      /* Цель не удаляем: если rename не удался, копируем поверх, чтобы не
+         потерять состояние турнира из-за секундной блокировки файла. */
+      fs.copyFileSync(tmp, COMP_STATE_FILE);
+      try { fs.unlinkSync(tmp); } catch (__) {}
     }
   } catch (err) {
     console.warn('[comp] state save failed:', err && err.message ? err.message : err);
@@ -379,13 +390,18 @@ function compSaveState() {
 function compRestoreState() {
   if (comp) return false;
   let data = null;
-  try {
-    if (!fs.existsSync(COMP_STATE_FILE)) return false;
-    data = JSON.parse(fs.readFileSync(COMP_STATE_FILE, 'utf8'));
-  } catch (err) {
-    console.warn('[comp] state restore skipped:', err && err.message ? err.message : err);
-    return false;
+  /* Если основной файл не успел появиться (kill во время записи), пробуем
+     .tmp: compSaveState пишет именно туда перед rename. */
+  for (const file of [COMP_STATE_FILE, COMP_STATE_FILE + '.tmp']) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      break;
+    } catch (err) {
+      console.warn('[comp] state restore skipped:', file, err && err.message ? err.message : err);
+    }
   }
+  if (!data) return false;
   const saved = data && data.comp;
   if (!saved || !Array.isArray(saved.students) || !saved.students.length
     || !Array.isArray(saved.rounds) || !saved.rounds.length) {
@@ -488,6 +504,7 @@ function compRestoreState() {
       rounds.push({
         index: Number(r.index) || rounds.length + 1,
         name: sanitizeName(r.name, 40) || ('Раунд ' + (rounds.length + 1)),
+        qualify: Number(r.qualify) || 0,
         heats,
       });
     }
@@ -736,6 +753,9 @@ function compBuildHeats(students) {
   let roundIndex = 1;
   while (prev.length > 1) {
     const q = Math.max(1, Math.floor(cap / prev.length));
+    /* Фиксируем число проходящих на раунд: heatSize может измениться
+       (добавили участника), и пересчёт q на финише разошёлся бы с сеткой. */
+    rounds[rounds.length - 1].qualify = q;
     const sources = [];
     for (const heat of prev) {
       for (let place = 1; place <= q; place++) sources.push({ heatId: heat.id, place });
@@ -1269,6 +1289,10 @@ function compRebindStation(client) {
     client.compHeatId = heat.id;
     const live = heat.live && heat.live[n];
     if (live && live.failed && !live.done) delete heat.live[n];
+    /* Переподключились — отменяем провизорный DNF и отложенную финализацию. */
+    if (heat.finishTimer) { clearTimeout(heat.finishTimer); heat.finishTimer = null; }
+    heat.finishScheduled = false;
+    heat.rebindUntil = 0;
     return;
   }
 }
@@ -1536,7 +1560,10 @@ function compPublic(opts) {
     activeHeat: compHeatPublic(active),
     nextHeat: compHeatPublic(next),
     lastHeat: compHeatPublic(last),
-    finalHeatId: comp.rounds.length
+    /* Пустой последний раунд (все заезды вычищены) не должен ронять
+       построение снапшота: без id доска просто не подсветит финал. */
+    finalHeatId: (comp.rounds.length
+      && comp.rounds[comp.rounds.length - 1].heats.length)
       ? comp.rounds[comp.rounds.length - 1].heats[comp.rounds[comp.rounds.length - 1].heats.length - 1].id
       : 0,
     standings: compStandings(),
@@ -2024,6 +2051,8 @@ function compStartHeat(adminClient) {
   heat.startToken = heat.id + ':' + Date.now();
   heat.finishReason = '';
   heat.finishScheduled = false;
+  heat.rebindUntil = 0;
+  if (heat.finishTimer) { clearTimeout(heat.finishTimer); heat.finishTimer = null; }
 
   comp.phase = 'countdown';
   comp.activeHeatId = heat.id;
@@ -2066,6 +2095,9 @@ function compFinalizeHeat(heat, reason) {
   if (!comp || !heat || heat.status !== 'running') return;
   if (comp.phaseTimer) { clearTimeout(comp.phaseTimer); comp.phaseTimer = null; }
   if (comp.heatTimer) { clearTimeout(comp.heatTimer); comp.heatTimer = null; }
+  if (heat.finishTimer) { clearTimeout(heat.finishTimer); heat.finishTimer = null; }
+  heat.finishScheduled = false;
+  heat.rebindUntil = 0;
 
   const rows = heat.participants.map((sid) => {
     const live = (heat.live && heat.live[sid]) || {};
@@ -2111,7 +2143,7 @@ function compFinalizeHeat(heat, reason) {
     const nextRound = round ? comp.rounds[round.index] : null;
     if (nextRound) {
       const cap = Math.max(1, Math.min(COMP_MAX, Number(comp.heatSize) || COMP_MAX));
-      const q = Math.max(1, Math.floor(cap / round.heats.length));
+      const q = Math.max(1, Number(round && round.qualify) || Math.floor(cap / round.heats.length));
       heat.qualifiers = rows.filter((r) => !r.failed && r.place <= q).map((r) => r.sid);
     } else {
       heat.qualifiers = rows.map((r) => r.sid);
@@ -2131,8 +2163,11 @@ function compFinalizeHeat(heat, reason) {
   comp.phase = (compAllHeatsDone() && !next) ? 'finished' : 'heat_done';
   if (comp.phase === 'finished') comp.currentHeatId = 0;
 
-  results.archiveCompHeat(comp, heat, reason || heat.finishReason || 'admin');
+  /* Сначала состояние заезда на диске, затем архив: kill между ними не
+     оставит heat «running» с уже записанным результатом (после рестарта
+     compRestoreState увидит done и досохранит событие через archiveAllDone). */
   compSaveState();
+  results.archiveCompHeat(comp, heat, reason || heat.finishReason || 'admin');
   compBroadcast();
   const room = rooms.get(comp.roomId);
   if (room) pushRoom(room);
@@ -2321,10 +2356,22 @@ function compAddStudent(adminClient, msg) {
      заполнении состава по результатам). */
   const targets = [];
   if (format === 'points') {
+    let noRoom = false;
     for (const round of comp.rounds) {
       if (!round.heats.some((h) => h.status === 'pending')) continue;
       const heat = compRoundPendingHeatWithRoom(round, cap);
+      /* Не создаём «сольный» заезд: иначе добавленный в заполненном турнире
+         ученик летал бы один и получал 25 очков за раунд. */
+      if (!heat) { noRoom = true; break; }
       targets.push({ round, heat });
+    }
+    if (noRoom) {
+      send(adminClient.ws, {
+        t: 'error',
+        code: 'comp_students',
+        message: 'В следующих заездах нет свободного места для участника',
+      });
+      return;
     }
     if (!targets.length) {
       send(adminClient.ws, {
@@ -2629,6 +2676,20 @@ function compAssignStation(adminClient, msg) {
   if (room) pushRoom(room);
   compBroadcast();
 }
+/* Отложить финализацию заезда. Если кто-то отключился, даём время на
+   переподключение (rebind отменит таймер), иначе — короткая пауза, чтобы
+   успели дойти последние пакеты. */
+function compScheduleFinish(heat, reason, delay) {
+  if (!comp || !heat) return;
+  if (heat.finishTimer) clearTimeout(heat.finishTimer);
+  heat.finishScheduled = true;
+  heat.finishTimer = setTimeout(() => {
+    heat.finishTimer = null;
+    if (!comp || comp.activeHeatId !== heat.id) return;
+    const h = compFindHeat(heat.id);
+    if (h && h.status === 'running') compFinalizeHeat(h, reason);
+  }, Math.max(0, Number(delay) || 0));
+}
 function compHandleRace(client, msg) {
   if (!comp || comp.phase !== 'running') return;
   const heat = compFindHeat(comp.activeHeatId);
@@ -2683,12 +2744,10 @@ function compHandleRace(client, msg) {
     return !!(l && (l.done || l.failed));
   });
   if (allDone && !heat.finishScheduled) {
-    heat.finishScheduled = true;
-    setTimeout(() => {
-      if (!comp || comp.activeHeatId !== heat.id) return;
-      const h = compFindHeat(heat.id);
-      if (h && h.status === 'running') compFinalizeHeat(h, 'all-done');
-    }, 150);
+    const wait = heat.rebindUntil && heat.rebindUntil > Date.now()
+      ? heat.rebindUntil - Date.now()
+      : 150;
+    compScheduleFinish(heat, 'all-done', wait);
   }
 }
 
@@ -2840,6 +2899,13 @@ function leaveRoom(client) {
   const isComp = !!(room.params && room.params.competition);
   room.members.delete(client.id);
 
+  /* Парная/директорская гонка: запоминаем имя ушедшего на минуту, чтобы
+     после F5 или обрыва Wi-Fi он мог вернуться в идущий заезд. */
+  if (!isComp && !wasHost && room.started && (room.pair || room.director)) {
+    if (!room.departed) room.departed = new Map();
+    room.departed.set(client.name, { at: Date.now() });
+  }
+
   /* Соревнование: уход администратора не уничтожает турнир (доска может
      вернуться); уход гонщика в активном заезде фиксируется как сход. */
   if (isComp) {
@@ -2873,18 +2939,16 @@ function leaveRoom(client) {
       if (heat && heat.status === 'running' && comp.phase === 'running') {
         const sid = Number(client.compSid);
         heat.live[sid] = { done: false, failed: true, fin: null, time: 0, prog: 0 };
+        /* DNF провизорный: перезагрузка страницы и обрыв Wi-Fi не должны
+           стоить места/очков, поэтому финализацию откладываем. */
+        heat.rebindUntil = Date.now() + COMP_REBIND_GRACE_MS;
         const allDone = heat.participants.every((s) => {
           const l = heat.live[s];
           return !!(l && (l.done || l.failed));
         });
-        if (allDone && !heat.finishScheduled) {
-          heat.finishScheduled = true;
-          setTimeout(() => {
-            if (!comp || comp.activeHeatId !== heat.id) return;
-            const h = compFindHeat(heat.id);
-            if (h && h.status === 'running') compFinalizeHeat(h, 'disconnect');
-          }, 300);
-        }
+        /* Перезапускаем таймер, даже если он уже был: иначе финиш другого
+           гонщика за 150 мс до отключения финализировал бы заезд сразу. */
+        if (allDone) compScheduleFinish(heat, 'disconnect', COMP_REBIND_GRACE_MS);
       }
     }
     client.compHeatId = 0;
@@ -3124,11 +3188,18 @@ wss.on('connection', (ws) => {
           send(ws, { t: 'error', message: 'В соревнование входят с компьютеров класса' });
           break;
         }
-        if (!roomComp && (room.pair || room.director) && room.started) {
-          send(ws, { t: 'error', message: 'Гонка уже идёт' });
+        /* Вернуться в идущую пару/директорскую гонку можно только под тем
+           же именем в течение минуты (F5/обрыв Wi-Fi). Новых участников не
+           пускаем — иначе они влезали бы в чужой заезд. */
+        const departed = room.departed && room.departed.get(client.name);
+        const canRejoin = !!((room.pair || room.director) && room.started
+          && departed && Date.now() - Number(departed.at || 0) < 60000);
+        if (!roomComp && (room.pair || room.director) && room.started && !canRejoin) {
+          send(ws, { t: 'error', code: 'race_started', message: 'Гонка уже идёт' });
           break;
         }
         if (room.members.size >= room.max) { send(ws, { t: 'error', message: 'Комната заполнена' }); break; }
+        if (canRejoin) room.departed.delete(client.name);
         joinRoom(client, room);
         welcome(ws, client, room);
         pushRoom(room);
@@ -3144,7 +3215,9 @@ wss.on('connection', (ws) => {
 
       /* ── соревнование ── */
       case 'comp_sync':
-        compSendState(client);
+        /* Только участник комнаты турнира: иначе любой сокет в LAN мог
+           запросить полный снапшот (имена, сетка) и нагрузить сервер. */
+        if (comp && client.roomId === comp.roomId) compSendState(client);
         break;
 
       case 'comp_create':
@@ -3267,7 +3340,20 @@ wss.on('connection', (ws) => {
           compHandleRace(client, msg);
           break;
         }
-        const out = Object.assign({}, msg, { id: client.id });
+        /* Собираем по allow-list и зажимаем числа: раньше любой клиент мог
+           разослать всем до 256 КБ произвольного JSON. */
+        let fin = msg.fin != null ? Number(msg.fin) : null;
+        if (fin !== null && !Number.isFinite(fin)) fin = null;
+        const out = {
+          t: 'race',
+          id: client.id,
+          name: client.name,
+          prog: Math.max(0, Math.min(1000, Number(msg.prog) || 0)),
+          time: Math.max(0, Math.min(3600, Number(msg.time) || 0)),
+          done: !!msg.done,
+          failed: !!msg.failed,
+          fin,
+        };
         for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);
         break;
       }

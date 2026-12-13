@@ -379,7 +379,7 @@ class FlyDb
      * Удалить протухших игроков, осиротевшие комнаты и старые сигналы.
      * Кэш SDP-сообщений короткоживущий: дольше пары минут они не нужны.
      */
-    public static function cleanup(PDO $db, ?int $now = null, int $playerTtl = 20, int $signalTtl = 120): void
+    public static function cleanup(PDO $db, ?int $now = null, int $playerTtl = 60, int $signalTtl = 120): void
     {
         $now = $now ?? time();
         $playerCut = $now - $playerTtl;

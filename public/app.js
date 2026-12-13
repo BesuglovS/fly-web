@@ -1345,7 +1345,7 @@ async function webhidRequest(){
 }
 
 async function webhidAutoReconnect(){
-  if(!webhid.supported) return;
+  if(!webhid.supported || webhid.opened) return;
   try{
     const granted = await navigator.hid.getDevices();
     if(granted && granted.length){ await webhidOpenDevice(granted[0], true); webhidUpdateUi(); }
@@ -1578,7 +1578,10 @@ function gpUpdate(){
     stickL.x = s.L.x; stickL.y = s.L.y;
     stickR.x = s.R.x; stickR.y = s.R.y;
   }
-  gpServiceButtons();
+  /* Сервисные кнопки — только с активного (включённого и взведённого)
+     пульта; иначе «выключенный» пульт всё равно менял камеру/уровень. */
+  if(active) gpServiceButtons();
+  else gpPrevButtons = gamepad.buttons.map(v => v > 0.5);
   if(gpCalOpen) updateGpCalibrationLive();
   updateGamepadHud();
 }
@@ -1636,6 +1639,11 @@ function gpCloseModal(){
   saveGpConfig(gamepad.config);
   updateGamepadHud();
   resumeAfterModal();
+  /* Esc/клик по фону закрывают настройки, не возвращая стартовый экран:
+     иначе меню исчезало, а хоткеи не работали (stStep !== 0). */
+  if(stStep !== 0 && !startScreenEl.classList.contains('show')){
+    showStart(stStep, stTarget);
+  }
 }
 
 let gpShownDevice = null;   // устройство, чьи оси сейчас показываются
@@ -1649,7 +1657,7 @@ function buildGpDeviceList(){
   if(!gpDeviceEl) return;
   const active = gamepad.axisIndex;
   const opts = gamepad.list.map(g =>
-    `<option value="${g.index}" ${g.index===active?'selected':''}>${shortGpDeviceLabel(g)}</option>`
+    `<option value="${g.index}" ${g.index===active?'selected':''}>${escapeHtml(shortGpDeviceLabel(g))}</option>`
   ).join('');
   gpDeviceEl.innerHTML = opts || '<option value="-1">— нет устройств —</option>';
   // если текущее устройство отсутствует в списке, добавим его, чтобы не терять выбор
@@ -1812,6 +1820,12 @@ function webhidInit(){
   webhidUpdateUi();
   if(!webhid.supported) return;
   navigator.hid.addEventListener('disconnect', webhidOnNativeDisconnect);
+  /* После физического переподключения браузер присылает connect: без этого
+     пульт оживал только после повторного выбора в модалке. */
+  navigator.hid.addEventListener('connect', () => webhidAutoReconnect());
+  document.addEventListener('visibilitychange', () => {
+    if(!document.hidden) webhidAutoReconnect();
+  });
   webhidAutoReconnect();
 }
 webhidInit();
@@ -2199,7 +2213,10 @@ function stationSortKeyApp(id){
 function compStationFromEnv(){
   if(!NET_RELAY) return '';
   /* На странице администратора/наблюдателя метка ПК из localStorage не должна включать режим ученика. */
-  if(NET_QS.has('compadmin') || NET_QS.has('comp') || COMP_VIEWER || /(?:^#|&)comp=/.test(String(location.hash || ''))) return '';
+  if(NET_QS.has('compadmin') || COMP_VIEWER || /(?:^#|&)comp=/.test(String(location.hash || ''))) return '';
+  /* Парная гонка/гонка с наблюдателем — это не соревнование по станциям:
+     сохранённая метка иначе уводила ПК в comp-режим вместо входа в пару. */
+  if(NET_AUTO_PAIR || NET_AUTO_DIRECTOR) return '';
   const q = normalizeStation(NET_QS.get('station') || '');
   if(q){
     try{ localStorage.setItem(COMP_STATION_KEY, q); }catch(_){}
@@ -2208,7 +2225,7 @@ function compStationFromEnv(){
   try{ const s = normalizeStation(localStorage.getItem(COMP_STATION_KEY) || ''); return s || ''; }catch(_){ return ''; }
 }
 const NET_STATION = compStationFromEnv();
-const COMP_ADMIN_PAGE = NET_QS.has('compadmin') || NET_QS.has('comp') || COMP_VIEWER || /(?:^#|&)comp=/.test(String(location.hash || ''));
+const COMP_ADMIN_PAGE = NET_QS.has('compadmin') || COMP_VIEWER || /(?:^#|&)comp=/.test(String(location.hash || ''));
 const NET_AUTO_COMP = !!(NET_STATION || COMP_ADMIN_PAGE);
 /* Пакет соревнования передаётся с сайта в hash ссылки (не уходит на сервер). */
 function b64UrlEncode(str){
@@ -2344,9 +2361,10 @@ function relayAutoPairTry(){
     const p = r.params || {};
     if(NET_AUTO_PAIR && !p.pair) return false;
     if(NET_AUTO_DIRECTOR && !p.director) return false;
-    if(r.started) return false;
     const cap = p.pair ? 2 : (p.director ? (Number(p.racersMax) || 6) : 0);
     if(!cap) return false;
+    /* Идущую гонку тоже пробуем: сервер пустит только того, кто выпал из
+       неё недавно под тем же именем (возврат после F5/обрыва Wi-Fi). */
     return Math.max(0, Number(r.count) - 1) < cap;
   });
   if(!room) return false;
@@ -2523,7 +2541,15 @@ function relayOnMessage(data){
           '<button class="primary" data-action="menu">К уровням</button></div></div>');
       }
     } else {
-      if(/Комната заполнена|Гонка уже идёт/i.test(String(m.message || ''))){
+      if(m.code === 'race_started'){
+        /* Идущую гонку автовходом не берём: сервер пустит только того, кто
+           недавно выпал из неё под тем же именем. */
+        relayAutoPairDone = true;
+        netSetStatus('⚠ ' + m.message, false);
+        renderNetBody();
+        return;
+      }
+      if(/Комната заполнена/i.test(String(m.message || ''))){
         /* Автовход не удался — попробуем другую открытую пару при следующем лобби. */
         relayAutoPairDone = false;
         relaySend({ t:'lobby' });
@@ -5027,8 +5053,17 @@ function renderRaceResult(){
   const total = netRaceTotal();
   const rows = netRaceSortRows();
   const host = netRaceIsHost();
+  const rowsHtml = rows.map((r, i) => netRaceRowHtml(r, i, total, true)).join('');
+  /* Табло уже открыто — обновляем только строки. Полная перерисовка на
+     каждом пакете (до ~3/с) пересоздавала кнопки, и клик по «Перезапустить»
+     терялся, если попадал между pointerdown и pointerup. */
+  const rowsEl = document.getElementById('raceResultRows');
+  if(rowsEl && overlayEl.classList.contains('show')){
+    rowsEl.innerHTML = rowsHtml;
+    return;
+  }
   overlayEl.innerHTML = '<div class="card"><h2>Результаты гонки</h2>' +
-    '<div class="results">' + rows.map((r, i) => netRaceRowHtml(r, i, total, true)).join('') + '</div>' +
+    '<div class="results" id="raceResultRows">' + rowsHtml + '</div>' +
     '<div class="btns">' +
       (host ? '<button class="primary" data-action="restart">🔁 Перезапустить гонку</button>' : '') +
       '<button data-action="close">Продолжить</button>' +
@@ -5144,6 +5179,10 @@ function wirePeerChannel(p, dc){
   p.dc = dc;
   dc.addEventListener('open', ()=>{
     p.open = true;
+    /* Канал восстановился — счётчик watchdog'а обнуляем, иначе после
+       шести «морганий» пара навсегда оставалась мёртвой. */
+    p.retries = 0;
+    p.failedShown = false;
     try{ dc.send(JSON.stringify({ t:'hello', name: netRoom.selfName })); }catch(_){}
     showPeerDrone(p, true);
     updateNetStatusText();
@@ -6202,6 +6241,15 @@ function compTracksLabel(c){
 function compHeatTrackName(c, heat){
   return compTrackName((heat && heat.track) || (c && c.track) || 'utt1');
 }
+/* Место/статус приходят с релея; в разметку подставляем только числа и
+   безопасный CSS-класс (в отличие от остальных полей, здесь их не экранируют). */
+function compPlaceText(v){
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? String(Math.trunc(n)) : '—';
+}
+function compStatusClass(v){
+  return String(v == null ? '' : v).replace(/[^a-z-]/gi, '');
+}
 function compPhaseText(phase){
   return ({
     prep: 'подготовка заезда',
@@ -6449,7 +6497,7 @@ function compResultsHtml(c, heat){
   if(!heat || !heat.results || !heat.results.length) return '<p class="cp-muted">Результатов пока нет.</p>';
   return '<div class="cp-results">' + heat.results.map(r =>
     '<div class="cp-res-row' + (r.failed ? ' fail' : '') + '">' +
-      '<b>' + r.place + '</b>' +
+      '<b>' + compPlaceText(r.place) + '</b>' +
       '<span>' + escapeHtml(compStudentNameById(c, r.sid)) + '</span>' +
       '<em>' + (r.failed ? 'сход' : (r.fin != null ? Number(r.fin).toFixed(2) + ' с' : '—')) + '</em>' +
     '</div>').join('') + '</div>';
@@ -6486,8 +6534,8 @@ function compBracketHtml(c){
 function compStandingsHtml(c, final){
   if(!c || !c.standings || !c.standings.length) return '<p class="cp-muted">Положение ещё не определено.</p>';
   return '<div class="cp-stand">' + c.standings.map(r =>
-    '<div class="cp-stand-row ' + (r.status || '') + '">' +
-      '<b>' + r.place + '</b>' +
+    '<div class="cp-stand-row ' + compStatusClass(r.status) + '">' +
+      '<b>' + compPlaceText(r.place) + '</b>' +
       '<span>' + escapeHtml(r.name) + '</span>' +
       '<em>' + escapeHtml(r.note || '') + (r.fin != null ? ' · ' + Number(r.fin).toFixed(2) + ' с' : '') + '</em>' +
     '</div>').join('') + '</div>' +
@@ -6578,7 +6626,7 @@ function compAdminRender(c, self){
       (viewOnly ? ' · НАБЛЮДАТЕЛЬ · ТОЛЬКО ПРОСМОТР' : '') + '</div>';
 
   const topRows = (c.standings || []).slice(0, 8).map(r =>
-    '<div class="cp-live-row ' + (r.status || '') + '"><b>' + r.place + '</b><span>' + escapeHtml(r.name) + '</span><em>' + escapeHtml(r.note || '') + '</em></div>').join('');
+    '<div class="cp-live-row ' + compStatusClass(r.status) + '"><b>' + compPlaceText(r.place) + '</b><span>' + escapeHtml(r.name) + '</span><em>' + escapeHtml(r.note || '') + '</em></div>').join('');
   compAdminEl.innerHTML = head +
     '<div class="cp-live-rows">' + (topRows || '<div class="cp-muted">Нет участников</div>') + '</div>' +
     '<div class="cp-live-actions">' +
@@ -6770,7 +6818,7 @@ function compFinalHtml(c, self){
   const standRows = standings.length
     ? standings.map(r =>
       '<tr' + (mySid && Number(r.sid) === mySid ? ' class="me"' : '') + '>' +
-        '<td class="p">' + r.place + '</td>' +
+        '<td class="p">' + compPlaceText(r.place) + '</td>' +
         '<td class="n">' + escapeHtml(r.name) + '</td>' +
         '<td class="r">' + escapeHtml(compStandResultText(r)) + '</td>' +
       '</tr>').join('')
@@ -6782,7 +6830,7 @@ function compFinalHtml(c, self){
     const heatBlocks = heats.map(h => {
       const rows = h.results.slice().sort((a, b) => a.place - b.place).map(r =>
         '<tr' + (mySid && Number(r.sid) === mySid ? ' class="me"' : '') + '>' +
-          '<td class="p">' + r.place + '</td>' +
+          '<td class="p">' + compPlaceText(r.place) + '</td>' +
           '<td class="n">' + escapeHtml(compStudentNameById(c, r.sid)) + '</td>' +
           '<td class="r">' + escapeHtml(compHeatResultText(r)) + '</td>' +
         '</tr>').join('');
@@ -6917,7 +6965,7 @@ function compStudentOnState(c, self){
     '<div class="cs-name">' + escapeHtml(name) + '</div>' +
     '<div class="cs-pc">Компьютер: <b>' + escapeHtml(NET_STATION || '—') + '</b></div>' +
     '<div class="cs-state">' + state + '</div>' +
-    (showPlace ? '<div class="cs-hint">Текущее место в турнире: <b>' + self.place + '</b>' +
+    (showPlace ? '<div class="cs-hint">Текущее место в турнире: <b>' + compPlaceText(self.place) + '</b>' +
       (self.note ? ' · ' + escapeHtml(self.note) : '') + '</div>' : '') +
     '<div class="cs-hint">' + escapeHtml(compTracksLabel(c)) +
       (c.phase === 'prep' && assignedHere ? ' · ваш заезд: ' + escapeHtml(heat.label || '') + ' · ' + escapeHtml(compHeatTrackName(c, heat)) : '') +
@@ -7306,7 +7354,11 @@ function updatePhysics(dt){
      падает. В Angle газ считает ассистент, поэтому берём значение прошлого
      кадра (задержка в один кадр на расход не влияет). --- */
   const usage = 0.28 + 0.72*appliedThrottle*appliedThrottle;
-  batteryCharge = Math.max(0, batteryCharge - dt * usage / (BASE_ENDURANCE * perf.cap + 1));
+  /* Запас хода масштабируем от лимита трассы: на Равенхольме (360 с) самая
+     быстрая сборка (гоночная + 6S) разряжалась раньше финиша. */
+  const lvNow = LEVELS[currentLevelIndex] || {};
+  const baseEndurance = Math.max(BASE_ENDURANCE, (Number(lvNow.timeLimit) || 0) * 2.4);
+  batteryCharge = Math.max(0, batteryCharge - dt * usage / (baseEndurance * perf.cap + 1));
   const bf = batteryFactor();
 
   if(flightMode === 'acro'){
@@ -7336,9 +7388,6 @@ function updatePhysics(dt){
   shadowBlob.scale.setScalar(0.7 + (state.pos.y-GROUND_REST - groundHeightAt(state.pos.x, state.pos.z))*0.05);
   shadowBlob.material.opacity = 0.30 * h;
 
-  updateCamTilt(dt);
-  updateCamera(dt);
-  updateCameraFov();
   updateHUD(appliedThrottle);
 }
 
@@ -7785,6 +7834,10 @@ function drawFpvHud(){
   const rgtH = _v3.set(fwdH.z, 0, -fwdH.x);
   const DIST = 60000, SPAN = 26000;
 
+  /* Позади камеры (петля, переворот) проекция зеркалится — горизонт и
+     лестницу тогда не рисуем, иначе они «прыгают» на другую сторону. */
+  const camDir = _v4.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  if(camDir.dot(fwdH) > 0.02){
   const p1 = _v4.copy(eye).addScaledVector(fwdH, DIST).addScaledVector(rgtH,  SPAN).project(camera);
   const s1x = (p1.x*0.5 + 0.5) * W - cx, s1y = (-p1.y*0.5 + 0.5) * H - cy;
   const p2 = _v4.copy(eye).addScaledVector(fwdH, DIST).addScaledVector(rgtH, -SPAN).project(camera);
@@ -7837,6 +7890,8 @@ function drawFpvHud(){
       fpvCtx.fillText(String(Math.abs(d)), bx - dirX*(w+16), by - dirY*(w+16) + 3);
       fpvCtx.fillText(String(Math.abs(d)), bx + dirX*(w+16), by + dirY*(w+16) + 3);
     }
+  }
+
   }
 
   /* ---------- Шкала крена (дуга сверху, маркер по крену дрона) ---------- */
@@ -8087,6 +8142,20 @@ function buildObstacle(o){
    clearLevelRoot() сбрасывает его, а disposeTree() освобождает ресурсы. */
 let raceAssets = null;
 let vehicleAssets = null;
+/* Номера ворот одинаковы на всех трассах: кэшируем материалы с пометкой
+   keep, иначе disposeTree уничтожит текстуры, а каждая загрузка/рестарт
+   заново рисует 40 canvas-текстур. */
+const gateLabelMaterials = new Map();
+function gateLabelMaterial(n){
+  let mat = gateLabelMaterials.get(n);
+  if(!mat){
+    const tex = makeTextTexture(String(n), 128, 128, null, '#ffe066', 'bold 80px sans-serif');
+    mat = new THREE.MeshBasicMaterial({ map:tex, transparent:true, depthWrite:false, side:THREE.DoubleSide });
+    mat.userData.keep = true;
+    gateLabelMaterials.set(n, mat);
+  }
+  return mat;
+}
 function makeTextTexture(text, w, h, bg, fg, font){
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const g = c.getContext('2d');
@@ -8167,11 +8236,7 @@ function buildRaceGate(g, idx){
   const banner = new THREE.Mesh(A.unitPlane, A.gateChecker);
   banner.scale.set(r*2 + t*2, 0.7, 1);
   banner.position.set(0, r + t + 0.45, 0.03); grp.add(banner);
-  const label = makeTextTexture(String(idx+1), 128, 128, null, '#ffe066', 'bold 80px sans-serif');
-  const plate = new THREE.Mesh(
-    A.unitPlane,
-    new THREE.MeshBasicMaterial({ map:label, transparent:true, depthWrite:false, side:THREE.DoubleSide })
-  );
+  const plate = new THREE.Mesh(A.unitPlane, gateLabelMaterial(idx + 1));
   plate.scale.set(0.95, 0.95, 1);
   /* номер развёрнут навстречу пилоту (локальный −Z — откуда он летит) */
   plate.position.set(0, r + t + 1.2, -0.05);
@@ -14540,7 +14605,7 @@ function loadLevel(sel){
   updateLevelMenu();
   updateGateHighlight(0);
   updateGuide();
-  updateLevelBar();
+  updateLevelBar(true);   /* сразу после загрузки, мимо throttle */
 }
 
 function restartLevel(){ loadLevel(currentLevelIndex); }
@@ -14923,8 +14988,14 @@ function objectiveText(lv){
     default:         return lv.brief;
   }
 }
-function updateLevelBar(){
+let levelBarLastAt = 0;
+function updateLevelBar(force){
   if(!levelState) return;
+  /* Строка уровня меняется максимум 10 раз в секунду, а рисовалась каждый
+     кадр (slice/filter + 7 записей в DOM). Телеметрия рядом уже на 90 мс. */
+  const nowAt = performance.now();
+  if(!force && nowAt - levelBarLastAt < 100) return;
+  levelBarLastAt = nowAt;
   const lv = LEVELS[currentLevelIndex];
   const catIdx = LEVELS.slice(0, currentLevelIndex+1).filter(l => !!l.race === !!lv.race).length;
   lvNameEl.textContent = `${lv.race ? 'Трасса' : 'Уровень'} ${catIdx}/${lv.race ? RACE_TOTAL : LESSON_TOTAL} — ${lv.name}`;
@@ -14989,6 +15060,11 @@ document.addEventListener('click', e=>{
    Цикл
    ============================================================ */
 const clock = new THREE.Clock();
+/* Физика — фиксированным шагом 120 Гц: при просадке fps симуляция и
+   levelState.elapsed больше не идут в slow-motion (иначе слабый ПК получал
+   преимущество в зачёте), а быстрый дрон не проскакивает тонкие коллайдеры. */
+const FIXED_STEP = 1 / 120;
+let physAcc = 0;
 function animate(){
   requestAnimationFrame(animate);
   const dt = Math.min(0.05, clock.getDelta());
@@ -15021,7 +15097,22 @@ function animate(){
     /* До старта физика стоит, но камеру (C) уже можно выбирать. */
     if(!netSpectator && !netRoom.compBlocked){ updateCamera(dt); updateCameraFov(); }
   }
-  if(!paused && !frozen && !netSpectator && !netRoom.compBlocked){ updatePhysics(dt); updateLevel(dt); }
+  if(!paused && !frozen && !netSpectator && !netRoom.compBlocked){
+    physAcc += dt;
+    let steps = 0;
+    while(physAcc >= FIXED_STEP && steps < 8){
+      updatePhysics(FIXED_STEP);
+      updateLevel(FIXED_STEP);
+      physAcc -= FIXED_STEP;
+      steps++;
+      /* Уровень завершён посреди подшагов — остаток не домалываем. */
+      if(levelState && levelState.done){ physAcc = 0; break; }
+    }
+    /* Камера/наклон — раз в кадр по реальному dt (не по подшагам). */
+    updateCamTilt(dt);
+    updateCamera(dt);
+    updateCameraFov();
+  }
   if(netSpectator){
     specHudUpdate(performance.now());
     if(netRoom.info && (netRoom.info.started || netIsDirector())){

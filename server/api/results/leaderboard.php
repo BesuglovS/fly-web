@@ -20,6 +20,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
 }
 $user = flyRequireUser();
 $db = FlyDb::getInstance();
+/* Чтение тоже ограничиваем: за тяжёлыми выборками приходят не только
+   страницы (иначе цикл GET'ов грузит SQLite). */
+flyRateLimit($db, (int) $user['id']);
 $limit = (int) ($_GET['limit'] ?? 50);
 
 flyJson([

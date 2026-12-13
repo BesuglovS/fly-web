@@ -26,7 +26,7 @@ $ice = [
 ];
 
 $secretFile = FlyDb::dataDir() . DIRECTORY_SEPARATOR . 'turn_secret';
-$secret = is_file($secretFile) ? trim((string) file_get_contents($secretFile)) : '';
+$secret = is_file($secretFile) ? trim((string) @file_get_contents($secretFile)) : '';
 if ($secret !== '') {
     $ttl = 3600;
     $username = ($now + $ttl) . ':' . (int) $user['id'];

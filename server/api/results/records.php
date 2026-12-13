@@ -23,6 +23,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
 
 $user = flyRequireUser();
 $db = FlyDb::getInstance();
+/* Доска рекордов читает весь архив — без лимита её можно дёргать в цикле. */
+flyRateLimit($db, (int) $user['id']);
 $filters = [
     'kind' => (string) ($_GET['kind'] ?? ''),
     'track' => (string) ($_GET['track'] ?? ''),

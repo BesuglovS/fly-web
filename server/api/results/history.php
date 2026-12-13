@@ -18,8 +18,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
     flyFail('Method not allowed', 405);
 }
-flyRequireUser();
+$user = flyRequireUser();
 $db = FlyDb::getInstance();
+flyRateLimit($db, (int) $user['id']);
 $limit = (int) ($_GET['limit'] ?? 30);
 
 flyJson([

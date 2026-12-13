@@ -14,6 +14,7 @@ import { escapeHtml, fmtTime } from './ui-format.js';
   const elLeaderboard = document.querySelector('#resLeaderboard tbody');
   const elHistory = document.getElementById('resHistory');
   const elAdminLink = document.getElementById('resAdminLink');
+  let localApi = null;   // есть ли локальный API релея (на сайте — нет)
 
   function showError(text){
     elError.hidden = false;
@@ -46,13 +47,15 @@ import { escapeHtml, fmtTime } from './ui-format.js';
 
   async function loadPair(name, query){
     const q = query ? ('?' + query) : '';
-    try{
-      const local = await fetchJson('/api/results/' + name + q);
-      return { data: local, local: true };
-    }catch(err){
-      if(err.auth) throw err;
-      if(err.status && err.status !== 404 && err.status !== 405){
-        /* локального API нет — пробуем сервер сайта */
+    if(localApi !== false){
+      try{
+        const local = await fetchJson('/api/results/' + name + q);
+        localApi = true;
+        return { data: local, local: true };
+      }catch(err){
+        if(err.auth) throw err;
+        if(err.status === 404 || err.status === 405) localApi = false;
+        else throw err;
       }
     }
     const data = await fetchJson('/api/results/' + name + '.php' + q);

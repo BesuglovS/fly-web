@@ -95,6 +95,49 @@ function flyResultsSanitizeKey(string $key): string
 }
 
 /**
+ * Дополнить строки отчёта гонщиками, зафиксированными на старте, но не
+ * присланными хостом: они получают DNF. Иначе место/Elo считались бы по
+ * неполному составу, а участник бесследно исчезал из истории.
+ *
+ * @param array<int,array<string,mixed>> $rows
+ * @param array<int,array<string,mixed>> $roster
+ * @return array<int,array<string,mixed>>
+ */
+function flyResultsCompleteRoster(array $rows, array $roster): array
+{
+    $seen = [];
+    foreach ($rows as $row) {
+        $uid = (int) ($row['user_id'] ?? 0);
+        if ($uid > 0) {
+            $seen[$uid] = true;
+        }
+    }
+    foreach ($roster as $uid => $info) {
+        $uid = (int) $uid;
+        if ($uid <= 0 || isset($seen[$uid]) || !is_array($info)) {
+            continue;
+        }
+        if (($info['role'] ?? 'racer') === 'spectator') {
+            continue;
+        }
+        $name = trim((string) ($info['name'] ?? ''));
+        $rows[] = [
+            'user_id' => $uid,
+            'name' => $name !== '' ? $name : ('Участник ' . $uid),
+            'class_name' => mb_substr(trim((string) ($info['class_name'] ?? '')), 0, 60),
+            'place' => 0,
+            'fin' => null,
+            'time' => 0.0,
+            'prog' => 0,
+            'done' => 0,
+            'failed' => 1,
+            'points' => 0,
+        ];
+    }
+    return $rows;
+}
+
+/**
  * Нормализация события из синхронизации релея.
  * @return array{event:?array,error:string}
  */
@@ -170,6 +213,11 @@ function flyResultsNormalizeEvent(array $raw): array
     if ($finishedAt > 4000000000) {
         $finishedAt = (int) floor($finishedAt / 1000);
     }
+    /* 0/1970 и далёкое будущее ломают порядок Elo (событие встаёт первым или
+       последним и вызывает полный пересчёт на каждом батче). */
+    if ($finishedAt <= 0 || $finishedAt > time() + 300) {
+        return ['event' => null, 'error' => 'bad finishedAt'];
+    }
     return ['event' => [
         'key' => $key,
         'source' => 'comp',
@@ -185,7 +233,7 @@ function flyResultsNormalizeEvent(array $raw): array
         'heat_id' => flyResultsInt($raw['heatId'] ?? 0, 0, 1000000000, 0),
         'round' => flyResultsInt($raw['round'] ?? 0, 0, 1000, 0),
         'label' => mb_substr(trim((string) ($raw['label'] ?? '')), 0, 40),
-        'finished_at' => flyResultsInt($finishedAt, 0, 4000000000, time()),
+        'finished_at' => $finishedAt,
         'reason' => mb_substr(trim((string) ($raw['reason'] ?? '')), 0, 40),
         'rows' => $rows,
     ], 'error' => ''];

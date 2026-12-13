@@ -128,6 +128,12 @@ function flyMethod(): void
 
 function flyBody(): array
 {
+    /* Проверяем размер до чтения: иначе тело целиком буферизуется в памяти
+       PHP, а лимит применяется уже после. */
+    $len = (int) ($_SERVER['CONTENT_LENGTH'] ?? 0);
+    if ($len > FLY_BODY_MAX_BYTES) {
+        flyFail('Payload too large', 413);
+    }
     $raw = file_get_contents('php://input');
     if ($raw === false || $raw === '') {
         return [];
@@ -149,9 +155,22 @@ function flyRequireUser(): array
 {
     if (session_status() === PHP_SESSION_NONE) {
         ini_set('session.use_only_cookies', 1);
+        ini_set('session.use_strict_mode', 1);
+        ini_set('session.cookie_httponly', 1);
+        ini_set('session.cookie_samesite', 'Lax');
+        if (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') {
+            ini_set('session.cookie_secure', 1);
+        }
         @session_start();
     }
-    $user = AuthClient::check();
+    /* checkStatus() отличает «гостя» от «auth-web недоступен»: во втором
+       случае 401 сбивал бы с толку и заставлял входить заново, хотя вход
+       не потерян. 503 — временная ошибка, клиент повторит запрос. */
+    $status = AuthClient::checkStatus();
+    if (($status['status'] ?? '') === 'unavailable') {
+        flyFail('Сервис авторизации временно недоступен', 503);
+    }
+    $user = $status['user'] ?? null;
     if (!is_array($user) || !isset($user['id'])) {
         flyFail('Требуется авторизация', 401);
     }

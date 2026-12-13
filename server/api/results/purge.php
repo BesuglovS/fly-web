@@ -25,9 +25,19 @@ flyResultsRequireToken();
 
 $body = flyBody();
 $beforeRaw = trim((string) ($body['before'] ?? ''));
-$before = $beforeRaw !== '' ? strtotime($beforeRaw) : false;
+/* Принимаем только явную дату (с временем или без): strtotime('now') и
+   strtotime('+1 hour') с confirm:"PURGE" вычищали весь архив по опечатке. */
+$dateOk = $beforeRaw !== ''
+    && preg_match(
+        '/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?$/',
+        $beforeRaw
+    );
+$before = $dateOk ? strtotime($beforeRaw) : false;
 if ($before === false || $before <= 0) {
     flyFail('before required (например 2026-12-10T09:00:00+04:00)', 400);
+}
+if ($before > time() + 300) {
+    flyFail('before не может быть в будущем', 400);
 }
 $dryRun = !empty($body['dry_run']);
 if (!$dryRun && (string) ($body['confirm'] ?? '') !== 'PURGE') {
@@ -89,14 +99,6 @@ $result = [
 ];
 
 if (!$dryRun) {
-    /* Запоминаем границу: события старше неё больше не примет ingest
-       (в том числе при повторной синхронизации старого архива релея). */
-    if ($before > flyResultsMinFinishedAt()) {
-        @file_put_contents(
-            FlyDb::dataDir() . DIRECTORY_SEPARATOR . 'results_min_ts',
-            (string) $before
-        );
-    }
     FlyDb::immediateTxn($db, function (PDO $db) use ($before, &$result): void {
         $delRows = $db->prepare(
             'DELETE FROM race_rows WHERE event_id IN
@@ -112,6 +114,22 @@ if (!$dryRun) {
         $result['deleted_rows'] = $delRows->rowCount();
         $result['deleted_solo'] = $delSolo->rowCount();
     });
+    /* Границу пишем только после успешного удаления и пересчёта Elo: если
+       транзакция упала, ingest не должен отвергать ещё живые старые события.
+       Файл пишем через .tmp + rename, а при неудаче — напрямую, с проверкой. */
+    if ($before > flyResultsMinFinishedAt()) {
+        $minFile = FlyDb::dataDir() . DIRECTORY_SEPARATOR . 'results_min_ts';
+        $tmpFile = $minFile . '.tmp';
+        $saved = @file_put_contents($tmpFile, (string) $before) !== false
+            && @rename($tmpFile, $minFile);
+        if (!$saved) {
+            @unlink($tmpFile);
+            $saved = @file_put_contents($minFile, (string) $before) !== false;
+        }
+        if (!$saved) {
+            flyFail('Архив очищен, но границу (results_min_ts) сохранить не удалось', 500);
+        }
+    }
     $result['remaining_events'] = (int) $db->query('SELECT COUNT(*) FROM race_events')->fetchColumn();
     $result['remaining_rows'] = (int) $db->query('SELECT COUNT(*) FROM race_rows')->fetchColumn();
     $result['remaining_solo'] = (int) $db->query('SELECT COUNT(*) FROM solo_records')->fetchColumn();

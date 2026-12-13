@@ -123,3 +123,55 @@ test('время финиша соревнования проверяется п
   assert.equal(v('ravenholm', 3, 3), null, '3 с на «Равенхольме» — подделка');
   assert.equal(v('ravenholm', 200, 200), 200, 'реалистичное время принимается');
 });
+
+test('архив не теряется при сбое rename и восстанавливается из .tmp', (t) => {
+  const dir = initWith([]);
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: 'test-token' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+
+  /* Имитируем Windows/антивирус: renameSync падает, цель удалять нельзя. */
+  const realRename = fs.renameSync;
+  fs.renameSync = () => {
+    const err = new Error('EPERM');
+    err.code = 'EPERM';
+    throw err;
+  };
+  let added = false;
+  try {
+    added = results.archiveNetEvent({
+      roomId: 1,
+      raceKey: 'r1',
+      track: 'utt1',
+      mode: 'angle',
+      rows: [
+        { user_id: 1, name: 'A', done: true, fin: 45, time: 45 },
+        { user_id: 2, name: 'B', done: true, fin: 50, time: 50 },
+      ],
+    });
+    /* Запись пакетная (300 мс) — сбрасываем вручную, пока rename сломан. */
+    results.flushArchive();
+  } finally {
+    fs.renameSync = realRename;
+  }
+
+  assert.equal(added, true, 'событие должно записаться');
+  const file = path.join(dir, 'results.json');
+  assert.ok(fs.existsSync(file), 'results.json не должен исчезнуть');
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(parsed.events.length, 1, 'событие должно оказаться в файле');
+  assert.ok(!fs.existsSync(file + '.tmp'), '.tmp убирается после копирования');
+});
+
+test('прерванная запись архива подхватывается из .tmp', (t) => {
+  const dir = tmpDir();
+  const archive = {
+    version: 1,
+    updatedAt: Date.now(),
+    events: [{ key: 'k1', rows: [], finishedAt: Date.now() }],
+  };
+  fs.writeFileSync(path.join(dir, 'results.json.tmp'), JSON.stringify(archive));
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: 'test-token' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+
+  assert.equal(results.syncStatus().total, 1, 'архив должен читаться из .tmp');
+});

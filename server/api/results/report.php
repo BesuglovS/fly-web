@@ -105,9 +105,24 @@ if ($isTournament) {
     $recordKey = 'net:' . $roomId . ':' . $raceKey;
 }
 
+/* Рейтинговая комната засчитывается один раз: иначе хост перезапускал заезд
+   и после 20-секундного окна писал новое Elo-событие за каждую попытку.
+   Тренировочные комнаты по-прежнему могут присылать несколько заездов. */
+if (!$isTournament && $rated && $lastReportAt > 0) {
+    flyJson([
+        'ok' => true,
+        'status' => 'rated_once',
+        'record_key' => $recordKey,
+        'rated' => true,
+        'event_id' => 0,
+    ]);
+}
+
 $rowsRaw = $body['rows'] ?? null;
-if (!is_array($rowsRaw) || count($rowsRaw) < 2 || count($rowsRaw) > FLY_MAX_PLAYERS) {
-    flyFail('Нужно 2–' . FLY_MAX_PLAYERS . ' результата', 400);
+/* Нижнюю границу проверяем после добора отсутствующих из ростера: хост
+   мог прислать только себя, а соперник к моменту отчёта уже отключился. */
+if (!is_array($rowsRaw) || count($rowsRaw) < 1 || count($rowsRaw) > FLY_MAX_PLAYERS) {
+    flyFail('Нужен хотя бы один результат (до ' . FLY_MAX_PLAYERS . ')', 400);
 }
 
 $roster = [];
@@ -172,12 +187,14 @@ foreach ($rowsRaw as $raw) {
     } else {
         $fin = null;
     }
-    $rawClass = trim((string) ($raw['class_name'] ?? ''));
+    /* Класс — из ростера (auth-web/турнирный пакет), а не из тела запроса:
+       иначе хост подписывал участников произвольными строками и ломал
+       фильтр «класс» на доске рекордов. Пустой доберёт flyResultsClassNames(). */
     $rosterClass = trim((string) ($roster[$uid]['class_name'] ?? ''));
     $rows[] = [
         'user_id' => $uid,
         'name' => $roster[$uid]['name'] ?: ('Участник ' . $uid),
-        'class_name' => mb_substr($rawClass !== '' ? $rawClass : $rosterClass, 0, 60),
+        'class_name' => mb_substr($rosterClass, 0, 60),
         'place' => 0,
         'fin' => $fin,
         'time' => $rowTime,
@@ -187,6 +204,13 @@ foreach ($rowsRaw as $raw) {
         'points' => 0,
     ];
 }
+if (!$rows) {
+    flyFail('Нужен хотя бы один результат участника комнаты', 400);
+}
+/* Все гонщики, зафиксированные на старте, должны попасть в отчёт: иначе
+   хост мог не прислать сильного соперника, и место/Elo считались бы по
+   неполному составу. Отсутствующих помечаем сходом (DNF). */
+$rows = flyResultsCompleteRoster($rows, $roster);
 if (count($rows) < 2) {
     flyFail('Нужно минимум два участника комнаты', 400);
 }

@@ -88,7 +88,13 @@ if (!class_exists('AuthClient')) {
         public static function isAdmin(): bool
         {
             $user = self::check();
-            return $user !== null && !empty($user['is_admin']);
+            if ($user === null) {
+                return false;
+            }
+            /* Строгая проверка: !empty('false')/!empty('0') истинно, а auth-web
+               может сериализовать флаг строкой — это была бы эскалация прав. */
+            $v = $user['is_admin'] ?? false;
+            return $v === true || $v === 1 || $v === '1';
         }
 
         /** id пользователя из auth-web (глобальный) или null */

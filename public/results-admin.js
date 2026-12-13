@@ -25,6 +25,7 @@ import { escapeHtml, fmtTime } from './ui-format.js';
 
   let page = 1;
   let pages = 1;
+  let loadSeq = 0;   // ответы не по порядку не должны перерисовывать список
 
   function sourceName(s){
     return s === 'comp' ? 'соревнование' : (s === 'net' ? 'сетевая' : (s || '—'));
@@ -156,6 +157,7 @@ import { escapeHtml, fmtTime } from './ui-format.js';
   }
 
   async function load(resetPage){
+    const my = ++loadSeq;
     clearNotes();
     if(resetPage) page = 1;
     elRefresh.disabled = true;
@@ -166,6 +168,7 @@ import { escapeHtml, fmtTime } from './ui-format.js';
       });
       let data = null;
       try { data = await res.json(); } catch (_) {}
+      if(my !== loadSeq) return;
       if(res.status === 401){ showAuth(); return; }
       if(res.status === 403){
         showError('Полная история доступна только администратору. Войдите под администраторской учётной записью.');
@@ -186,9 +189,10 @@ import { escapeHtml, fmtTime } from './ui-format.js';
       renderEvents(data.events || []);
       renderPager();
     }catch(err){
+      if(my !== loadSeq) return;
       showError('Не удалось загрузить историю: ' + (err && err.message ? err.message : 'ошибка сети'));
     }finally{
-      elRefresh.disabled = false;
+      if(my === loadSeq) elRefresh.disabled = false;
     }
   }
 

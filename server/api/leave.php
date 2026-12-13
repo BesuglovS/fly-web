@@ -19,6 +19,10 @@ $now = time();
 $userId = (int) $user['id'];
 $roomId = isset($body['room_id']) ? (int) $body['room_id'] : 0;
 
+/* Выход пишет в БД и зовёт cleanup: без лимита им можно было гонять
+   транзакции в цикле. */
+flyRateLimit($db, $userId);
+
 FlyDb::immediateTxn($db, function (PDO $db) use ($userId, $roomId, $now): void {
     if ($roomId > 0) {
         flyRemovePlayer($db, $userId, $roomId, $now);

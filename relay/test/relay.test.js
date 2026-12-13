@@ -15,9 +15,9 @@ const WebSocket = require('ws');
 const PORT = 18100 + Math.floor(Math.random() * 400);
 const READY_TIMEOUT = 5000;
 
-function startRelay() {
+function startRelay(extraEnv) {
   const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: Object.assign({}, process.env, { PORT: String(PORT) }),
+    env: Object.assign({}, process.env, { PORT: String(PORT) }, extraEnv || {}),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return new Promise((resolve, reject) => {
@@ -38,8 +38,8 @@ function startRelay() {
   });
 }
 
-function client() {
-  const ws = new WebSocket('ws://127.0.0.1:' + PORT + '/ws');
+function client(port) {
+  const ws = new WebSocket('ws://127.0.0.1:' + (port || PORT) + '/ws');
   const queue = [];
   const waiters = [];
   ws.on('message', (raw) => {
@@ -117,4 +117,50 @@ test('старт и сброс принимаются только от хозя
   assert.equal(go.sec, 3);
   assert.equal(go.evil, undefined, 'поля вне allow-list не пересылаются');
   assert.equal(go.id, welcome.self.id);
+});
+
+test('в идущую парную гонку можно вернуться под тем же именем', async (t) => {
+  const port = PORT + 500;
+  const relay = await startRelay({ ADMIN_KEY: 'test-key', PORT: String(port) });
+  t.after(() => { try { relay.kill(); } catch (_) {} });
+
+  const admin = client(port);
+  const r1 = client(port);
+  const r2 = client(port);
+  const r2b = client(port);
+  const other = client(port);
+  t.after(() => { for (const c of [admin, r1, r2, r2b, other]) c.close(); });
+
+  await Promise.all([admin.open, r1.open, r2.open, r2b.open, other.open]);
+  admin.send({ t: 'hello', name: 'Admin', admin: 'test-key' });
+  await admin.wait((m) => m.t === 'hello');
+  admin.send({ t: 'create', title: 'Пара', pair: true });
+  const welcome = await admin.wait((m) => m.t === 'welcome');
+  const roomId = welcome.room.id;
+
+  for (const c of [r1, r2]) {
+    c.send({ t: 'hello', name: c === r1 ? 'Racer1' : 'Racer2' });
+    await c.wait((m) => m.t === 'hello');
+    c.send({ t: 'join', roomId });
+    await c.wait((m) => m.t === 'welcome');
+  }
+
+  admin.send({ t: 'control', started: true });
+  await r1.wait((m) => m.t === 'room' && m.room && m.room.started);
+
+  /* Один гонщик «перезагрузил страницу» — возвращается с тем же именем. */
+  r2.close();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  r2b.send({ t: 'hello', name: 'Racer2' });
+  await r2b.wait((m) => m.t === 'hello');
+  r2b.send({ t: 'join', roomId });
+  const back = await r2b.wait((m) => m.t === 'welcome');
+  assert.equal(back.room.id, roomId);
+
+  /* Чужой ученик в идущую пару не попадает. */
+  other.send({ t: 'hello', name: 'Other' });
+  await other.wait((m) => m.t === 'hello');
+  other.send({ t: 'join', roomId });
+  const err = await other.wait((m) => m.t === 'error');
+  assert.equal(err.code, 'race_started');
 });

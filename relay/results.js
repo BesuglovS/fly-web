@@ -30,6 +30,10 @@ const RECORD_TRACKS = [
 const KIND_PRIORITY = { rated: 3, training: 2, solo: 1 };
 const SYNC_INTERVAL_MS = 30000;
 const SYNC_BATCH = 25;
+/* Предохранитель от безграничного роста архива (в т.ч. при спаме
+   race_result): старые события вытесняются, рейтинг пересчитывается. */
+const ARCHIVE_MAX_EVENTS = 10000;
+const ARCHIVE_SAVE_MS = 300;   // пакетная запись вместо перезаписи на событие
 /* Пределы трасс для проверки одиночных результатов: минута/звёзды не могут
    приходить от клиента — иначе «рекорд» ставится правкой запроса.
    Значения сверяются с LEVELS в public/app.js через tools/check-levels.mjs. */
@@ -102,6 +106,7 @@ const state = {
   syncBusy: false,
   syncTimer: null,
   soloSaveTimer: null,
+  archiveSaveTimer: null,
   lastSyncAt: 0,
   lastSyncOk: false,
   lastSyncError: '',
@@ -112,15 +117,22 @@ function filePath(name) {
 }
 
 function readJson(file, fallback) {
-  try {
-    if (!fs.existsSync(file)) return fallback;
-    const text = fs.readFileSync(file, 'utf8');
+  const parse = (f) => {
+    const text = fs.readFileSync(f, 'utf8');
     if (!text.trim()) return fallback;
     return JSON.parse(text);
-  } catch (err) {
-    console.warn('[results] read failed:', file, err && err.message ? err.message : err);
-    return fallback;
+  };
+  /* Сначала основной файл, затем .tmp: прерванная запись могла оставить
+     целый .tmp, а основной — отсутствующим или обрезанным. */
+  for (const candidate of [file, file + '.tmp']) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      return parse(candidate);
+    } catch (err) {
+      console.warn('[results] read failed:', candidate, err && err.message ? err.message : err);
+    }
   }
+  return fallback;
 }
 
 function writeJsonAtomic(file, data) {
@@ -131,8 +143,12 @@ function writeJsonAtomic(file, data) {
     try {
       fs.renameSync(tmp, file);
     } catch (_) {
-      try { fs.rmSync(file, { force: true }); } catch (__) {}
-      fs.renameSync(tmp, file);
+      /* Не удаляем цель: на Windows rename падает, если файл на миг открыт
+         (антивирус/OneDrive), и rmSync мог оставить без results.json весь
+         сезон. Копируем поверх; .tmp остаётся для восстановления, если и
+         копирование не удалось. */
+      fs.copyFileSync(tmp, file);
+      try { fs.unlinkSync(tmp); } catch (__) {}
     }
     return true;
   } catch (err) {
@@ -183,6 +199,24 @@ function normalizeEvent(e) {
 function saveArchive() {
   state.archive.updatedAt = Date.now();
   return writeJsonAtomic(filePath('results.json'), state.archive);
+}
+
+/* Перезапись всего архива на каждое событие — дорого (десятки событий в
+   секунду при спаме). Пишем пакетом; перед выходом вызывается flushArchive. */
+function scheduleArchiveSave() {
+  if (state.archiveSaveTimer) return;
+  state.archiveSaveTimer = setTimeout(() => {
+    state.archiveSaveTimer = null;
+    saveArchive();
+  }, ARCHIVE_SAVE_MS);
+  state.archiveSaveTimer.unref?.();
+}
+function flushArchive() {
+  if (state.archiveSaveTimer) {
+    clearTimeout(state.archiveSaveTimer);
+    state.archiveSaveTimer = null;
+  }
+  return saveArchive();
 }
 
 function saveSyncState() {
@@ -444,8 +478,17 @@ function addEvent(event, localOnly) {
   const local = !!localOnly || !event.rows.some((r) => Number(r.user_id) > 0);
   state.eventKeys.add(event.key);
   state.archive.events.push(event);
+  if (state.archive.events.length > ARCHIVE_MAX_EVENTS) {
+    const extra = state.archive.events.length - ARCHIVE_MAX_EVENTS;
+    const dropped = state.archive.events.splice(0, extra);
+    console.warn('[results] archive cap reached: dropped', dropped.length, 'old events');
+    state.eventKeys = new Set(state.archive.events.map((e) => e.key));
+    for (const key of [...state.pending]) {
+      if (!state.eventKeys.has(key)) state.pending.delete(key);
+    }
+  }
   if (!local && !state.dead.has(event.key)) state.pending.add(event.key);
-  saveArchive();
+  scheduleArchiveSave();
   rebuildRatings();
   if (!local) saveSyncState();
   if (!local) scheduleSync(1500);
@@ -460,14 +503,19 @@ function purgeBefore(ts) {
   /* На релее finishedAt/best_at в миллисекундах; cutoff принимаем в секундах. */
   const cutoffMs = ts < 1e12 ? ts * 1000 : ts;
   const before = state.archive.events.length;
-  state.archive.events = state.archive.events.filter(
-    (e) => (Number(e.finishedAt) || 0) >= cutoffMs
-  );
+  const removedKeys = [];
+  state.archive.events = state.archive.events.filter((e) => {
+    const keep = (Number(e.finishedAt) || 0) >= cutoffMs;
+    if (!keep) removedKeys.push(e.key);
+    return keep;
+  });
   const removed = before - state.archive.events.length;
   state.eventKeys = new Set(state.archive.events.map((e) => e.key));
   for (const key of [...state.pending]) {
     if (!state.eventKeys.has(key)) state.pending.delete(key);
   }
+  /* Ключи удалённых событий не должны висеть в dead и занимать лимит. */
+  for (const key of removedKeys) state.dead.delete(key);
   let soloRemoved = 0;
   for (const [key, rec] of [...state.solo.entries()]) {
     if ((Number(rec.best_at) || 0) < cutoffMs) {
@@ -841,6 +889,8 @@ function records(urlObj) {
       if (mode && (event.mode || 'angle') !== mode) continue;
       if (kind === 'training' && event.rated) continue;
       if (kind === 'rated' && !event.rated) continue;
+      /* kind=comp — именно соревнования (source comp), а не LAN-заезды. */
+      if (kind === 'comp' && event.source !== 'comp') continue;
       const ts = Number(event.finishedAt) || 0;
       if (fromTs && ts < fromTs) continue;
       if (toTs && ts > toTs) continue;
@@ -1036,6 +1086,7 @@ module.exports = {
   archiveNetEvent,
   archiveSoloResult,
   purgeBefore,
+  flushArchive,
   leaderboard,
   history,
   records,

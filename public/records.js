@@ -1,7 +1,7 @@
 'use strict';
 
 import { trackName } from './tracks.js';
-import { escapeHtml, fmtSec, fmtDate } from './ui-format.js';
+import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
 
 (function(){
   const AUTH_BASE = 'https://auth.nayanovaacademy.ru';
@@ -24,6 +24,8 @@ import { escapeHtml, fmtSec, fmtDate } from './ui-format.js';
   const elBoard = document.getElementById('recBoard');
 
   let meId = 0;
+  let loadSeq = 0;        // защита от ответов не по порядку
+  let localApi = null;    // null — не знаем, true/false — есть ли API релея
 
   const KIND_NAMES = { solo: 'одиночный', training: 'тренировка', rated: 'рейтинг' };
 
@@ -74,13 +76,17 @@ import { escapeHtml, fmtSec, fmtDate } from './ui-format.js';
      PHP-эндпоинт (/api/results/records.php). Пробуем оба. */
   async function loadPair(name, query){
     const q = query ? ('?' + query) : '';
-    try{
-      const local = await fetchJson('/api/results/' + name + q);
-      return { data: local, local: true };
-    }catch(err){
-      if(err.auth) throw err;
-      if(err.status && err.status !== 404 && err.status !== 405){
-        /* Локального API нет — пробуем сервер сайта. */
+    /* На сайте локального API нет — первый 404 запоминаем и больше не
+       тратим на него round-trip при каждом фильтре. */
+    if(localApi !== false){
+      try{
+        const local = await fetchJson('/api/results/' + name + q);
+        localApi = true;
+        return { data: local, local: true };
+      }catch(err){
+        if(err.auth) throw err;
+        if(err.status === 404 || err.status === 405) localApi = false;
+        else throw err;   // 500 и пр. не маскируем вторым запросом
       }
     }
     const data = await fetchJson('/api/results/' + name + '.php' + q);
@@ -133,8 +139,10 @@ import { escapeHtml, fmtSec, fmtDate } from './ui-format.js';
       'тренировочных: ' + Number(summary.training || 0),
       'рейтинговых: ' + Number(summary.rated || 0),
     ];
+    /* fmtTime различает секунды и миллисекунды: релей отдаёт Date.now(),
+       PHP — time(); раньше на релее выходил «13.06.57626». */
     elSummary.textContent = parts.join(' · ') +
-      (data.updatedAt ? ' · обновлено ' + new Date(Number(data.updatedAt) * 1000).toLocaleString('ru-RU') : '');
+      (data.updatedAt ? ' · обновлено ' + fmtTime(data.updatedAt, true) : '');
   }
 
   function renderBoard(groups){
@@ -182,10 +190,14 @@ import { escapeHtml, fmtSec, fmtDate } from './ui-format.js';
   }
 
   async function load(){
+    const my = ++loadSeq;
     clearNotes();
     elRefresh.disabled = true;
     try{
       const res = await loadPair('records', buildQuery());
+      /* Пока ждали ответ, фильтры могли поменять — старый ответ не должен
+         перерисовать доску и сбросить селекты. */
+      if(my !== loadSeq) return;
       const data = res.data || {};
       meId = data.me && data.me.user_id ? Number(data.me.user_id) : 0;
       applyFacets(data.facets);
@@ -198,6 +210,7 @@ import { escapeHtml, fmtSec, fmtDate } from './ui-format.js';
           'Рекорды сайта — на fly.nayanovaacademy.ru; соревнования синхронизируются на сайт.';
       }
     }catch(err){
+      if(my !== loadSeq) return;
       if(err && err.auth){
         setAuthPrompt();
       }else{
@@ -207,7 +220,7 @@ import { escapeHtml, fmtSec, fmtDate } from './ui-format.js';
         elSummary.textContent = '';
       }
     }finally{
-      elRefresh.disabled = false;
+      if(my === loadSeq) elRefresh.disabled = false;
     }
   }
 

@@ -34,7 +34,6 @@ if ((int) $stmt->fetchColumn() !== $roomId) {
     flyFail('Not in room', 403);
 }
 
-FlyDb::cleanup($db, $now);
 flyRateLimit($db, $userId);
 
 $send = isset($body['send']) && is_array($body['send']) ? $body['send'] : [];
@@ -102,6 +101,11 @@ $signals = FlyDb::immediateTxn($db, function (PDO $db) use ($send, $roomId, $use
         'sdp' => (string) $r['sdp'],
     ], $rows);
 });
+
+/* Уборку делаем ПОСЛЕ обновления seen_at (оно внутри транзакции выше):
+   иначе клиент, пропустивший опрос (фоновая вкладка, обрыв Wi-Fi), удалялся
+   бы тем же запросом, которым пришёл провериться, и получал 403. */
+FlyDb::cleanup($db, $now);
 
 $snapshot = flySnapshot($db, $roomId, $userId, $name, $isAdmin);
 $snapshot['signals'] = $signals;

@@ -840,3 +840,7 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   на записи. Смотреть через API/от `www-data`; после любого `sqlite3` —
   `chmod 664` на wal/shm (группа `www-data`);
 - Windows PowerShell: inline-regex c backtick/каретками — писать патчи в .mjs-файлы.
+- `.ps1` с кириллицей обязательно сохранять в **UTF-8 с BOM**: Windows PowerShell
+  5.1 читает файл без BOM как ANSI, и типографское тире (`—`) в строке превращается
+  в «умную кавычку», ломая разбор (`MissingEndParenthesisInExpression`). Так уже
+  один раз падал `deploy.ps1` после правки строки с `—`; BOM лечит.

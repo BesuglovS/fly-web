@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Deploy static site (flight simulator) to remote server via SSH.
 .DESCRIPTION

@@ -282,6 +282,7 @@ function rebuildRatings() {
           wins: 0,
           podiums: 0,
           place_sum: 0,
+          finishes: 0,
           last_event_at: 0,
         };
         map.set(id, rec);
@@ -312,6 +313,7 @@ function rebuildRatings() {
       const place = Number(ent.row.place) || 0;
       if (!ent.row.failed && place > 0) {
         rec.place_sum += place;
+        rec.finishes = (rec.finishes || 0) + 1;
         if (place === 1) rec.wins += 1;
         if (place <= 3) rec.podiums += 1;
       }
@@ -338,7 +340,9 @@ function leaderboard(limit) {
     races: r.races,
     wins: r.wins,
     podiums: r.podiums,
-    avg_place: r.races ? Math.round((r.place_sum / r.races) * 10) / 10 : 0,
+    avg_place: r.finishes
+      ? Math.round((r.place_sum / r.finishes) * 10) / 10
+      : (r.races ? Math.round((r.place_sum / r.races) * 10) / 10 : 0),
     provisional: r.races < RATING_PROV_RACES,
     last_event_at: r.last_event_at,
   }));

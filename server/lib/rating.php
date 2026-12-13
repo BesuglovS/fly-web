@@ -79,6 +79,7 @@ function flyRatingRebuild(PDO $db): void
                     'wins' => 0,
                     'podiums' => 0,
                     'place_sum' => 0,
+                    'finishes' => 0,
                     'last_event_at' => 0,
                 ];
             }
@@ -117,6 +118,7 @@ function flyRatingRebuild(PDO $db): void
             $place = (int) $entry['row']['place'];
             if (empty($entry['row']['failed']) && $place > 0) {
                 $state[$uid]['place_sum'] += $place;
+                $state[$uid]['finishes'] += 1;
                 if ($place === 1) {
                     $state[$uid]['wins'] += 1;
                 }
@@ -140,8 +142,8 @@ function flyRatingRebuild(PDO $db): void
     $now = time();
     $ins = $db->prepare(
         'INSERT INTO ratings (user_id, name, class_name, rating, races, wins, podiums,
-            place_sum, last_event_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            place_sum, finishes, last_event_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
             name = excluded.name,
             class_name = excluded.class_name,
@@ -150,6 +152,7 @@ function flyRatingRebuild(PDO $db): void
             wins = excluded.wins,
             podiums = excluded.podiums,
             place_sum = excluded.place_sum,
+            finishes = excluded.finishes,
             last_event_at = excluded.last_event_at,
             updated_at = excluded.updated_at'
     );
@@ -163,6 +166,7 @@ function flyRatingRebuild(PDO $db): void
             (int) $rec['wins'],
             (int) $rec['podiums'],
             (int) $rec['place_sum'],
+            (int) $rec['finishes'],
             (int) $rec['last_event_at'],
             $now,
         ]);
@@ -174,7 +178,7 @@ function flyRatingLeaderboard(PDO $db, int $limit = 50): array
     $limit = max(1, min(200, $limit));
     $stmt = $db->prepare(
         'SELECT user_id, name, class_name, rating, races, wins, podiums,
-                place_sum, last_event_at
+                place_sum, finishes, last_event_at
          FROM ratings ORDER BY rating DESC, races DESC, wins DESC, name ASC LIMIT ?'
     );
     $stmt->bindValue(1, $limit, PDO::PARAM_INT);
@@ -184,6 +188,7 @@ function flyRatingLeaderboard(PDO $db, int $limit = 50): array
     foreach ($stmt->fetchAll() as $row) {
         $rank++;
         $races = (int) $row['races'];
+        $finishes = (int) $row['finishes'];
         $out[] = [
             'rank' => $rank,
             'user_id' => (int) $row['user_id'],
@@ -193,7 +198,10 @@ function flyRatingLeaderboard(PDO $db, int $limit = 50): array
             'races' => $races,
             'wins' => (int) $row['wins'],
             'podiums' => (int) $row['podiums'],
-            'avg_place' => $races ? round(((int) $row['place_sum']) / $races, 1) : 0,
+            /* Среднее место — по доехавшим; сходы не должны его улучшать. */
+            'avg_place' => $finishes
+                ? round(((int) $row['place_sum']) / $finishes, 1)
+                : ($races ? round(((int) $row['place_sum']) / $races, 1) : 0),
             'provisional' => $races < FLY_RATING_PROV_RACES,
             'last_event_at' => (int) $row['last_event_at'],
         ];
@@ -204,7 +212,7 @@ function flyRatingLeaderboard(PDO $db, int $limit = 50): array
 function flyRatingForUser(PDO $db, int $userId): ?array
 {
     $stmt = $db->prepare(
-        'SELECT user_id, name, class_name, rating, races, wins, podiums, place_sum, last_event_at
+        'SELECT user_id, name, class_name, rating, races, wins, podiums, place_sum, finishes, last_event_at
          FROM ratings WHERE user_id = ?'
     );
     $stmt->execute([$userId]);
@@ -213,6 +221,7 @@ function flyRatingForUser(PDO $db, int $userId): ?array
         return null;
     }
     $races = (int) $row['races'];
+    $finishes = (int) $row['finishes'];
     return [
         'user_id' => (int) $row['user_id'],
         'name' => (string) $row['name'],
@@ -221,7 +230,9 @@ function flyRatingForUser(PDO $db, int $userId): ?array
         'races' => $races,
         'wins' => (int) $row['wins'],
         'podiums' => (int) $row['podiums'],
-        'avg_place' => $races ? round(((int) $row['place_sum']) / $races, 1) : 0,
+        'avg_place' => $finishes
+            ? round(((int) $row['place_sum']) / $finishes, 1)
+            : ($races ? round(((int) $row['place_sum']) / $races, 1) : 0),
         'provisional' => $races < FLY_RATING_PROV_RACES,
         'last_event_at' => (int) $row['last_event_at'],
     ];

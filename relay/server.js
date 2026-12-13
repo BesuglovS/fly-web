@@ -1464,8 +1464,11 @@ function compHeatPublic(heat) {
     startToken: heat.startToken,
   };
 }
-function compPublic() {
+function compPublic(opts) {
   if (!comp) return null;
+  /* Список школы (ФИО + id auth-web) нужен только доске и наблюдателям:
+     раньше он уходил в публичном снимке любому сокету (comp_sync). */
+  const withRoster = !!(opts && opts.withRoster);
   const current = compFindHeat(comp.currentHeatId);
   const active = compFindHeat(comp.activeHeatId);
   const next = compFindHeat(comp.nextHeatId);
@@ -1515,11 +1518,14 @@ function compPublic() {
       name: s.name,
       className: s.className || '',
     })),
-    roster: (comp.roster || []).map((s) => ({
-      id: s.id,
-      name: s.name,
-      className: s.className || '',
-    })),
+    /* roster — только доске/наблюдателям (см. withRoster выше). */
+    roster: withRoster
+      ? (comp.roster || []).map((s) => ({
+        id: s.id,
+        name: s.name,
+        className: s.className || '',
+      }))
+      : [],
     ratingTop: results.ratingTop(10),
     currentHeat: compHeatPublic(current || active),
     activeHeat: compHeatPublic(active),
@@ -1596,7 +1602,8 @@ function compSelfFor(client) {
 function compSendState(client) {
   if (!client || !client.ws || client.ws.readyState !== 1) return;
   if (comp) {
-    send(client.ws, { t: 'comp', comp: compPublic(), self: compSelfFor(client) });
+    const withRoster = (client.isAdmin && client.id === comp.adminId) || !!client.compViewer;
+    send(client.ws, { t: 'comp', comp: compPublic({ withRoster }), self: compSelfFor(client) });
   } else if (client.station || client.isAdmin) {
     send(client.ws, {
       t: 'comp',
@@ -2044,11 +2051,15 @@ function compFinalizeHeat(heat, reason) {
   const rows = heat.participants.map((sid) => {
     const live = (heat.live && heat.live[sid]) || {};
     const done = !!live.done;
-    const failed = !!live.failed;
+    /* Не приславший ни одного сообщения (не подключился / не стартовал) —
+       это DNS, а не «сход»: раньше он ранжировался выше честного DNF. */
+    const reported = !!(heat.live && heat.live[sid]);
+    const dns = !done && !reported;
     return {
       sid,
       done,
-      failed,
+      failed: !done,
+      dns,
       fin: done ? (Number(live.fin) || Number(live.time) || 0) : null,
       time: Number(live.time) || 0,
       prog: Math.max(0, Math.min(1000, Number(live.prog) || 0)),
@@ -2057,6 +2068,8 @@ function compFinalizeHeat(heat, reason) {
   rows.sort((a, b) => {
     if (a.done !== b.done) return a.done ? -1 : 1;
     if (a.done) return (a.fin || 0) - (b.fin || 0);
+    /* Порядок внизу: сначала сход, последними — не явившиеся. */
+    if (a.dns !== b.dns) return a.dns ? 1 : -1;
     if (a.failed !== b.failed) return a.failed ? 1 : -1;
     return (b.prog - a.prog) || (a.time - b.time);
   });
@@ -2972,8 +2985,17 @@ wss.on('connection', (ws) => {
         client.compWantsControl = false;
         const station = sanitizeStation(msg.station);
         if (station && station !== client.station) {
+          let conflict = null;
           for (const other of clients.values()) {
             if (other === client || other.station !== station) continue;
+            /* Живой компьютер, уже сидящий в комнате соревнования, не
+               выкидываем: иначе вторая вкладка с ?station=... выбивала
+               настоящую машину из турнира и получала её состояние. */
+            const alive = other.ws && other.ws.readyState === 1;
+            if (alive && comp && comp.roomId && other.roomId === comp.roomId) {
+              conflict = other;
+              break;
+            }
             other.station = '';
             if (other.roomId) leaveRoom(other);
             send(other.ws, {
@@ -2981,6 +3003,16 @@ wss.on('connection', (ws) => {
               code: 'station_taken',
               message: 'Этот компьютер уже подключён в другой вкладке',
             });
+          }
+          if (conflict) {
+            send(ws, {
+              t: 'error',
+              code: 'station_in_use',
+              message: 'Этот компьютер уже участвует в соревновании',
+            });
+            send(ws, { t: 'hello', self: { id: client.id, name: client.name, isAdmin: client.isAdmin, station: '' } });
+            send(ws, lobbyMessage(client));
+            break;
           }
           client.station = station;
         }
@@ -3185,7 +3217,20 @@ wss.on('connection', (ws) => {
       case 'reset': {
         const room = rooms.get(client.roomId);
         if (!room) break;
-        const out = Object.assign({}, msg, { id: client.id });
+        /* «Старт» и «сброс» задаёт только хозяин комнаты: иначе любой гонщик
+           мог сбросить чужой заезд или запустить отсчёт всем. */
+        if ((msg.t === 'go' || msg.t === 'reset') && room.hostId !== client.id) break;
+        /* Поля собираем по allow-list, а не пересылаем всё тело клиента. */
+        const out = { t: msg.t, id: client.id };
+        if (msg.t === 'go') {
+          const sec = Number(msg.sec);
+          if (Number.isFinite(sec) && sec >= 0 && sec <= 30) out.sec = sec;
+          if (typeof msg.race === 'string') out.race = sanitizeRace(msg.race);
+        }
+        if (msg.t === 'reset') {
+          if (typeof msg.race === 'string') out.race = sanitizeRace(msg.race);
+          if (msg.start != null) out.start = !!msg.start;
+        }
         for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);
         break;
       }

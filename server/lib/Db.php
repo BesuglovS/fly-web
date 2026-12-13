@@ -118,6 +118,10 @@ class FlyDb
             self::migrateV6($db);
             $db->exec('PRAGMA user_version = 6');
         }
+        if ($version < 7) {
+            self::migrateV7($db);
+            $db->exec('PRAGMA user_version = 7');
+        }
     }
 
     /**
@@ -296,6 +300,25 @@ class FlyDb
             CREATE INDEX IF NOT EXISTS idx_solo_records_class
                 ON solo_records(class_name);
         ");
+    }
+
+    /**
+     * Миграция v7: число финишей для корректного «среднего места».
+     *
+     * place_sum копится только по доехавшим, а races включает сходы, поэтому
+     * avg_place = place_sum / races занижал среднее место у тех, кто часто
+     * сходит. Отдельный счётчик финишей исправляет рейтинг без пересчёта
+     * самих очков Elo.
+     */
+    private static function migrateV7(PDO $db): void
+    {
+        $cols = [];
+        foreach ($db->query('PRAGMA table_info(ratings)') as $row) {
+            $cols[(string) $row['name']] = true;
+        }
+        if (!isset($cols['finishes'])) {
+            $db->exec('ALTER TABLE ratings ADD COLUMN finishes INTEGER NOT NULL DEFAULT 0');
+        }
     }
 
     /**

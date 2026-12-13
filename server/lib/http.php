@@ -623,13 +623,23 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
                 $params['tournamentState'] = $state;
             }
         } elseif ($phase === 'prep') {
-            $state['phase'] = 'prep';
-            $state['round'] = 0;
-            $state['standings'] = [];
-            $state['heats'] = [];
-            $state['updatedAt'] = $now;
-            $params['tournamentState'] = $state;
-            $started = 0;
+            /* «prep» — отмена турнира до первого заезда. После начала он
+               не должен откатывать зачёт: раньше любой хост (а хостом
+               становится и ученик, если учитель вышел) мог стереть standings,
+               снять started и пустить в комнату новых людей. */
+            $played = (int) ($state['round'] ?? 0) > 0
+                || !empty($state['heats'])
+                || !empty($state['standings'])
+                || (int) $room['started'] === 1;
+            if (!$played) {
+                $state['phase'] = 'prep';
+                $state['round'] = 0;
+                $state['standings'] = [];
+                $state['heats'] = [];
+                $state['updatedAt'] = $now;
+                $params['tournamentState'] = $state;
+                $started = 0;
+            }
         }
     }
 

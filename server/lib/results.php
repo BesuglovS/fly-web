@@ -259,7 +259,11 @@ function flyResultsAdminQuery(PDO $db, array $filters): array
 
     $class = trim((string) ($filters['class'] ?? ''));
     if ($class !== '') {
-        $where[] = 'e.class_name = :class';
+        /* Как на доске рекордов: класс берём из строки участника, а если там
+           пусто — из события. Смешанный по классам заезд иначе не находился. */
+        $where[] = "EXISTS (SELECT 1 FROM race_rows rr
+                              WHERE rr.event_id = e.id
+                                AND COALESCE(NULLIF(rr.class_name, ''), e.class_name) = :class)";
         $params[':class'] = $class;
     }
     $track = trim((string) ($filters['track'] ?? ''));
@@ -542,9 +546,9 @@ function flyResultsRecords(PDO $db, array $filters): array
     $class = trim((string) ($filters['class'] ?? ''));
     $q = trim((string) ($filters['q'] ?? ''));
     $per = (int) ($filters['per'] ?? 10);
-    if ($per < 1 || $per > 50) {
-        $per = 10;
-    }
+    /* Как на релее: невалидное/большое значение зажимаем в 1…50, а не
+       подменяем на 10 — иначе одна и та же доска выглядела по-разному. */
+    $per = max(1, min(50, $per > 0 ? $per : 10));
     $from = trim((string) ($filters['from'] ?? ''));
     $to = trim((string) ($filters['to'] ?? ''));
     $fromTs = $from !== '' ? strtotime($from . ' 00:00:00') : false;

@@ -372,10 +372,11 @@ git add -A; git commit -m "…"   # фиксируем правки
 git push origin main    # отправить в github.com/BesuglovS/fly-web
 
 .\deploy.ps1 -DryRun    # просмотр команд
-.\deploy.ps1            # деплой: tar public/ | ssh rm -rf + mkdir + untar;
+.\deploy.ps1            # деплой: tar public/ (без fly-relay.zip) | ssh rm -rf + mkdir + untar;
                         # затем scp nginx-конфиг → /tmp;
                         # ssh sudo deploy-nginx.sh fly.nayanovaacademy.ru;
-                        # smoke-check HEAD 200 https://fly.nayanovaacademy.ru/
+                        # smoke-check: / → 200, /app.js → 200, /three.module.min.js → 200,
+                        # /api/results/records.php → 401 (без входа)
 ```
 
 Билда нет: контент — готовая статика; правки в `public/` сразу уходят в прод.

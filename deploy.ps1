@@ -132,7 +132,9 @@ if ($DryRun) {
 
   $targz = Join-Path $env:TEMP "deploy-fly-$(Get-Random).tar.gz"
   try {
-    & tar -czf $targz -C $srcPath .
+    # fly-relay.zip — локальный архив для раздачи, в репозитории его нет:
+    # не тащим 530 КБ на прод и не держим там устаревшую копию.
+    & tar -czf $targz -C $srcPath --exclude=fly-relay.zip .
     if ($LASTEXITCODE -ne 0) {
       Write-Host "  Archive creation failed" -ForegroundColor Red
       exit 1
@@ -219,15 +221,26 @@ if ($DryRun) {
 # ─── 4. Smoke check ───
 if (-not $DryRun) {
   Write-Host "`n==> Smoke check..." -ForegroundColor Cyan
-  try {
-    $resp = Invoke-WebRequest -Uri "https://$nginxSite/" -Method Head -TimeoutSec 30 -UseBasicParsing
-    if ($resp.StatusCode -eq 200) {
-      Write-Host "  Site responds with HTTP 200." -ForegroundColor Green
-    } else {
-      Write-Host "  WARNING: site responded with HTTP $($resp.StatusCode)" -ForegroundColor Yellow
+  $smoke = @(
+    @{ url = "https://$nginxSite/";                         code = 200; name = 'index.html' },
+    @{ url = "https://$nginxSite/app.js";                   code = 200; name = 'app.js' },
+    @{ url = "https://$nginxSite/three.module.min.js";      code = 200; name = 'three.js' },
+    @{ url = "https://$nginxSite/api/results/records.php";  code = 401; name = 'records (без входа)' }
+  )
+  foreach ($s in $smoke) {
+    try {
+      $resp = Invoke-WebRequest -Uri $s.url -Method Get -TimeoutSec 30 -UseBasicParsing
+      $got = [int] $resp.StatusCode
+    } catch {
+      $got = 0
+      try { $got = [int] $_.Exception.Response.StatusCode } catch { }
     }
-  } catch {
-    Write-Host "  WARNING: smoke check failed: $($_.Exception.Message)" -ForegroundColor Yellow
+    if ($got -eq $s.code) {
+      Write-Host "  $($s.name): HTTP $got" -ForegroundColor Green
+    } else {
+      # Не валим деплой (файлы уже на месте), но громко предупреждаем.
+      Write-Host "  WARNING: $($s.name) -> HTTP $got, ожидался $($s.code)" -ForegroundColor Yellow
+    }
   }
 }
 

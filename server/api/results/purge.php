@@ -59,13 +59,18 @@ $rangeStmt->execute([$before]);
 $range = $rangeStmt->fetch() ?: ['first_at' => null, 'last_at' => null];
 
 $byDay = [];
-$dayStmt = $db->query(
-    "SELECT date(finished_at, 'unixepoch') AS day, COUNT(*) AS n
-     FROM race_events GROUP BY day ORDER BY day"
+/* Разбивка по дням должна считаться по тому же часовому поясу, что и фильтры
+   from/to (PHP), и только по удаляемым событиям: раньше SQL группировал по
+   UTC весь архив, и оператор не видел, что именно попадёт под чистку. */
+$dayStmt = $db->prepare(
+    'SELECT finished_at FROM race_events WHERE finished_at < ? ORDER BY finished_at ASC'
 );
-foreach ($dayStmt->fetchAll() as $day) {
-    $byDay[(string) $day['day']] = (int) $day['n'];
+$dayStmt->execute([$before]);
+foreach ($dayStmt->fetchAll() as $row) {
+    $day = date('Y-m-d', (int) $row['finished_at']);
+    $byDay[$day] = ($byDay[$day] ?? 0) + 1;
 }
+ksort($byDay);
 
 $result = [
     'ok' => true,

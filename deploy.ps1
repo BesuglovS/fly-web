@@ -141,6 +141,21 @@ if ($DryRun) {
         Write-Host "  WARNING: public/fly-relay.zip устарел — пересоберите: tools\build-relay-zip.ps1" -ForegroundColor Yellow
       }
     }
+    # Кодировка: двойная перекодировка уже один раз сломала страницы рекордов
+    # (браузер показывал нечитаемые символы вместо русского текста). Лучше
+    # остановить деплой, чем выложить такие страницы.
+    $encCheck = Join-Path $PSScriptRoot 'tools\check-encoding.mjs'
+    if (Test-Path $encCheck) {
+      if (Get-Command node -ErrorAction SilentlyContinue) {
+        & node $encCheck
+        if ($LASTEXITCODE -ne 0) {
+          Write-Host "  Encoding check failed: deploy aborted." -ForegroundColor Red
+          exit 1
+        }
+      } else {
+        Write-Host "  WARNING: node не найден, проверка кодировки пропущена" -ForegroundColor Yellow
+      }
+    }
     & tar -czf $targz -C $srcPath .
     if ($LASTEXITCODE -ne 0) {
       Write-Host "  Archive creation failed" -ForegroundColor Red

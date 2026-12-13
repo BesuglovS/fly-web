@@ -112,3 +112,14 @@ test('одиночный рекорд: время и звёзды проверя
   assert.equal(Number(row.time), 200);
   assert.equal(Number(row.stars), 2, 'звёзды считаются по времени, а не по запросу клиента');
 });
+
+test('время финиша соревнования проверяется по нормативам трассы', () => {
+  const v = results.validateFinishTime;
+  assert.equal(v('utt1', 0.5, 0.5), null, '0.5 с — подделка');
+  assert.equal(v('utt1', 45, 45), 45, '45 с на UTT-1 — реалистично');
+  assert.equal(v('utt1', 100, 100), null, 'дольше лимита трассы (+5 с)');
+  assert.equal(v('utt1', 10, 30), null, 'финиш не может быть позже времени заезда');
+  assert.equal(v('utt1', 45, null), 45, 'без fin берём время заезда');
+  assert.equal(v('ravenholm', 3, 3), null, '3 с на «Равенхольме» — подделка');
+  assert.equal(v('ravenholm', 200, 200), 200, 'реалистичное время принимается');
+});

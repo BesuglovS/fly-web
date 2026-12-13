@@ -118,6 +118,11 @@ function flyResultsNormalizeEvent(array $raw): array
     $mode = (string) ($raw['mode'] ?? 'angle') === 'acro' ? 'acro' : 'angle';
     $format = in_array((string) ($raw['format'] ?? 'heats'), ['heats', 'olympic', 'points'], true)
         ? (string) $raw['format'] : 'heats';
+    /* Время финиша проверяем по нормативам трассы и здесь: ingest принимает
+       события с релея (sync-токен), но релей — обычная машина в классе, и
+       подделанный fin не должен попадать в рейтинг/доску рекордов. */
+    $minFin = flyRaceMinTime($track);
+    $maxFin = flyRaceMaxTime($track);
     $rows = [];
     $seen = [];
     foreach ($raw['rows'] as $r) {
@@ -129,16 +134,32 @@ function flyResultsNormalizeEvent(array $raw): array
             continue;
         }
         $seen[$uid] = true;
+        $done = flyResultsBool($r['done'] ?? false) ? 1 : 0;
+        $failed = flyResultsBool($r['failed'] ?? false) ? 1 : 0;
+        $time = max(0.0, (float) ($r['time'] ?? 0));
+        $fin = flyResultsFloat($r['fin'] ?? null, null);
+        if ($done) {
+            if ($fin === null) {
+                $fin = $time;
+            }
+            if ($fin < $minFin || $fin > $maxFin || $fin > $time + 1.0) {
+                $done = 0;
+                $failed = 1;
+                $fin = null;
+            }
+        } else {
+            $fin = null;
+        }
         $rows[] = [
             'user_id' => $uid,
             'name' => mb_substr(trim((string) ($r['name'] ?? '')), 0, FLY_NAME_MAX),
             'class_name' => mb_substr(trim((string) ($r['class_name'] ?? $r['className'] ?? '')), 0, 60),
             'place' => flyResultsInt($r['place'] ?? 0, 1, 64, 0),
-            'fin' => flyResultsFloat($r['fin'] ?? null, null),
-            'time' => max(0.0, (float) ($r['time'] ?? 0)),
+            'fin' => $fin,
+            'time' => $time,
             'prog' => flyResultsInt($r['prog'] ?? 0, 0, 1000, 0),
-            'done' => flyResultsBool($r['done'] ?? false) ? 1 : 0,
-            'failed' => flyResultsBool($r['failed'] ?? false) ? 1 : 0,
+            'done' => $done,
+            'failed' => $failed,
             'points' => flyResultsInt($r['points'] ?? 0, 0, 100, 0),
         ];
     }

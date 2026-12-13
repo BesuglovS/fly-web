@@ -64,6 +64,28 @@ function starsForTime(track, time) {
   return 1;
 }
 
+/**
+ * Проверить время финиша по нормативам трассы: не быстрее «половины
+ * норматива трёх звёзд», не больше лимита (+5 с) и не больше общего
+ * времени заезда (+1 с). Возвращает fin или null (некорректно).
+ *
+ * Те же границы проверяют solo (server/api/results/solo.php) и отчёт
+ * сайта (report.php), но релейный путь (comp/race_result) идёт мимо них,
+ * поэтому проверка нужна и здесь, и в ingest.php.
+ */
+function validateFinishTime(track, time, rawFin) {
+  const t = Math.max(0, Math.min(3600, Number(time) || 0));
+  let fin;
+  if (rawFin == null || rawFin === '') fin = t;
+  else fin = Number(rawFin);
+  if (!Number.isFinite(fin)) fin = t;
+  const lim = RACE_LIMITS[track];
+  const minFin = lim ? raceMinTime(track) : 0;
+  const maxFin = lim ? lim.timeLimit + 5 : 3605;
+  if (fin < minFin || fin > maxFin || fin > t + 1.0) return null;
+  return fin;
+}
+
 const state = {
   dataDir: '',
   syncUrl: '',
@@ -485,6 +507,8 @@ function archiveNetEvent(data) {
   const roomId = Number(data.roomId) || 0;
   const raceKey = String(data.raceKey || '').replace(/[^A-Za-z0-9:_\-.]/g, '').slice(0, 80);
   if (roomId <= 0 || !raceKey) return false;
+  const track = String(data.track || '').slice(0, 20);
+  const lim = RACE_LIMITS[track] || null;
   const rows = (Array.isArray(data.rows) ? data.rows : []).map((r) => ({
     user_id: Number(r && r.user_id) || 0,
     name: String((r && r.name) || '').slice(0, 60),
@@ -497,13 +521,26 @@ function archiveNetEvent(data) {
     failed: !!(r && r.failed),
     points: 0,
   })).filter((r) => r.name || r.user_id);
+  /* Время финиша проверяем теми же нормативами, что и solo: иначе хост
+     комнаты мог прислать 0.1 с и возглавить локальную доску рекордов. */
+  if (lim) {
+    for (const row of rows) {
+      if (!row.done) continue;
+      const fin = validateFinishTime(track, row.time, row.fin);
+      row.fin = fin;
+      if (fin === null) {
+        row.done = false;
+        row.failed = true;
+      }
+    }
+  }
   if (rows.length < 2) return false;
   return addEvent(normalizeEvent({
     key: 'lan:' + roomId + ':' + raceKey,
     source: 'lan',
     roomId,
     title: String(data.title || 'Сетевая гонка').slice(0, 80),
-    track: String(data.track || '').slice(0, 20),
+    track,
     mode: data.mode === 'acro' ? 'acro' : 'angle',
     format: 'race',
     rated: false,
@@ -1009,4 +1046,7 @@ module.exports = {
   trySync,
   RATING_START,
   RATING_PROV_RACES,
+  RACE_LIMITS,
+  raceMinTime,
+  validateFinishTime,
 };

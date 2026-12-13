@@ -4499,8 +4499,16 @@ function netRaceReset(raceId){
   netUpdateSpectator();
   netRaceBegin();
 }
+/* Управляющие сообщения заезда принимаем только от хоста комнаты: в
+   WebRTC-mesh пакет приходит от любого участника (в релее это фильтрует
+   сервер), иначе один ученик мог сбросить/запустить гонку всем. */
+function netRaceFromHost(fromId){
+  const hostId = netRoom.info && netRoom.info.host_user_id;
+  return hostId != null && Number(fromId) === Number(hostId);
+}
 function netRaceHandle(fromId, m){
   if(m.t === 'tournament'){
+    if(!netRaceFromHost(fromId)) return;
     tournamentApplyState(m.state);
     return;
   }
@@ -4523,6 +4531,7 @@ function netRaceHandle(fromId, m){
     return;
   }
   if(m.t === 'go'){
+    if(!netRaceFromHost(fromId)) return;
     if(netRace.phase === 'waiting' || netRace.phase === 'idle'){
       netRace.active = true;
       netRace.phase = 'countdown';
@@ -4534,6 +4543,7 @@ function netRaceHandle(fromId, m){
     return;
   }
   if(m.t === 'reset'){
+    if(!netRaceFromHost(fromId)) return;
     /* Повторная доставка того же reset: заезд уже сброшен и ждёт старта —
        не перезагружаем трассу второй раз. */
     if(netRace.phase === 'waiting' && !netRace.results.size && !netRace.selfFailed) return;

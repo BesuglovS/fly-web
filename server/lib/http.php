@@ -652,6 +652,14 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
         ? (int) (!empty($control['started']) ? 1 : 0)
         : (int) $room['started'];
 
+    /* Начатую гонку нельзя «отменить» через control.started=false: иначе
+       хост мог сбросить комнату в лобби и повторно стартовать её, а на
+       старте заново фиксируются roster/hostAtStart — это позволяло ученику
+       (после смены хоста) писать рейтинговые результаты от себя. */
+    if ((int) $room['started'] === 1 && $started === 0) {
+        $started = 1;
+    }
+
     /* Старт турнира имеет смысл только при двух и более участниках. */
     if ($isTournament && $started && !(int) $room['started']) {
         $cnt = $db->prepare('SELECT COUNT(*) FROM players WHERE room_id = ?');
@@ -729,10 +737,16 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
                     ? 'spectator' : 'racer',
             ];
         }
-        $params['roster'] = $roster;
+        /* Состав фиксируем один раз: повторный старт не должен подмешивать
+           участников, вошедших позже (иначе хост мог добавить соучастника). */
+        if (empty($params['roster'])) {
+            $params['roster'] = $roster;
+        }
         /* Кто начинал гонку: хостом может стать другой участник, если
            создатель комнаты выйдет, а отчёт должен прислать именно стартовавший. */
-        $params['hostAtStart'] = (int) $room['host_user_id'];
+        if (empty($params['hostAtStart'])) {
+            $params['hostAtStart'] = (int) $room['host_user_id'];
+        }
     }
 
     $title = (string) $room['title'];

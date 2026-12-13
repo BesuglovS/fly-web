@@ -41,9 +41,14 @@ const results = require('./results');
 
 /* Последняя линия обороны: релей живёт на машине в классе, где падение
    процесса = конец урока. Неизвестное исключение логируем и продолжаем;
-   состояние турнира пишется на диск атомарно, поэтому продолжить безопасно. */
+   состояние турнира пишется на диск атомарно, поэтому продолжить безопасно.
+   До старта сервера глотать исключения нельзя: иначе EADDRINUSE (второй
+   запуск) или ошибка восстановления турнира оставят «живой» процесс,
+   который ничего не обслуживает и не пишет внятной ошибки. */
+let relayStarted = false;
 process.on('uncaughtException', (err) => {
   console.error('[relay] uncaught exception:', err && err.stack ? err.stack : err);
+  if (!relayStarted) process.exit(1);
 });
 process.on('unhandledRejection', (err) => {
   console.error('[relay] unhandled rejection:', err && err.stack ? err.stack : err);
@@ -2631,11 +2636,27 @@ function compHandleRace(client, msg) {
   if (client.compHeatId !== heat.id || !client.compSid) return;
   const sid = Number(client.compSid);
   if (!heat.participants.includes(sid)) return;
+  const prev = heat.live[sid];
+  /* Уже зафиксированный результат (финиш/сход) не переписываем: иначе
+     гонщик «улучшал» бы время после финиша остальных. */
+  if (prev && (prev.done || prev.failed)) return;
   const time = Math.max(0, Math.min(3600, Number(msg.time) || 0));
+  const track = sanitizeRace(heat.track) || sanitizeRace(comp.track);
+  let done = !!msg.done;
+  let fin = null;
+  if (done) {
+    /* Те же границы, что в solo и отчёте сайта: иначе станция присылает
+       0.1 с, забирает первое место, а результат уезжает в рейтинг/рекорды. */
+    fin = results.validateFinishTime(track, time, msg.fin);
+    if (fin === null) {
+      console.warn('[comp] invalid finish time ignored:', { sid, track, fin: msg.fin, time });
+      return;
+    }
+  }
   const rec = {
-    done: !!msg.done,
+    done,
     failed: !!msg.failed,
-    fin: msg.done ? (Number(msg.fin) || time) : null,
+    fin: done ? fin : null,
     time,
     prog: Math.max(0, Math.min(1000, Number(msg.prog) || 0)),
   };
@@ -2945,6 +2966,14 @@ function welcome(ws, client, room) {
    учеников; 64 КБ хватало примерно на 900 записей). */
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 });
 
+/* ws переэмитит ошибки http-сервера (в т.ч. EADDRINUSE) на WebSocketServer,
+   поэтому «занятый порт» ловим и здесь: иначе ошибка станет uncaught и
+   процесс либо упадёт с длинным стеком, либо (до правки) остался бы жить. */
+wss.on('error', (err) => {
+  console.error('[relay] server error:', err && err.stack ? err.stack : err);
+  process.exit(1);
+});
+
 function makeClient(ws) {
   return {
     id: ++userSeq,
@@ -3000,6 +3029,9 @@ wss.on('connection', (ws) => {
     client.seenAt = Date.now();
     if (!allow(client, msg.t)) return;
 
+    /* Одно сообщение не должно оставлять состояние полу-обновлённым:
+       исключение логируем, соединение и турнир продолжают жить. */
+    try {
     switch (msg.t) {
       case 'hello': {
         client.name = sanitizeName(msg.name) || client.name;
@@ -3272,6 +3304,9 @@ wss.on('connection', (ws) => {
       default:
         break;
     }
+    } catch (err) {
+      console.error('[relay] message handler failed:', msg.t, err && err.stack ? err.stack : err);
+    }
   });
 
   ws.on('close', () => {
@@ -3296,10 +3331,18 @@ results.initResults({
   syncToken: process.env.FLY_SYNC_TOKEN || '',
 });
 
+/* Ошибка сервера (занятый порт, нет прав) должна завершать процесс:
+   иначе окно консоли выглядит живым, а страница не отвечает. */
+server.on('error', (err) => {
+  console.error('[relay] server error:', err && err.stack ? err.stack : err);
+  process.exit(1);
+});
+
 /* Восстановить турнир, сохранённый предыдущим запуском релея. */
 compRestoreState();
 
 server.listen(PORT, () => {
+  relayStarted = true;
   console.log(`fly LAN relay: http://0.0.0.0:${PORT}  (WebSocket ws://<host>:${PORT}/ws)`);
   console.log(`static: ${PUBDIR}`);
   console.log(`competition state: ${COMP_STATE_FILE}`);

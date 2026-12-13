@@ -1,7 +1,7 @@
 'use strict';
 
 import { trackName } from './tracks.js';
-import { escapeHtml, fmtTime } from './ui-format.js';
+import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
 
 (function(){
   const AUTH_BASE = 'https://auth.nayanovaacademy.ru';
@@ -123,13 +123,10 @@ import { escapeHtml, fmtTime } from './ui-format.js';
           '<div class="res-event-meta">' + escapeHtml(meta) + '</div>' +
         '</div>' +
         '<div class="res-rows">' + rows.map((r) => {
-          const result = r.failed ? 'сход' :
-            (r.fin != null ? Number(r.fin).toFixed(2) + ' с' :
-              (r.done ? 'финиш' : (r.prog ? r.prog + '%' : '—')));
           return '<div class="res-row' + (r.failed ? ' fail' : '') + '">' +
             '<b>' + Number(r.place || 0) + '</b>' +
             '<span>' + escapeHtml(r.name || ('Участник ' + Number(r.user_id || 0))) + '</span>' +
-            '<em>' + result + '</em>' +
+            '<em>' + fmtResult(r) + '</em>' +
           '</div>';
         }).join('') + '</div>' +
       '</div>';

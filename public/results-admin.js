@@ -1,7 +1,7 @@
 'use strict';
 
 import { trackName, TRACK_IDS } from './tracks.js';
-import { escapeHtml, fmtTime } from './ui-format.js';
+import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
 
 (function(){
   const AUTH_BASE = 'https://auth.nayanovaacademy.ru';
@@ -30,16 +30,6 @@ import { escapeHtml, fmtTime } from './ui-format.js';
 
   function sourceName(s){
     return s === 'comp' ? 'соревнование' : (s === 'net' ? 'сетевая' : (s || '—'));
-  }
-  function resultText(r){
-    if(r.failed) return 'сход';
-    if(r.fin != null) return Number(r.fin).toFixed(2) + ' с';
-    return r.done ? 'финиш' : (r.prog ? Number(r.prog) + '%' : '—');
-  }
-  function deltaText(r){
-    if(!r.rating_delta) return '—';
-    const d = Number(r.rating_delta);
-    return (d > 0 ? '+' : '') + d.toFixed(1);
   }
 
   function showAuth(){
@@ -142,11 +132,11 @@ import { escapeHtml, fmtTime } from './ui-format.js';
           '<td class="place">' + Number(r.place || 0) + '</td>' +
           '<td class="name">' + escapeHtml(r.name || ('Участник ' + Number(r.user_id || 0))) +
             (r.class_name ? ' <span class="res-pill">' + escapeHtml(r.class_name) + '</span>' : '') + '</td>' +
-          '<td class="' + (r.failed ? 'fail' : '') + '">' + escapeHtml(resultText(r)) + '</td>' +
+          '<td class="' + (r.failed ? 'fail' : '') + '">' + fmtResult(r) + '</td>' +
           '<td class="num">' + (r.points ? Number(r.points) : '—') + '</td>' +
           '<td class="num hide-sm">' + (r.rating_before ? Math.round(Number(r.rating_before)) : '—') + '</td>' +
           '<td class="num">' + (r.rating_after ? Math.round(Number(r.rating_after)) : '—') + '</td>' +
-          '<td class="delta num' + dCls + '">' + escapeHtml(deltaText(r)) + '</td>' +
+          '<td class="delta num' + dCls + '">' + fmtDelta(r.rating_delta) + '</td>' +
         '</tr>';
       }).join('');
       return '<article class="adm-event">' +

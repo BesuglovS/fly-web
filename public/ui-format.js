@@ -46,3 +46,19 @@ export function fmtSec(t) {
   const n = Number(t) || 0;
   return n.toFixed(2) + ' с';
 }
+
+/** Результат строки заезда: сход / 12.34 с / финиш / 40% / —. */
+export function fmtResult(r) {
+  if (!r) return '—';
+  if (r.failed) return 'сход';
+  if (r.fin != null) return Number(r.fin).toFixed(2) + ' с';
+  if (r.done) return 'финиш';
+  return r.prog ? Number(r.prog) + '%' : '—';
+}
+
+/** Дельта рейтинга: +12.3 / −4.5 / —. */
+export function fmtDelta(v) {
+  const n = Number(v);
+  if (!n) return '—';
+  return (n > 0 ? '+' : '') + n.toFixed(1);
+}

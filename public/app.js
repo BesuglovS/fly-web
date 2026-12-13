@@ -2754,6 +2754,34 @@ function closeNetModal(){
   resumeAfterModal();
 }
 
+/* Пока открыт диалог/оверлей, Tab не должен уходить в игру за ним.
+   Работает и для старт-экрана, и для экранов соревнования. */
+const FOCUS_TRAP_IDS = ['gpModal','cfgModal','netModal','startScreen','overlay','compPrep','compStation'];
+function activeFocusTrap(){
+  for(const id of FOCUS_TRAP_IDS){
+    const el = document.getElementById(id);
+    if(el && el.classList.contains('show')) return el;
+  }
+  return null;
+}
+document.addEventListener('keydown', (e)=>{
+  if(e.key !== 'Tab') return;
+  const box = activeFocusTrap();
+  if(!box) return;
+  const focusables = Array.from(box.querySelectorAll(
+    'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
+  )).filter(el=>el.getClientRects().length > 0);
+  if(!focusables.length) return;
+  const first = focusables[0], last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  const inside = focusables.indexOf(active) >= 0;
+  if(e.shiftKey){
+    if(!inside || active === first){ e.preventDefault(); last.focus(); }
+  }else if(!inside || active === last){
+    e.preventDefault(); first.focus();
+  }
+});
+
 function updateNetStatusText(){
   if(!netRoom.active){ netSetStatus('○ Не подключено', false); return; }
   const total = netRoom.peers.size + 1;

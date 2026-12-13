@@ -274,17 +274,7 @@ function makeTree(x,z,s=1){
 }
 
 /* ---------- Кольца-ворота ---------- */
-function makeRing(x,y,z,color){
-  const g = new THREE.Group();
-  const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(3.1,0.28,12,48),
-    new THREE.MeshStandardMaterial({ color, emissive:color, emissiveIntensity:.35, roughness:.4 })
-  );
-  ring.castShadow = true;
-  g.add(ring);
-  g.position.set(x,y,z);
-  return g;
-}
+
 
 /* Детерминированный псевдослучайный генератор */
 let seed = 1337;
@@ -444,14 +434,7 @@ let drone = new THREE.Group();
 drone.rotation.order = 'YXZ';
 scene.add(drone);
 
-function makeSideStripe(g, sign, color, s){
-  const m = new THREE.Mesh(
-    new THREE.BoxGeometry(0.04*s,0.13*s,0.86*s),
-    new THREE.MeshStandardMaterial({ color, emissive:color, emissiveIntensity:.45, roughness:.5 })
-  );
-  m.position.set(sign*0.27*s,0,0);
-  g.add(m);
-}
+
 
 /* цвета ориентации: перед/зад/лево/право */
 const COL_FRONT = 0xff3b30;
@@ -459,18 +442,7 @@ const COL_BACK  = 0xf2f2f2;
 const COL_LEFT  = 0x39d353;
 const COL_RIGHT = 0x3b9dff;
 
-function makeArmMesh(g, from, to, color){
-  const dir = to.clone().sub(from);
-  const len = dir.length();
-  const arm = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.055,0.07,len,8),
-    new THREE.MeshStandardMaterial({ color, emissive:color, emissiveIntensity:.25, metalness:.3, roughness:.5 })
-  );
-  arm.position.copy(from).add(to).multiplyScalar(0.5);
-  arm.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0), dir.normalize());
-  arm.castShadow = true;
-  g.add(arm);
-}
+
 
 /* ---------- реалистичные детали моделей БПЛА ---------- */
 function droneCarbonTexture(){
@@ -1690,9 +1662,7 @@ function buildGpDeviceList(){
 function shortGpDeviceLabel(g){
   return shortGpName(g.id, g.index) + (g.moved ? ' ●' : '');
 }
-function gpShowDevice(){
-  gpShownDevice = gamepad.preferredIndex;
-}
+
 gpDeviceEl.addEventListener('change', ()=>{
   const v = parseInt(gpDeviceEl.value, 10);
   if(!isNaN(v) && v >= 0){
@@ -2233,7 +2203,7 @@ function normalizeStation(id){
   return 'R' + m[1] + '-' + String(n).padStart(2, '0');
 }
 function stationRoomTitle(room){ return 'Аудитория ' + room + ' · ' + STATION_ROOM_MAX[room] + ' ПК'; }
-function isValidStation(id){ return !!normalizeStation(id); }
+
 function stationSortKeyApp(id){
   const m = /^R(109|110|114)-(\d{1,2})$/.exec(normalizeStation(id));
   if(!m) return 99999;
@@ -2682,7 +2652,7 @@ function netTournamentState(){
   return (p && p.tournamentState) || null;
 }
 function compIsAdminPage(){ return COMP_ADMIN_PAGE; }
-function compIsStationPage(){ return !!NET_STATION && !COMP_ADMIN_PAGE; }
+
 function netIsSpectate(){ return netIsPair() || netIsDirector(); }
 function netRacerLimit(){
   if(netIsPair()) return 2;
@@ -7729,11 +7699,7 @@ function integrateDrone(dt){
 }
 
 /* нормализация угла к диапазону [-PI, PI] */
-function wrapPi(a){
-  a = (a + Math.PI) % (2*Math.PI);
-  if(a < 0) a += 2*Math.PI;
-  return a - Math.PI;
-}
+
 
 /* ============================================================
    HUD
@@ -8221,19 +8187,8 @@ function buildRaceGate(g, idx){
   levelRoot.add(grp);
   g.visual = grp;
 }
-function makeFlag(x, z, flagMat){
-  const A = getRaceAssets();
-  const grp = new THREE.Group();
-  const pole = new THREE.Mesh(A.poleGeo, A.pole); pole.position.y = 1.6; pole.castShadow = true; grp.add(pole);
-  const flag = new THREE.Mesh(A.flagGeo, flagMat); flag.position.set(0.58, 2.75, 0); grp.add(flag);
-  grp.position.set(x, 0, z);
-  levelRoot.add(grp);
-}
-function makeCone(x, z){
-  const A = getRaceAssets();
-  const cone = new THREE.Mesh(A.coneGeo, A.cone); cone.position.set(x, 0.48, z); cone.castShadow = true; levelRoot.add(cone);
-  const band = new THREE.Mesh(A.bandGeo, A.coneBand); band.rotation.x = Math.PI/2; band.position.set(x, 0.46, z); levelRoot.add(band);
-}
+
+
 /* Стартово-финишная арка над центральной площадкой. */
 function buildStartGantry(){
   const A = getRaceAssets();
@@ -9968,12 +9923,8 @@ function compactTrefoilHeights40(){
   ]);
 }
 /* Высоты спортивных трасс берутся прямо из 3D-кривой. */
-function compactCity17Heights40(){
-  return Array.from({ length:40 }, (_, i)=>CITY17_SPORT.height(i / 40));
-}
-function compactRavenholmHeights40(){
-  return Array.from({ length:40 }, (_, i)=>RAVENHOLM_SPORT.height(i / 40));
-}
+
+
 
 function sportStart(sport){
   const t = -1 / 80, p = sport.point(t), tg = sport.tangent(t);
@@ -14045,25 +13996,7 @@ function updateGateHighlight(t){
 }
 
 /* --- декор карт свободного полёта --- */
-function makeBuilding(x, z, w, h, d){
-  const grp = new THREE.Group();
-  const box = new THREE.Mesh(
-    new THREE.BoxGeometry(w,h,d),
-    new THREE.MeshStandardMaterial({ color:0x55617a, roughness:.85 })
-  );
-  box.position.set(x, h/2, z);
-  box.castShadow = true; box.receiveShadow = true;
-  grp.add(box);
-  /* тёмная надстройка на крыше для силуэта */
-  const roof = new THREE.Mesh(
-    new THREE.BoxGeometry(w*0.55, 1.4, d*0.55),
-    new THREE.MeshStandardMaterial({ color:0x2c3340, roughness:.9 })
-  );
-  roof.position.set(x, h+0.7, z);
-  roof.castShadow = true;
-  grp.add(roof);
-  levelRoot.add(grp);
-}
+
 function makeBuildingRow(x, z, w, h, d, color){
   const box = new THREE.Mesh(
     new THREE.BoxGeometry(w,h,d),

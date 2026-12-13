@@ -2747,9 +2747,7 @@ function lobbyMessage(client, roomsSnap) {
 function send(ws, obj) {
   try { ws.send(typeof obj === 'string' ? obj : JSON.stringify(obj)); } catch (_) {}
 }
-function broadcastAll(obj) {
-  for (const c of clients.values()) send(c.ws, obj);
-}
+
 let lobbyBroadcastTimer = null;
 function broadcastLobby() {
   /* Дебаунс: одно действие (старт/финиш/вход) вызывает pushRoom → broadcastLobby

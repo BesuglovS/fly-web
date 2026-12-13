@@ -2054,15 +2054,15 @@ function renderStart2(){
       <p class="st-sub">Шаг 2 из 2 — выберите трассу</p>
       <div class="st-levels">
         ${LEVELS.map((lv,i)=>({lv,i})).filter(o=>o.lv.race).map(({lv,i})=>
-          `<button type="button" data-idx="${i}">🏁 ${lv.name}<small>${lv.brief}</small></button>`).join('')}
+          `<button type="button" data-id="${lv.id}">🏁 ${levelProgress[lv.id] && levelProgress[lv.id].done ? '✓ ' : ''}${lv.name}<small>${lv.brief}${levelProgressLabel(lv)}</small></button>`).join('')}
       </div>
       <div class="st-foot">
         <button type="button" class="st-back" id="stBack">← Назад</button>
       </div>`;
-    stCardEl.querySelectorAll('button[data-idx]').forEach(btn=>{
+    stCardEl.querySelectorAll('button[data-id]').forEach(btn=>{
       btn.addEventListener('click', ()=>{
         hideStart();
-        loadLevel(parseInt(btn.dataset.idx,10));
+        loadLevel(btn.dataset.id);
       });
     });
     document.getElementById('stBack').addEventListener('click', ()=> showStart(1));
@@ -2072,16 +2072,16 @@ function renderStart2(){
       <p class="st-sub">Шаг 2 из 2 — выберите уровень</p>
       <div class="st-levels">
         ${LEVELS.map((lv,i)=>({lv,i})).filter(o=>!o.lv.race).map(({lv,i},n)=>
-          `<button type="button" data-idx="${i}" class="${i===currentLevelIndex?'active':''}">
-            ${n+1}. ${lv.name}<small>${lv.brief}</small></button>`).join('')}
+          `<button type="button" data-id="${lv.id}" class="${i===currentLevelIndex?'active':''}">
+            ${n+1}. ${levelProgress[lv.id] && levelProgress[lv.id].done ? '✓ ' : ''}${lv.name}<small>${lv.brief}${levelProgressLabel(lv)}</small></button>`).join('')}
       </div>
       <div class="st-foot">
         <button type="button" class="st-back" id="stBack">← Назад</button>
       </div>`;
-    stCardEl.querySelectorAll('button[data-idx]').forEach(btn=>{
+    stCardEl.querySelectorAll('button[data-id]').forEach(btn=>{
       btn.addEventListener('click', ()=>{
         hideStart();
-        loadLevel(parseInt(btn.dataset.idx,10));
+        loadLevel(btn.dataset.id);
       });
     });
     document.getElementById('stBack').addEventListener('click', ()=> showStart(1));
@@ -4375,7 +4375,7 @@ function netBroadcast(obj){
   }
 }
 function netRaceIsHost(){ return !!(netRoom.info && netRoom.selfId === netRoom.info.host_user_id); }
-function netRaceTotal(){ const lv = LEVELS[currentLevelIndex]; return (lv && lv.gates) ? lv.gates.length : 0; }
+function netRaceTotal(){ return levelGates.length || ((LEVELS[currentLevelIndex] || {}).gates || []).length; }
 function netRaceStop(){
   if(netRace.spectatorResultShown && overlayEl && overlayEl.classList.contains('show')) hideOverlay();
   if(netRace.reportTimer){ clearTimeout(netRace.reportTimer); netRace.reportTimer = null; }
@@ -7553,7 +7553,7 @@ function resolveCollisions(){
   }
   resolveForestTrees();                                /* стволы деревьев трасс */
   if(!lv.free){
-    for(const g of lv.gates){
+    for(const g of levelGates){
       if(g.done || g.type !== 'ring') continue;
       resolveGate(g);
     }
@@ -7859,6 +7859,8 @@ const lvDistEl    = document.getElementById('lvDist');
 const lvWarnEl    = document.getElementById('lvWarn');
 
 let currentLevelIndex = 0;
+let levelSpec = null;        // замороженная спека текущего уровня (только чтение)
+let levelGates = [];         // рантайм-копии ворот: done/timer/mat/visual
 let levelState = null;
 let paused = false;
 let pauseOverlay = false;   // открыто окно паузы (Esc)
@@ -13197,10 +13199,61 @@ function buildRavenholm(){
   levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
 }
 
-/* --- описания уровней (возрастающая сложность) --- */
+/* --- описания уровней (возрастающая сложность) ---
+   Спека уровня — только данные: она замораживается после создания, а всё
+   изменяемое состояние прогона (done, mat, visual, таймеры) живёт в
+   levelGates/levelState (см. loadLevel). Новые поля сюда не писать из сцены. */
+
+/**
+ * @typedef {'ring'|'hover'|'heading'|'altitude'|'land'} GateType
+ * @typedef {Object} GateSpec
+ * @property {GateType} type          ring/hover/land/altitude — геометрия, heading — только курс
+ * @property {number[]} [pos]         [x, y, z] в мировых координатах (м)
+ * @property {number} [r]             радиус кольца/зоны (м)
+ * @property {number} [faceYaw]       поворот плоскости ворот (рад)
+ * @property {number} [altTol]        допуск по высоте зоны висения (м)
+ * @property {number} [hold]          удержание цели (с)
+ * @property {number} [target]        курс для heading (градусы, 0…360)
+ * @property {number} [tol]           допуск курса (градусы)
+ * @property {number} [minAlt]        нижняя граница высоты (м)
+ * @property {number} [maxAlt]        верхняя граница высоты (м)
+ * @property {number} [maxSpeed]      предел скорости посадки (м/с)
+ * @property {number} [baseColor]     цвет рамы трассы
+ * @property {boolean} [done]         только рантайм-копия
+ * @property {number} [timer]         только рантайм-копия
+ *
+ * @typedef {Object} LevelStart
+ * @property {number} x
+ * @property {number} y
+ * @property {number} z
+ * @property {number} [yaw]
+ *
+ * @typedef {Object} LevelSpec
+ * @property {string} id              стабильный идентификатор (URL, прогресс, отчёты)
+ * @property {string} name
+ * @property {string} brief
+ * @property {LevelStart} start
+ * @property {GateSpec[]} gates
+ * @property {boolean} [race]
+ * @property {string} [raceId]        сетевое имя трассы (utt1…ravenholm)
+ * @property {string} [terrain]       карта/локация: forest, city, …, city17, ravenholm
+ * @property {string} [map]           декор свободного полёта или stadium
+ * @property {string} [atmosphere]    пресет освещения LEVEL_ATMOS
+ * @property {number} [timeLimit]
+ * @property {number} [star3]
+ * @property {number} [star2]
+ * @property {{maxAlt?:number,maxSpeed?:number,maxRoll?:number,grace?:number}} [constraints]
+ * @property {{pos:number[],size:number[],yaw?:number}[]} [obstacles]
+ * @property {{delay:number,yawBias:number,climbScale:number,pitchScale:number,rollScale:number}} [emergency]
+ * @property {boolean} [free]
+ * @property {boolean} [unordered]
+ */
+
+/** @type {LevelSpec[]} */
 const LEVELS = [
   {
     name:'Взлёт и посадка',
+    id:'takeoff',
     brief:'Поднимитесь выше 4 м и мягко приземлитесь в центр площадки.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     gates:[
@@ -13210,6 +13263,7 @@ const LEVELS = [
   },
   {
     name:'Рыскание',
+    id:'yaw-turn',
     brief:'На высоте 2–8 м разверните нос на 180° (курс «юг») и удержите 1.2 с.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     gates:[
@@ -13218,6 +13272,7 @@ const LEVELS = [
   },
   {
     name:'Висение в зоне',
+    id:'hover-zone',
     brief:'Перелетите в жёлтую зону и удерживайте дрон внутри 4 секунды.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     gates:[
@@ -13226,6 +13281,7 @@ const LEVELS = [
   },
   {
     name:'Полёт по прямой',
+    id:'straight-line',
     brief:'Пролетите последовательно через 4 кольца. Двигайтесь вперёд тангажом.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     gates:[
@@ -13237,6 +13293,7 @@ const LEVELS = [
   },
   {
     name:'Слалом',
+    id:'slalom',
     brief:'Пройдите змейкой через кольца, работая креном.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     gates:[
@@ -13249,6 +13306,7 @@ const LEVELS = [
   },
   {
     name:'Маршрут с разворотом',
+    id:'turn-route',
     brief:'Пройдите ворота, развернитесь на курс 90° и финишируйте висением.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     gates:[
@@ -13260,6 +13318,7 @@ const LEVELS = [
   },
   {
     name:'Точная посадка',
+    id:'precision-landing',
     brief:'Перелетите к удалённой площадке и сядьте в центр на скорости ниже 1.2 м/с.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     gates:[
@@ -13270,6 +13329,7 @@ const LEVELS = [
   },
   {
     name:'Полоса препятствий',
+    id:'obstacle-course',
     brief:'Пройдите ворота, не поднимаясь выше 10 м и не быстрее 9 м/с. Избегайте препятствий.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     constraints:{ maxAlt:10, maxSpeed:9, grace:1.5 },
@@ -13286,6 +13346,7 @@ const LEVELS = [
   },
   {
     name:'Восьмёрка',
+    id:'figure-eight',
     brief:'Опишите «восьмёрку» через 6 колец, удерживая плавный крен. Резкие развороты не помогут.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     constraints:{ maxRoll:55, grace:2.0 },
@@ -13300,6 +13361,7 @@ const LEVELS = [
   },
   {
     name:'Коридор',
+    id:'corridor',
     brief:'Пройдите коридор на высоте не выше 2.5 м, не задевая стены. Точность важнее скорости.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     constraints:{ maxAlt:2.5, maxSpeed:5, grace:1.5 },
@@ -13319,6 +13381,7 @@ const LEVELS = [
   },
   {
     name:'Гонка на время',
+    id:'time-trial',
     brief:'Пролетите 8 ворот на время. Норматив — 27 с; уложитесь в 22 с для трёх звёзд.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     timeLimit:40, star3:22, star2:27,
@@ -13335,6 +13398,7 @@ const LEVELS = [
   },
   {
     name:'Диагонали',
+    id:'diagonals',
     brief:'Маршрут по диагоналям: ворота развёрнуты под углом. Отработайте пространственное мышление.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     gates:[
@@ -13349,6 +13413,7 @@ const LEVELS = [
   },
   {
     name:'Узкие ворота',
+    id:'narrow-gates',
     brief:'Ювелирный проход через 5 малых колец. Крен ограничен 25° — крените плавно.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     constraints:{ maxRoll:25, maxSpeed:6, grace:2.0 },
@@ -13363,6 +13428,7 @@ const LEVELS = [
   },
   {
     name:'Отказ мотора',
+    id:'motor-failure',
     brief:'Через 3 с откажет один мотор: управление ослабнет, дрон начнёт вращаться. Снизьтесь и сядьте в зелёную зону.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     emergency:{ delay:3.0, yawBias:0.9, climbScale:0.5, pitchScale:0.55, rollScale:0.6 },
@@ -13375,6 +13441,7 @@ const LEVELS = [
      компактные круги, старт и финиш — посадочная площадка в центре --- */
   {
     name:'Серпантин (UTT-1)',
+    id:'utt1',
     brief:'Змейка по мотивам MultiGP UTT-1: три длинных прохода и быстрый возврат. Норматив — 50 с, три звезды — до 40 с.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     race:true, raceId:'utt1', map:'stadium',
@@ -13394,6 +13461,7 @@ const LEVELS = [
   },
   {
     name:'Цунами (UTT-2)',
+    id:'utt2',
     brief:'Петля с длинной прямой и пикированием сквозь вертикальные ворота (MultiGP UTT-2). Норматив — 34 с, три звезды — до 27 с.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     race:true, raceId:'utt2', map:'stadium',
@@ -13411,6 +13479,7 @@ const LEVELS = [
   },
   {
     name:'Спираль (UTT-5)',
+    id:'utt5',
     brief:'Раковина Nautilus: ворота закручиваются внутрь с постоянным снижением (MultiGP UTT-5). Норматив — 29 с, три звезды — до 23 с.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     race:true, raceId:'utt5', map:'stadium',
@@ -13429,6 +13498,7 @@ const LEVELS = [
   },
   {
     name:'Высокое напряжение (UTT-4)',
+    id:'utt4',
     brief:'Городской слалом со сменой направления между домами и разворотом домой (MultiGP UTT-4). Норматив — 45 с, три звезды — до 36 с.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     race:true, raceId:'utt4', map:'stadium',
@@ -13447,6 +13517,7 @@ const LEVELS = [
   },
   {
     name:'Лесная дорога (40 ворот)',
+    id:'forest',
     brief:'Длинная лесная гонка на время: 40 ворот вдоль дороги, рельеф то поднимается, то опускается. Держитесь дороги. Норматив — 158 с, три звезды — до 126 с.',
     start:(()=>{
       const t0 = -1/80, p = forestPath(t0), tg = forestTangent(t0);
@@ -13460,6 +13531,7 @@ const LEVELS = [
   },
   {
     name:'Городская трасса (40 ворот)',
+    id:'city',
     brief:'Длинная гонка по городским кварталам: 40 ворот вдоль асфальтового кольца, между домами и фонарями. Держитесь дороги и не врезайтесь в стены. Норматив — 152 с, три звезды — до 122 с.',
     start: loopStart(cityPath, null),
     terrain:'city',
@@ -13470,6 +13542,7 @@ const LEVELS = [
   },
   {
     name:'Деревенская дорога (40 ворот)',
+    id:'village',
     brief:'Длинная гонка по деревне: 40 ворот вдоль грунтовки, мимо изб, заборов и полей. В центре — церковь и колодец. Норматив — 147 с, три звезды — до 118 с.',
     start: loopStart(villagePath, null),
     terrain:'village',
@@ -13480,6 +13553,7 @@ const LEVELS = [
   },
   {
     name:'Каменный карьер (40 ворот)',
+    id:'quarry',
     brief:'Гонка по ступенчатому карьеру: 40 ворот на террасах и по краю чаши, между скалами и техникой. Перепад высот и пыль. Норматив — 145 с, три звезды — до 116 с.',
     start: loopStart(quarryPath, quarryTerrain),
     terrain:'quarry',
@@ -13490,6 +13564,7 @@ const LEVELS = [
   },
   {
     name:'Порт (40 ворот)',
+    id:'port',
     brief:'Плотный слалом по причалам: 40 ворот среди контейнеров, кранов и складов, часть трассы — над водой. Норматив — 144 с, три звезды — до 115 с.',
     start: loopStart(portPath, null),
     terrain:'port',
@@ -13500,6 +13575,7 @@ const LEVELS = [
   },
   {
     name:'Зимний перевал (40 ворот)',
+    id:'alpine',
     brief:'Снежная горная гонка: 40 ворот через холмы и перевал, мимо шале, елей и канатной дороги. Длинные планирования. Норматив — 164 с, три звезды — до 131 с.',
     start: loopStart(alpinePath, alpineTerrain),
     terrain:'alpine',
@@ -13510,6 +13586,7 @@ const LEVELS = [
   },
   {
     name:'Метро-депо (40 ворот)',
+    id:'metro',
     brief:'Четырёхлепестковая трасса в подземном депо: четыре прохода через центр на разных высотах, поезда и неон. Норматив — 177 с, три звезды — до 142 с.',
     start: loopStart(metroPath, null),
     terrain:'metro',
@@ -13523,6 +13600,7 @@ const LEVELS = [
   },
   {
     name:'Небесный порт (40 ворот)',
+    id:'skyport',
     brief:'Четырёхлепестковая трасса над перроном: четыре прохода через центр на разных высотах, самолёты и огни полосы. Норматив — 167 с, три звезды — до 134 с.',
     start: loopStart(skyportPath, null),
     terrain:'skyport',
@@ -13536,6 +13614,7 @@ const LEVELS = [
   },
   {
     name:'Кибер-завод (40 ворот)',
+    id:'foundry',
     brief:'Трёхлепестковая трасса через цеха: литейный пол, трубы и три самопересечения на разных высотах. Норматив — 202 с, три звезды — до 162 с.',
     start: loopStart(foundryPath, null),
     terrain:'foundry',
@@ -13549,7 +13628,8 @@ const LEVELS = [
   },
   {
     name:'Сити-17 · спорт (40 ворот)',
-    brief:'Спортивная FPV-трасса в два яруса над оккупированным городом: разворот, спираль, куб, канал с баржами и патрули Strider. Норматив — 270 с, три звезды — до 155 с.',
+    id:'city17',
+    brief:'Спортивная FPV-трасса в два яруса над оккупированным городом: разворот, спираль, куб, канал с баржами и патрули Strider. Лимит — 270 с, норматив — 195 с, три звезды — до 155 с.',
     start: sportStart(CITY17_SPORT),
     terrain:'city17',
     atmosphere:'city17',
@@ -13560,7 +13640,8 @@ const LEVELS = [
   },
   {
     name:'Равенхольм · спорт (40 ворот)',
-    brief:'Ночная спортивная трасса в два яруса вокруг церкви на холме: разворот, спираль, куб, лесопилка и поленницы. Норматив — 360 с, три звезды — до 195 с.',
+    id:'ravenholm',
+    brief:'Ночная спортивная трасса в два яруса вокруг церкви на холме: разворот, спираль, куб, лесопилка и поленницы. Лимит — 360 с, норматив — 240 с, три звезды — до 195 с.',
     start: sportStart(RAVENHOLM_SPORT),
     terrain:'ravenholm',
     atmosphere:'ravenholm',
@@ -13574,6 +13655,7 @@ const LEVELS = [
   },
   {
     name:'Свободный полёт',
+    id:'free-flight',
     brief:'Соберите 5 колец в любом порядке. Никаких ограничений — летайте свободно.',
     start:{x:0,y:GROUND_REST,z:0,yaw:0},
     unordered:true, free:true,
@@ -13588,6 +13670,161 @@ const LEVELS = [
 ];
 const RACE_TOTAL   = LEVELS.filter(l => l.race).length;
 const LESSON_TOTAL = LEVELS.length - RACE_TOTAL;
+
+/* Спека неизменяема: сцена и прогресс работают с копиями (см. loadLevel). */
+function deepFreeze(obj){
+  if(obj && typeof obj === 'object' && !Object.isFrozen(obj)){
+    Object.freeze(obj);
+    for(const k of Object.keys(obj)) deepFreeze(obj[k]);
+  }
+  return obj;
+}
+deepFreeze(LEVELS);
+
+/* --- стабильные id и локальный прогресс --- */
+const LEVEL_KEY    = 'pioneer-web-fly-level';
+const PROGRESS_KEY = 'pioneer-web-fly-progress';
+function levelIndexById(id){
+  const key = String(id == null ? '' : id).trim();
+  if(!key) return -1;
+  const byId = LEVELS.findIndex(l => l.id === key);
+  if(byId >= 0) return byId;
+  /* raceId принимается как алиас: сети/релею id трасс известны именно так */
+  return LEVELS.findIndex(l => l.raceId === key);
+}
+/** Индекс уровня по номеру (старое поведение) или по id/raceId. */
+function resolveLevelIndex(sel, fallback){
+  if(typeof sel === 'number' && Number.isFinite(sel)){
+    return ((Math.trunc(sel) % LEVELS.length) + LEVELS.length) % LEVELS.length;
+  }
+  const byId = levelIndexById(sel);
+  if(byId >= 0) return byId;
+  const n = parseInt(String(sel == null ? '' : sel), 10);
+  if(Number.isFinite(n)) return ((n % LEVELS.length) + LEVELS.length) % LEVELS.length;
+  return Number.isInteger(fallback) ? fallback : 0;
+}
+function loadLevelProgress(){
+  try{
+    const raw = localStorage.getItem(PROGRESS_KEY);
+    const data = raw ? JSON.parse(raw) : null;
+    return data && typeof data === 'object' ? data : {};
+  }catch(_){ return {}; }
+}
+let levelProgress = loadLevelProgress();
+function saveLevelProgress(){
+  try{ localStorage.setItem(PROGRESS_KEY, JSON.stringify(levelProgress)); }catch(_){}
+}
+/** Фиксирует прохождение уровня: лучшие звёзды/время, число заходов. */
+function noteLevelResult(lv, stars, time){
+  if(!lv || !lv.id) return;
+  const prev = levelProgress[lv.id] || {};
+  const next = {
+    done: true,
+    stars: Math.max(prev.stars || 0, Math.max(0, Math.min(3, stars | 0))),
+    runs: (prev.runs || 0) + 1,
+  };
+  if(Number.isFinite(time)) next.best = prev.best != null ? Math.min(prev.best, time) : time;
+  levelProgress[lv.id] = next;
+  saveLevelProgress();
+}
+/** Короткая отметка прогресса для меню: «✓ · 12.4 с ★★☆». */
+function levelProgressLabel(lv){
+  const p = lv && levelProgress ? levelProgress[lv.id] : null;
+  if(!p || !p.done) return '';
+  const best = Number.isFinite(p.best) ? ` · ${p.best.toFixed(1)} с` : '';
+  const stars = '★'.repeat(p.stars || 0) + '☆'.repeat(3 - (p.stars || 0));
+  return `${best} · ${stars}`;
+}
+
+/* --- валидация описаний уровней (?debug / ?validate и tools/check-levels.mjs) --- */
+const GATE_TYPES = new Set(['ring', 'hover', 'heading', 'altitude', 'land']);
+const LEVEL_TERRAINS = new Set([
+  'forest', 'city', 'village', 'quarry', 'port', 'alpine',
+  'metro', 'skyport', 'foundry', 'city17', 'ravenholm',
+]);
+function validateLevels(){
+  const errors = [], ids = new Set(), raceIds = new Set();
+  const isNum = v => typeof v === 'number' && Number.isFinite(v);
+  const okPos = pos => Array.isArray(pos) && pos.length === 3 && pos.every(isNum);
+  LEVELS.forEach((lv, i)=>{
+    const at = `LEVELS[${i}] (${lv && lv.id ? lv.id : 'без id'})`;
+    const err = (m)=>{ errors.push(`${at}: ${m}`); };
+    if(!lv || typeof lv !== 'object'){ err('не объект'); return; }
+    if(typeof lv.id !== 'string' || !lv.id.trim()) err('нет id');
+    else if(ids.has(lv.id)) err(`повтор id «${lv.id}»`);
+    else ids.add(lv.id);
+    if(typeof lv.name !== 'string' || !lv.name) err('нет name');
+    if(typeof lv.brief !== 'string' || !lv.brief) err('нет brief');
+    const s = lv.start;
+    if(!s || !isNum(s.x) || !isNum(s.y) || !isNum(s.z)) err('start: нужны числа x/y/z');
+    else if(s.yaw != null && !isNum(s.yaw)) err('start.yaw должен быть числом');
+    if(!Array.isArray(lv.gates) || !lv.gates.length) err('пустой gates');
+    const gates = Array.isArray(lv.gates) ? lv.gates : [];
+    gates.forEach((g, gi)=>{
+      const gAt = `gates[${gi}]`;
+      if(!g || typeof g !== 'object'){ err(`${gAt}: не объект`); return; }
+      if(!GATE_TYPES.has(g.type)) err(`${gAt}: неизвестный type «${g.type}»`);
+      if(['ring', 'hover', 'land', 'altitude'].includes(g.type) && !okPos(g.pos)) err(`${gAt}: pos должен быть [x, y, z]`);
+      if(['ring', 'hover', 'land'].includes(g.type) && !(isNum(g.r) && g.r > 0)) err(`${gAt}: r > 0`);
+      if(g.type === 'hover' && g.altTol != null && !(isNum(g.altTol) && g.altTol > 0)) err(`${gAt}: altTol > 0`);
+      if((g.type === 'hover' || g.type === 'heading') && !(isNum(g.hold) && g.hold > 0)) err(`${gAt}: hold > 0`);
+      if(g.type === 'heading'){
+        if(!(isNum(g.target) && g.target >= 0 && g.target <= 360)) err(`${gAt}: target 0…360`);
+        if(g.tol != null && !(isNum(g.tol) && g.tol > 0)) err(`${gAt}: tol > 0`);
+        if(g.minAlt != null && g.maxAlt != null && g.minAlt >= g.maxAlt) err(`${gAt}: minAlt < maxAlt`);
+      }
+      if(g.type === 'land' && g.maxSpeed != null && !(isNum(g.maxSpeed) && g.maxSpeed > 0)) err(`${gAt}: maxSpeed > 0`);
+      if(g.faceYaw != null && !isNum(g.faceYaw)) err(`${gAt}: faceYaw должен быть числом`);
+    });
+    if(lv.constraints){
+      for(const k of ['maxAlt', 'maxSpeed', 'maxRoll', 'grace']){
+        const v = lv.constraints[k];
+        if(v != null && !(isNum(v) && v > 0)) err(`constraints.${k} > 0`);
+      }
+    }
+    if(lv.obstacles != null && !Array.isArray(lv.obstacles)) err('obstacles должен быть массивом');
+    (Array.isArray(lv.obstacles) ? lv.obstacles : []).forEach((o, oi)=>{
+      if(!okPos(o && o.pos)) err(`obstacles[${oi}].pos`);
+      if(!Array.isArray(o && o.size) || o.size.length !== 3 || !o.size.every(v => isNum(v) && v > 0)) err(`obstacles[${oi}].size`);
+      if(o && o.yaw != null && !isNum(o.yaw)) err(`obstacles[${oi}].yaw`);
+    });
+    if(lv.emergency){
+      for(const k of ['delay', 'yawBias', 'climbScale', 'pitchScale', 'rollScale']){
+        if(!isNum(lv.emergency[k])) err(`emergency.${k} должен быть числом`);
+      }
+    }
+    if(lv.timeLimit != null && !(isNum(lv.timeLimit) && lv.timeLimit > 0)) err('timeLimit > 0');
+    for(const k of ['star3', 'star2']){
+      if(lv[k] != null && !(isNum(lv[k]) && lv[k] > 0)) err(`${k} > 0`);
+    }
+    if(isNum(lv.star3) && isNum(lv.star2) && lv.star3 >= lv.star2) err('star3 должен быть меньше star2');
+    if(isNum(lv.star2) && isNum(lv.timeLimit) && lv.star2 >= lv.timeLimit) err('star2 должен быть меньше timeLimit');
+    if(lv.race){
+      if(typeof lv.raceId !== 'string' || !lv.raceId) err('для race нужен raceId');
+      else if(raceIds.has(lv.raceId)) err(`повтор raceId «${lv.raceId}»`);
+      else raceIds.add(lv.raceId);
+    }
+    if(lv.terrain && !LEVEL_TERRAINS.has(lv.terrain)) err(`неизвестный terrain «${lv.terrain}»`);
+  });
+  return errors;
+}
+/** Возвращает список ошибок (пусто — всё в порядке) и печатает его в консоль. */
+function reportLevelValidation(){
+  const errors = validateLevels();
+  if(errors.length) console.error('[levels] найдены ошибки:\n' + errors.join('\n'));
+  else console.info(`[levels] ${LEVELS.length} уровней: ошибок нет`);
+  return errors;
+}
+function maybeReportLevelValidation(){
+  if(!(NET_QS.has('debug') || NET_QS.has('validate'))) return;
+  /* Отладочные точки входа: проверка данных и загрузка по id из консоли. */
+  window.flyLevels = LEVELS;
+  window.flyValidateLevels = validateLevels;
+  window.flyLoadLevel = loadLevel;
+  window.flyLevelProgress = () => JSON.parse(JSON.stringify(levelProgress));
+  window.flyNoteLevelResult = noteLevelResult;
+  reportLevelValidation();
+}
 
 /* --- гидирующая стрелка --- */
 const guideArrow = new THREE.Group();
@@ -13606,10 +13843,9 @@ const HL_ACTIVE_EM = new THREE.Color(0xffcf33);
 const HL_DONE = new THREE.Color(0x39d353);
 function updateGateHighlight(t){
   if(!levelState) return;
-  const lv = LEVELS[currentLevelIndex];
   const active = activeGate();
   const pulse = 0.5 + 0.5*Math.sin(t*6);
-  for(const g of lv.gates){
+  for(const g of levelGates){
     if(!g.mat) continue;                 /* heading — без меша */
     if(g.done){
       g.mat.color.copy(HL_DONE);
@@ -14106,13 +14342,11 @@ function addAcademyLogos(lv){
   sign(s.x - 7, s.z + 5, 3.4, Math.atan2(7, -5), gy);
 }
 
-function buildLevelScene(lv){
+function buildLevelScene(lv, gates){
   clearLevelRoot();
   applyLevelAtmosphere(lv);
-  const customTrack = lv.terrain === 'forest' || lv.terrain === 'city' || lv.terrain === 'village'
-    || lv.terrain === 'quarry' || lv.terrain === 'port' || lv.terrain === 'alpine'
-    || lv.terrain === 'metro' || lv.terrain === 'skyport' || lv.terrain === 'foundry'
-    || lv.terrain === 'city17' || lv.terrain === 'ravenholm';
+  const sceneGates = Array.isArray(gates) ? gates : (lv.gates || []);
+  const customTrack = LEVEL_TERRAINS.has(lv.terrain);
   /* Компактные трассы выросли до ~210 м в радиусе — расширяем теневую
      камеру, иначе на земле видна граница карты теней. */
   const wideShadows = lv.terrain === 'metro' || lv.terrain === 'skyport' || lv.terrain === 'foundry'
@@ -14126,7 +14360,7 @@ function buildLevelScene(lv){
             : (lv.terrain === 'quarry') ? quarryTerrain
             : (lv.terrain === 'alpine') ? alpineTerrain : null;
   (lv.obstacles||[]).forEach(buildObstacle);
-  (lv.gates||[]).forEach((g,i)=>buildGateVisual(g, !!lv.race, i));
+  sceneGates.forEach((g,i)=>buildGateVisual(g, !!lv.race, i));
   if(lv.terrain === 'forest') buildForest();
   else if(lv.terrain === 'city') buildCity();
   else if(lv.terrain === 'village') buildVillage();
@@ -14140,16 +14374,42 @@ function buildLevelScene(lv){
   else if(lv.terrain === 'ravenholm') buildRavenholm();
   else if(lv.race) buildStadium(lv);
   else if(lv.free) buildMapDecor(cfg.map);
-  else if(lv.map) buildMapDecor(lv.map, lv.gates);
+  else if(lv.map) buildMapDecor(lv.map, sceneGates);
   if(lv.race && !customTrack) buildRaceProps(lv);
   addAcademyLogos(lv);
 }
 
 /* --- загрузка / перезапуск / завершение --- */
-function loadLevel(index){
-  currentLevelIndex = ((index % LEVELS.length) + LEVELS.length) % LEVELS.length;
-  const lv = LEVELS[currentLevelIndex];
-  buildLevelScene(lv);
+/** Синхронизирует #level=<id>, не мешая ссылкам соревнования (#comp=…). */
+function syncLevelHash(lv){
+  if(!lv || !lv.id) return;
+  if(COMP_ADMIN_PAGE || NET_AUTO_COMP) return;
+  if(/(?:^#|&)comp=/.test(String(location.hash || ''))) return;
+  const next = '#level=' + encodeURIComponent(lv.id);
+  if(String(location.hash || '') === next) return;
+  try{ history.replaceState(null, '', location.pathname + location.search + next); }catch(_){}
+}
+/** Стартовый уровень: #level=… → последний выбранный → первый. */
+function bootLevelSelection(){
+  const fromHash = new URLSearchParams(String(location.hash || '').replace(/^#/, '')).get('level');
+  if(fromHash && levelIndexById(fromHash) >= 0) return fromHash;
+  if(COMP_ADMIN_PAGE || NET_AUTO_COMP) return 0;
+  try{
+    const saved = localStorage.getItem(LEVEL_KEY);
+    if(saved && levelIndexById(saved) >= 0) return saved;
+  }catch(_){}
+  return 0;
+}
+
+/** sel — номер уровня или стабильный id/raceId. */
+function loadLevel(sel){
+  const index = resolveLevelIndex(sel, currentLevelIndex);
+  currentLevelIndex = index;
+  const lv = LEVELS[index];
+  levelSpec = lv;
+  /* Сцена меняет ворота (done/mat/visual) — только копии, спека заморожена. */
+  levelGates = lv.gates.map(g => Object.assign({}, g));
+  buildLevelScene(lv, levelGates);
   state.pos.set(lv.start.x, lv.start.y, lv.start.z);
   state.vel.set(0,0,0);
   state.yaw = lv.start.yaw || 0; state.pitch = 0; state.roll = 0;
@@ -14163,6 +14423,10 @@ function loadLevel(index){
   /* сброс модификаторов управления (отказ мотора и т.п.) */
   ctrl.pitch=1; ctrl.roll=1; ctrl.yaw=1; ctrl.climb=1; ctrl.biasYaw=0; ctrl.emergency=false;
   levelState = { progress:0, hoverTime:0, headingTime:0, violationTime:0, done:false, elapsed:0, warn:false, aligned:false, emergencyAt:null };
+  if(!NET_AUTO_COMP){
+    try{ localStorage.setItem(LEVEL_KEY, lv.id); }catch(_){}
+  }
+  syncLevelHash(lv);
   camera.position.set(lv.start.x, lv.start.y+3.4, lv.start.z-9);
   hideOverlay();
   updateLevelMenu();
@@ -14184,10 +14448,10 @@ function gateAnchor(g){
 }
 function activeGate(){
   if(!levelState) return null;
-  const lv = LEVELS[currentLevelIndex];
+  const lv = levelSpec || LEVELS[currentLevelIndex];
   if(lv.unordered){
     let best = null, bd = Infinity;
-    for(const g of lv.gates){
+    for(const g of levelGates){
       if(g.done) continue;
       const p = gateAnchor(g);
       const d = p.distanceToSquared(state.pos);
@@ -14195,7 +14459,7 @@ function activeGate(){
     }
     return best;
   }
-  return lv.gates[levelState.progress] || null;
+  return levelGates[levelState.progress] || null;
 }
 
 function completeGate(g){
@@ -14210,7 +14474,7 @@ function completeGate(g){
   if(g.netMat) g.netMat.opacity = .05;
   levelState.progress++;
   levelState.hoverTime = 0; levelState.headingTime = 0;
-  if(levelState.progress >= LEVELS[currentLevelIndex].gates.length) completeLevel();
+  if(levelState.progress >= levelGates.length) completeLevel();
 }
 
 /* --- проверка ворот --- */
@@ -14304,12 +14568,12 @@ function updateLevel(dt){
 
   /* проверка целей */
   if(lv.unordered){
-    for(const g of lv.gates){
+    for(const g of levelGates){
       if(g.done) continue;
       if(state.pos.distanceTo(_gateV.set(g.pos[0],g.pos[1],g.pos[2])) < g.r) completeGate(g);
     }
   } else {
-    const g = lv.gates[levelState.progress];
+    const g = levelGates[levelState.progress];
     if(g) checkGate(g, dt);
   }
 
@@ -14349,7 +14613,7 @@ function openPause(){
   showOverlay(`
     <div class="card">
       <h2>Пауза</h2>
-      <p><b>${lv.name}</b><br>Время: ${levelState.elapsed.toFixed(1)} с · Цели: ${levelState.progress} / ${lv.gates.length}</p>
+      <p><b>${lv.name}</b><br>Время: ${levelState.elapsed.toFixed(1)} с · Цели: ${levelState.progress} / ${levelGates.length}</p>
       <div class="btns">
         <button class="primary" data-action="resume">Продолжить</button>
         <button data-action="retry">Заново</button>
@@ -14445,6 +14709,7 @@ function completeLevel(){
   const s3 = lv.star3 != null ? lv.star3 : (lv.timeLimit ? lv.timeLimit*0.42 : 22);
   const s2 = lv.star2 != null ? lv.star2 : (lv.timeLimit ? lv.timeLimit*0.65 : 50);
   const stars = t < s3 ? 3 : t < s2 ? 2 : 1;
+  noteLevelResult(lv, stars, t);
   const isLast = currentLevelIndex === LEVELS.length-1;
   showOverlay(`
     <div class="card">
@@ -14527,7 +14792,7 @@ function updateLevelBar(){
   }
   lvObjEl.textContent  = obj;
   lvObjEl.classList.toggle('ok', !!levelState.aligned);
-  lvProgEl.textContent = `Цели: ${levelState.progress} / ${lv.gates.length}`;
+  lvProgEl.textContent = `Цели: ${levelState.progress} / ${levelGates.length}`;
   lvTimeEl.textContent = levelState.elapsed.toFixed(1) + ' с';
   const g = activeGate();
   if(g && g.type !== 'heading' && g.pos){
@@ -14547,16 +14812,17 @@ function updateLevelMenu(){
   let li = 0, ri = 0;
   levelmenuEl.innerHTML = LEVELS.map((lv,i)=>{
     const label = lv.race ? `Трасса ${++ri}/${RACE_TOTAL}` : `Уровень ${++li}/${LESSON_TOTAL}`;
-    return `<button data-idx="${i}" class="${i===currentLevelIndex?'active':''}">${lv.name}<small>${label} · ${lv.brief}</small></button>`;
+    const done = levelProgress[lv.id] && levelProgress[lv.id].done ? '✓ ' : '';
+    return `<button data-id="${lv.id}" class="${i===currentLevelIndex?'active':''}">${done}${lv.name}<small>${label} · ${lv.brief}${levelProgressLabel(lv)}</small></button>`;
   }).join('');
 }
 function openLevelMenu(){ levelmenuEl.classList.add('open'); }
 function closeLevelMenu(){ levelmenuEl.classList.remove('open'); }
 menuBtnEl.addEventListener('click', e=>{ e.stopPropagation(); levelmenuEl.classList.toggle('open'); });
 levelmenuEl.addEventListener('click', e=>{
-  const b = e.target.closest('button[data-idx]');
+  const b = e.target.closest('button[data-id]');
   if(!b) return;
-  loadLevel(parseInt(b.dataset.idx,10));
+  loadLevel(b.dataset.id);
   closeLevelMenu();
 });
 document.addEventListener('click', e=>{
@@ -14614,7 +14880,8 @@ function animate(){
   }
   if(camMode === 3 && !netSpectator && !netRoom.compBlocked) drawFpvHud();
 }
-loadLevel(0);
+loadLevel(bootLevelSelection());
+maybeReportLevelValidation();
 animate();
 
 /* Стартовый экран при загрузке. */

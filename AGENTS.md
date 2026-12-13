@@ -341,6 +341,7 @@ fly.nayanovaacademy.ru  # nginx-конфиг: 80→301; wildcard cert.pem/key.pe
                         # location ~ ^/api/.*\.php$ → php8.1-fpm; прочий .php → 404;
                         # security-набор продублирован в каждом location с add_header
 deploy.ps1              # public/ → webroot, server/ → app/; см. «Команды»
+tools/                  # офлайн-проверки без сборки: check-levels.mjs
 .env / .env.example     # DEPLOY_SSH_HOST/PORT/USER/KEY/DEPLOY_REMOTE_PATH
 .git/                   # репозиторий: origin = github.com/BesuglovS/fly-web, ветка main
 AGENTS.md               # этот файл
@@ -454,6 +455,16 @@ Git и деплой независимы: `push` обновляет GitHub, пр
    `ring|hover|heading|altitude|land`; ограничения
    `constraints.{maxAlt,maxSpeed,maxRoll}` / `timeLimit` / `star3` / `star2` /
    `emergency`;
+   **Спека и рантайм разделены**: `LEVELS` — только данные, после объявления
+   `deepFreeze(LEVELS)` (запись в спеку из сцены — ошибка); при `loadLevel`
+   создаются копии ворот `levelGates` (`done`, `timer`, `mat`, `netMat`,
+   `visual`, `zoneMat`, `raceGate` живут только там) и `levelState`; сцена
+   получает их через `buildLevelScene(lv, gates)`. У каждого уровня есть
+   стабильный `id` (`takeoff`, `slalom`, `utt1`, `city17`…): по нему работают
+   `loadLevel('slalom')`/`loadLevel('utt1')` (индекс тоже принимается),
+   `#level=<id>` в URL и локальный прогресс; `raceId` остаётся сетевым именем
+   трассы. `buildGateVisual` обнуляет `done` на копии, поэтому перезагрузка
+   уровня больше не зависит от ручного сброса спеки.
    у трасс есть `map:'stadium'` и `race`; `buildLevelScene` зовёт по приоритету:
    `terrain:'forest'` → `buildForest()` (лесная трасса, `buildRaceProps` для неё
    пропускается), `terrain:'city'` → `buildCity()`, `terrain:'village'` →
@@ -660,6 +671,10 @@ Git и деплой независимы: `push` обновляет GitHub, пр
 8. **Persist ключи**: `pioneer-web-fly-cfg` (сборка), `pioneer-web-fly-mode`
    (Angle/Acro), `pioneer-web-fly-gamepad` (расклад пульта),
    `pioneer-web-fly-camtilt` (наклон камеры к БПЛА, рад),
+   `pioneer-web-fly-level` (id последнего уровня, восстанавливается при заходе,
+   если нет `#level=<id>` и это не соревнование),
+   `pioneer-web-fly-progress` (`{id:{done,stars,runs,best}}` — локальные звёзды
+   и лучшее время; доска рекордов это отдельный серверный архив),
    `fly-lan-station` (метка ПК R109/R110/R114-xx), `fly-comp-admin-key` (ключ релея
    для мастера соревнования).
 
@@ -678,6 +693,12 @@ Git и деплой независимы: `push` обновляет GitHub, пр
 - Локально: `node --check public\app.js` и `public\records.js`, проверка
   `relay\results.js` (`node --check`), осмотр `style.css`-скобки,
   `php -l` по всем файлам `server/` и `public/api/`.
+- Уровни: `node tools/check-levels.mjs` — схема `LEVELS`, уникальные `id`/`raceId`,
+  нормативы (`star3 < star2 < timeLimit`), совпадение чисел в `brief`
+  («Лимит/Норматив/три звезды») с полями, сверка `raceId` с `RACES`,
+  `COMP_TIMEOUT`, `FLY_RACES`, `RECORD_TRACKS` и картами названий. В браузере —
+  `?debug` (или `?validate`): `flyValidateLevels()` и `flyLoadLevel('city17')`
+  доступны из консоли, ошибки печатаются в консоль.
 - Как минимум после каждого деплоя: `https://fly.nayanovaacademy.ru/` → 200,
   `Cache-Control: no-cache` на HTML и на `app.js` (иначе браузеры залипнут),
   `/app.js`, `/style.css`, `/three.module.min.js` → 200 c правильными MIME.
@@ -720,6 +741,15 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   нельзя на неё ссылаться при module-init (использовать `getElementById` локально);
 - Gamepad API: 2 устройства от одного пульта (дубль-интерфейс) — нужен
   автовыбор «живого» + ручной селектор;
+- `LEVELS` заморожен (`deepFreeze`): любые `g.done`/`g.mat`/`g.visual` пишутся
+  только в `levelGates` (копии из `loadLevel`); попытка писать в спеку падает
+  в strict mode. Не кешировать ссылки на ворота спеки между уровнями;
+- `#level=<id>` пишется из `loadLevel` и не трогает hash соревнования
+  (`#comp=…`); при чтении hash не путать `level` и `comp` — иначе сломается
+  вход станции/админа в турнир;
+- `levelProgress`/`levelProgressLabel` объявлены ниже старт-экрана: шаблоны
+  меню вызываются только после module-init (не рендерить их на верхнем уровне
+  файла раньше объявления — будет TDZ);
 - Деплой: webroot на проде принадлежит `root:root` (0777), поэтому `tar -x`
   без `--no-overwrite-dir --no-same-owner` падает на метаданных каталога
   (`tar: .: Cannot utime: Operation not permitted`) — скрипт аварийно

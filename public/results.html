@@ -1,9 +1,9 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Рейтинг гонщиков · fly-web</title>
+  <title>Р РµР№С‚РёРЅРі РіРѕРЅС‰РёРєРѕРІ В· fly-web</title>
   <link rel="stylesheet" href="results.css">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
 </head>
@@ -11,35 +11,35 @@
   <main class="res-wrap">
     <header class="res-head">
       <div>
-        <div class="res-kicker">fly.nayanovaacademy.ru · симулятор БПЛА</div>
-        <h1>Рейтинг гонщиков</h1>
-        <p class="res-sub">Elo 1200 · только рейтинговые гонки · тренировки сохраняются в истории, но не меняют рейтинг.</p>
+        <div class="res-kicker">fly.nayanovaacademy.ru В· СЃРёРјСѓР»СЏС‚РѕСЂ Р‘РџР›Рђ</div>
+        <h1>Р РµР№С‚РёРЅРі РіРѕРЅС‰РёРєРѕРІ</h1>
+        <p class="res-sub">Elo 1200 В· С‚РѕР»СЊРєРѕ СЂРµР№С‚РёРЅРіРѕРІС‹Рµ РіРѕРЅРєРё В· С‚СЂРµРЅРёСЂРѕРІРєРё СЃРѕС…СЂР°РЅСЏСЋС‚СЃСЏ РІ РёСЃС‚РѕСЂРёРё, РЅРѕ РЅРµ РјРµРЅСЏСЋС‚ СЂРµР№С‚РёРЅРі.</p>
       </div>
       <div class="res-head-actions">
-        <button type="button" id="resRefresh" class="res-btn">Обновить</button>
-        <a class="res-btn res-ghost" href="/records.html">Доска рекордов</a>
-        <a class="res-btn res-ghost" id="resAdminLink" href="/results-admin.html" hidden>Полная история</a>
-        <a class="res-btn res-ghost" href="/">На симулятор</a>
+        <button type="button" id="resRefresh" class="res-btn">РћР±РЅРѕРІРёС‚СЊ</button>
+        <a class="res-btn res-ghost" href="/records.html">Р”РѕСЃРєР° СЂРµРєРѕСЂРґРѕРІ</a>
+        <a class="res-btn res-ghost" id="resAdminLink" href="/results-admin.html" hidden>РџРѕР»РЅР°СЏ РёСЃС‚РѕСЂРёСЏ</a>
+        <a class="res-btn res-ghost" href="/">РќР° СЃРёРјСѓР»СЏС‚РѕСЂ</a>
       </div>
     </header>
 
     <div id="resAuth" class="res-note res-auth" hidden>
-      <b>Рейтинг доступен после входа.</b>
-      <a id="resLogin" href="#" rel="noopener">Войти через портал</a>
-      <span>или откройте страницу на релее, где архив доступен локально.</span>
+      <b>Р РµР№С‚РёРЅРі РґРѕСЃС‚СѓРїРµРЅ РїРѕСЃР»Рµ РІС…РѕРґР°.</b>
+      <a id="resLogin" href="#" rel="noopener">Р’РѕР№С‚Рё С‡РµСЂРµР· РїРѕСЂС‚Р°Р»</a>
+      <span>РёР»Рё РѕС‚РєСЂРѕР№С‚Рµ СЃС‚СЂР°РЅРёС†Сѓ РЅР° СЂРµР»РµРµ, РіРґРµ Р°СЂС…РёРІ РґРѕСЃС‚СѓРїРµРЅ Р»РѕРєР°Р»СЊРЅРѕ.</span>
     </div>
     <div id="resError" class="res-note res-error" hidden></div>
     <div id="resStatus" class="res-note" hidden></div>
 
     <section class="res-card">
       <div class="res-card-head">
-        <h2>Общий рейтинг</h2>
+        <h2>РћР±С‰РёР№ СЂРµР№С‚РёРЅРі</h2>
         <span id="resUpdated" class="res-muted"></span>
       </div>
       <div class="res-table-wrap">
         <table class="res-table" id="resLeaderboard">
           <thead>
-            <tr><th>#</th><th>Гонщик</th><th>Класс</th><th>Рейтинг</th><th>Гонок</th><th>Побед</th><th>Топ-3</th><th>Ср. место</th></tr>
+            <tr><th>#</th><th>Р“РѕРЅС‰РёРє</th><th>РљР»Р°СЃСЃ</th><th>Р РµР№С‚РёРЅРі</th><th>Р“РѕРЅРѕРє</th><th>РџРѕР±РµРґ</th><th>РўРѕРї-3</th><th>РЎСЂ. РјРµСЃС‚Рѕ</th></tr>
           </thead>
           <tbody></tbody>
         </table>
@@ -48,13 +48,13 @@
 
     <section class="res-card">
       <div class="res-card-head">
-        <h2>История заездов</h2>
-        <span class="res-muted">последние 30</span>
+        <h2>РСЃС‚РѕСЂРёСЏ Р·Р°РµР·РґРѕРІ</h2>
+        <span class="res-muted">РїРѕСЃР»РµРґРЅРёРµ 30</span>
       </div>
       <div id="resHistory" class="res-history"></div>
     </section>
   </main>
 
-  <script src="results.js" defer></script>
+  <script type="module" src="results.js"></script>
 </body>
 </html>

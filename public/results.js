@@ -1,5 +1,8 @@
 'use strict';
 
+import { trackName } from './tracks.js';
+import { escapeHtml, fmtTime } from './ui-format.js';
+
 (function(){
   const AUTH_BASE = 'https://auth.nayanovaacademy.ru';
   const elRefresh = document.getElementById('resRefresh');
@@ -12,30 +15,6 @@
   const elHistory = document.getElementById('resHistory');
   const elAdminLink = document.getElementById('resAdminLink');
 
-  function escapeHtml(s){
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-    }[c]));
-  }
-  function fmtTime(ts){
-    const n = Number(ts) || 0;
-    if(!n) return '';
-    const d = new Date(n > 1e12 ? n : n * 1000);
-    try{
-      return d.toLocaleString('ru-RU', { day:'2-digit', month:'2-digit', year:'2-digit', hour:'2-digit', minute:'2-digit' });
-    }catch(_){ return d.toISOString().slice(0, 16).replace('T', ' '); }
-  }
-  const TRACK_NAMES = {
-    utt1: 'Серпантин (UTT-1)', utt2: 'Цунами (UTT-2)', utt5: 'Спираль (UTT-5)',
-    utt4: 'Высокое напряжение (UTT-4)', forest: 'Лесная дорога',
-    city: 'Городская трасса', village: 'Деревенская дорога',
-    quarry: 'Каменный карьер', port: 'Порт', alpine: 'Зимний перевал',
-    metro: 'Метро-депо', skyport: 'Небесный порт', foundry: 'Кибер-завод',
-    city17: 'Сити-17', ravenholm: 'Равенхольм',
-  };
-  function trackName(t){
-    return TRACK_NAMES[t] || (t ? t.toUpperCase() : '');
-  }
   function showError(text){
     elError.hidden = false;
     elError.textContent = text;
@@ -131,7 +110,7 @@
       const meta = [
         e.label || '',
         trackName(e.track) || '',
-        fmtTime(eventDate(e)),
+        fmtTime(eventDate(e), true),
       ].filter(Boolean).join(' · ');
       return '<div class="res-event">' +
         '<div class="res-event-head">' +
@@ -169,7 +148,7 @@
           ' · ' + Number(data.me.races || 0) + ' рейт. гонок' +
           (data.me.class_name ? ' · ' + data.me.class_name : '');
       }
-      elUpdated.textContent = data.updatedAt ? ('обновлено ' + fmtTime(data.updatedAt)) : '';
+      elUpdated.textContent = data.updatedAt ? ('обновлено ' + fmtTime(data.updatedAt, true)) : '';
 
       const hist = await loadPair('history', 'limit=30');
       renderHistory((hist.data && hist.data.events) || []);

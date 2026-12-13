@@ -240,10 +240,8 @@ try { compareRegistry('relay/server.js RACES', quotedArray(read('relay/server.js
 try { compareRegistry('relay/server.js COMP_TIMEOUT', objectKeys(read('relay/server.js'), 'const COMP_TIMEOUT')); } catch (e) { fail(String(e.message || e)); }
 try { compareRegistry('server/lib/http.php FLY_RACES', quotedArray(read('server/lib/http.php'), 'const FLY_RACES')); } catch (e) { fail(String(e.message || e)); }
 try { compareRegistry('relay/results.js RECORD_TRACKS', quotedArray(read('relay/results.js'), 'const RECORD_TRACKS')); } catch (e) { fail(String(e.message || e)); }
-try { compareRegistry('app.js NET_RACE_NAMES', nameMapKeys(app, 'const NET_RACE_NAMES')); } catch (e) { fail(String(e.message || e)); }
-try { compareRegistry('records.js TRACK_NAMES', nameMapKeys(read('public/records.js'), 'const TRACK_NAMES')); } catch (e) { fail(String(e.message || e)); }
-try { compareRegistry('results.js TRACK_NAMES', nameMapKeys(read('public/results.js'), 'const TRACK_NAMES')); } catch (e) { fail(String(e.message || e)); }
-try { compareRegistry('results-admin.js TRACK_NAMES', nameMapKeys(read('public/results-admin.js'), 'const TRACK_NAMES')); } catch (e) { fail(String(e.message || e)); }
+/* Единый реестр названий трасс (public/tracks.js) — вместо четырёх копий. */
+try { compareRegistry('tracks.js TRACKS', nameMapKeys(read('public/tracks.js'), 'const TRACKS')); } catch (e) { fail(String(e.message || e)); }
 
 /* --- нормативы трасс на сервере и на релее (star3/star2/timeLimit) ---
    Сервер сам проверяет время и считает звёзды, поэтому его копия нормативов

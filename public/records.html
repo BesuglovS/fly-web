@@ -1,9 +1,9 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Доска рекордов трасс · fly-web</title>
+  <title>Р”РѕСЃРєР° СЂРµРєРѕСЂРґРѕРІ С‚СЂР°СЃСЃ В· fly-web</title>
   <link rel="stylesheet" href="results.css">
   <link rel="stylesheet" href="results-admin.css">
   <link rel="stylesheet" href="records.css">
@@ -13,66 +13,66 @@
   <main class="res-wrap">
     <header class="res-head">
       <div>
-        <div class="res-kicker">fly.nayanovaacademy.ru · симулятор БПЛА</div>
-        <h1>Доска рекордов трасс</h1>
-        <p class="res-sub">Лучшее время каждого пилота на трассе. Одиночные полёты и соревнования
-          (тренировочные и рейтинговые) — с фильтрами по трассе, режиму, классу, датам и участнику.
-          На сайте доступна после входа через портал; на LAN-рееле — локальный архив.</p>
+        <div class="res-kicker">fly.nayanovaacademy.ru В· СЃРёРјСѓР»СЏС‚РѕСЂ Р‘РџР›Рђ</div>
+        <h1>Р”РѕСЃРєР° СЂРµРєРѕСЂРґРѕРІ С‚СЂР°СЃСЃ</h1>
+        <p class="res-sub">Р›СѓС‡С€РµРµ РІСЂРµРјСЏ РєР°Р¶РґРѕРіРѕ РїРёР»РѕС‚Р° РЅР° С‚СЂР°СЃСЃРµ. РћРґРёРЅРѕС‡РЅС‹Рµ РїРѕР»С‘С‚С‹ Рё СЃРѕСЂРµРІРЅРѕРІР°РЅРёСЏ
+          (С‚СЂРµРЅРёСЂРѕРІРѕС‡РЅС‹Рµ Рё СЂРµР№С‚РёРЅРіРѕРІС‹Рµ) вЂ” СЃ С„РёР»СЊС‚СЂР°РјРё РїРѕ С‚СЂР°СЃСЃРµ, СЂРµР¶РёРјСѓ, РєР»Р°СЃСЃСѓ, РґР°С‚Р°Рј Рё СѓС‡Р°СЃС‚РЅРёРєСѓ.
+          РќР° СЃР°Р№С‚Рµ РґРѕСЃС‚СѓРїРЅР° РїРѕСЃР»Рµ РІС…РѕРґР° С‡РµСЂРµР· РїРѕСЂС‚Р°Р»; РЅР° LAN-СЂРµРµР»Рµ вЂ” Р»РѕРєР°Р»СЊРЅС‹Р№ Р°СЂС…РёРІ.</p>
       </div>
       <div class="res-head-actions">
-        <button type="button" id="recRefresh" class="res-btn">Обновить</button>
-        <a class="res-btn res-ghost" href="/results.html">Рейтинг</a>
-        <a class="res-btn res-ghost" href="/">На симулятор</a>
+        <button type="button" id="recRefresh" class="res-btn">РћР±РЅРѕРІРёС‚СЊ</button>
+        <a class="res-btn res-ghost" href="/results.html">Р РµР№С‚РёРЅРі</a>
+        <a class="res-btn res-ghost" href="/">РќР° СЃРёРјСѓР»СЏС‚РѕСЂ</a>
       </div>
     </header>
 
     <div id="recAuth" class="res-note res-auth" hidden>
-      <b>Доска рекордов доступна после входа.</b>
-      <a id="recLogin" href="#" rel="noopener">Войти через портал</a>
-      <span>или откройте страницу на релее, где локальный архив доступен без входа.</span>
+      <b>Р”РѕСЃРєР° СЂРµРєРѕСЂРґРѕРІ РґРѕСЃС‚СѓРїРЅР° РїРѕСЃР»Рµ РІС…РѕРґР°.</b>
+      <a id="recLogin" href="#" rel="noopener">Р’РѕР№С‚Рё С‡РµСЂРµР· РїРѕСЂС‚Р°Р»</a>
+      <span>РёР»Рё РѕС‚РєСЂРѕР№С‚Рµ СЃС‚СЂР°РЅРёС†Сѓ РЅР° СЂРµР»РµРµ, РіРґРµ Р»РѕРєР°Р»СЊРЅС‹Р№ Р°СЂС…РёРІ РґРѕСЃС‚СѓРїРµРЅ Р±РµР· РІС…РѕРґР°.</span>
     </div>
     <div id="recError" class="res-note res-error" hidden></div>
     <div id="recStatus" class="res-note" hidden></div>
 
     <form id="recFilters" class="adm-filters">
-      <label>Тип<select id="fKind">
-        <option value="">Все результаты</option>
-        <option value="solo">Одиночные полёты</option>
-        <option value="comp">Соревнования (все)</option>
-        <option value="training">Соревнования · тренировка</option>
-        <option value="rated">Соревнования · рейтинг</option>
+      <label>РўРёРї<select id="fKind">
+        <option value="">Р’СЃРµ СЂРµР·СѓР»СЊС‚Р°С‚С‹</option>
+        <option value="solo">РћРґРёРЅРѕС‡РЅС‹Рµ РїРѕР»С‘С‚С‹</option>
+        <option value="comp">РЎРѕСЂРµРІРЅРѕРІР°РЅРёСЏ (РІСЃРµ)</option>
+        <option value="training">РЎРѕСЂРµРІРЅРѕРІР°РЅРёСЏ В· С‚СЂРµРЅРёСЂРѕРІРєР°</option>
+        <option value="rated">РЎРѕСЂРµРІРЅРѕРІР°РЅРёСЏ В· СЂРµР№С‚РёРЅРі</option>
       </select></label>
-      <label>Трасса<select id="fTrack"><option value="">Все трассы</option></select></label>
-      <label>Режим<select id="fMode">
-        <option value="">Все режимы</option>
-        <option value="angle">Стабилизация (Angle)</option>
-        <option value="acro">Акро (Acro)</option>
+      <label>РўСЂР°СЃСЃР°<select id="fTrack"><option value="">Р’СЃРµ С‚СЂР°СЃСЃС‹</option></select></label>
+      <label>Р РµР¶РёРј<select id="fMode">
+        <option value="">Р’СЃРµ СЂРµР¶РёРјС‹</option>
+        <option value="angle">РЎС‚Р°Р±РёР»РёР·Р°С†РёСЏ (Angle)</option>
+        <option value="acro">РђРєСЂРѕ (Acro)</option>
       </select></label>
-      <label>Класс<select id="fClass"><option value="">Все классы</option></select></label>
-      <label>С даты<input type="date" id="fFrom"></label>
-      <label>По дату<input type="date" id="fTo"></label>
-      <label>Участник<input type="search" id="fQ" placeholder="часть имени"></label>
-      <label>Мест на трассу<select id="fPer">
+      <label>РљР»Р°СЃСЃ<select id="fClass"><option value="">Р’СЃРµ РєР»Р°СЃСЃС‹</option></select></label>
+      <label>РЎ РґР°С‚С‹<input type="date" id="fFrom"></label>
+      <label>РџРѕ РґР°С‚Сѓ<input type="date" id="fTo"></label>
+      <label>РЈС‡Р°СЃС‚РЅРёРє<input type="search" id="fQ" placeholder="С‡Р°СЃС‚СЊ РёРјРµРЅРё"></label>
+      <label>РњРµСЃС‚ РЅР° С‚СЂР°СЃСЃСѓ<select id="fPer">
         <option value="3">3</option>
         <option value="5">5</option>
         <option value="10" selected>10</option>
         <option value="20">20</option>
       </select></label>
       <div class="adm-filter-actions">
-        <button type="submit" class="res-btn adm-primary">Показать</button>
-        <button type="button" id="recReset" class="res-btn res-ghost">Сброс</button>
+        <button type="submit" class="res-btn adm-primary">РџРѕРєР°Р·Р°С‚СЊ</button>
+        <button type="button" id="recReset" class="res-btn res-ghost">РЎР±СЂРѕСЃ</button>
       </div>
     </form>
 
     <div id="recSummary" class="adm-summary"></div>
     <div id="recBoard" class="rec-board"></div>
 
-    <p class="rec-help">Одиночный результат сохраняется автоматически после финиша трассы, если вы вошли
-      через портал. Соревнования попадают на доску из архива заездов; в зачёт идёт лучший результат
-      пилота на каждой трассе и в каждом режиме. На LAN-рееле доступен его локальный архив
-      (одиночные полёты и соревнования), рекорды сайта там не видны.</p>
+    <p class="rec-help">РћРґРёРЅРѕС‡РЅС‹Р№ СЂРµР·СѓР»СЊС‚Р°С‚ СЃРѕС…СЂР°РЅСЏРµС‚СЃСЏ Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРё РїРѕСЃР»Рµ С„РёРЅРёС€Р° С‚СЂР°СЃСЃС‹, РµСЃР»Рё РІС‹ РІРѕС€Р»Рё
+      С‡РµСЂРµР· РїРѕСЂС‚Р°Р». РЎРѕСЂРµРІРЅРѕРІР°РЅРёСЏ РїРѕРїР°РґР°СЋС‚ РЅР° РґРѕСЃРєСѓ РёР· Р°СЂС…РёРІР° Р·Р°РµР·РґРѕРІ; РІ Р·Р°С‡С‘С‚ РёРґС‘С‚ Р»СѓС‡С€РёР№ СЂРµР·СѓР»СЊС‚Р°С‚
+      РїРёР»РѕС‚Р° РЅР° РєР°Р¶РґРѕР№ С‚СЂР°СЃСЃРµ Рё РІ РєР°Р¶РґРѕРј СЂРµР¶РёРјРµ. РќР° LAN-СЂРµРµР»Рµ РґРѕСЃС‚СѓРїРµРЅ РµРіРѕ Р»РѕРєР°Р»СЊРЅС‹Р№ Р°СЂС…РёРІ
+      (РѕРґРёРЅРѕС‡РЅС‹Рµ РїРѕР»С‘С‚С‹ Рё СЃРѕСЂРµРІРЅРѕРІР°РЅРёСЏ), СЂРµРєРѕСЂРґС‹ СЃР°Р№С‚Р° С‚Р°Рј РЅРµ РІРёРґРЅС‹.</p>
   </main>
 
-  <script src="records.js" defer></script>
+  <script type="module" src="records.js"></script>
 </body>
 </html>

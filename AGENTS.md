@@ -283,6 +283,12 @@
      трассе, режиму, классу, датам и участнику;
    - `three.module.min.js` — локальная копия three.js r160 (670 КБ);
      не редактировать, не заменять на CDN.
+   - `tracks.js` — **единый реестр трасс** (`TRACKS`: ID → название) для
+     `app.js` (`NET_RACE_NAMES`) и страниц рейтинга/рекордов; `ui-format.js` —
+     общие `escapeHtml`/`fmtTime`/`fmtDate`/`fmtSec`. Это ES-модули, поэтому
+     `records.js`, `results.js`, `results-admin.js` подключаются как
+     `<script type="module">` и импортируют их; `tracks.js` сверяется с
+     `LEVELS` в `tools/check-levels.mjs`.
    - `api/signal/*.php` — тонкие фронт-контроллеры, зовущие `../app` (см. `_bootstrap.php`);
    - `api/results/*.php` — ingest/report/leaderboard/history/records/solo,
      зовут `../app` (records и solo — после входа; ingest — по sync-токену);

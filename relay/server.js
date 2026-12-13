@@ -39,6 +39,16 @@ const path = require('path');
 const { WebSocketServer } = require('ws');
 const results = require('./results');
 
+/* Последняя линия обороны: релей живёт на машине в классе, где падение
+   процесса = конец урока. Неизвестное исключение логируем и продолжаем;
+   состояние турнира пишется на диск атомарно, поэтому продолжить безопасно. */
+process.on('uncaughtException', (err) => {
+  console.error('[relay] uncaught exception:', err && err.stack ? err.stack : err);
+});
+process.on('unhandledRejection', (err) => {
+  console.error('[relay] unhandled rejection:', err && err.stack ? err.stack : err);
+});
+
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const PUBDIR = path.join(__dirname, '..', 'public');
 
@@ -157,10 +167,20 @@ const MIME = {
 };
 
 function serveStatic(req, res) {
-  let rel = decodeURIComponent((req.url || '/').split('?')[0]);
+  /* decodeURIComponent кидает URIError на битой %-последовательности, а запрос
+     приходит от кого угодно: без перехвата один GET /%E0%A4%A ронял релей
+     (необработанное исключение → процесс). */
+  let rel;
+  try {
+    rel = decodeURIComponent((req.url || '/').split('?')[0]);
+  } catch (_) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad request');
+    return;
+  }
   if (rel === '/' || rel === '') rel = '/index.html';
   const filePath = path.normalize(path.join(PUBDIR, rel));
-  if (!filePath.startsWith(PUBDIR)) {
+  if (filePath !== PUBDIR && !filePath.startsWith(PUBDIR + path.sep)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
@@ -1226,6 +1246,27 @@ function compClientActive(client, room) {
   return !!(comp && comp.activeHeatId && room && client.roomId === room.id
     && client.compHeatId === comp.activeHeatId && client.compSid);
 }
+/* Перепривязка станции к активному заезду после переподключения: compSid
+   выдаётся только в compStartHeat, поэтому обновление страницы или обрыв
+   Wi-Fi оставляли ученика без права прислать результат (заезд ждал таймаут).
+   Сход, записанный обрывом связи, снимаем — ученик вернулся в заезд. */
+function compRebindStation(client) {
+  if (!comp || !client || !client.station) return;
+  if (comp.phase !== 'countdown' && comp.phase !== 'running') return;
+  const heat = compFindHeat(comp.activeHeatId);
+  if (!heat || heat.status !== 'running') return;
+  const map = compHeatAssignments(heat) || {};
+  for (const [sid, station] of Object.entries(map)) {
+    if (station !== client.station) continue;
+    const n = Number(sid);
+    if (!n || !heat.participants.includes(n)) return;
+    client.compSid = n;
+    client.compHeatId = heat.id;
+    const live = heat.live && heat.live[n];
+    if (live && live.failed && !live.done) delete heat.live[n];
+    return;
+  }
+}
 /* Очки в режиме накопления: фиксированная таблица по месту в заезде,
    чтобы нечётные по размеру заезды не давали преимущества. */
 const COMP_POINTS = [25, 22, 20, 18, 16, 15];
@@ -1668,6 +1709,7 @@ function compTryJoin(client, quiet) {
     return false;
   }
   if (client.roomId === room.id) {
+    compRebindStation(client);
     if (!quiet) compSendState(client);
     return true;
   }
@@ -1679,6 +1721,7 @@ function compTryJoin(client, quiet) {
     send(client.ws, { t: 'error', code: 'comp_full', message: 'Не удалось войти в соревнование' });
     return false;
   }
+  compRebindStation(client);
   welcome(client.ws, client, room);
   pushRoom(room);
   compSendState(client);
@@ -2768,7 +2811,10 @@ function leaveRoom(client) {
     if (comp && comp.roomId === room.id && comp.activeHeatId
       && client.compHeatId === comp.activeHeatId && client.compSid) {
       const heat = compFindHeat(comp.activeHeatId);
-      if (heat && heat.status === 'running') {
+      /* Только реальный заезд. Во время выбора камеры и отсчёта
+         (comp.phase === 'countdown') heat.status уже 'running', но гонка ещё
+         не началась: F5 после настройки камеры не должен давать сход. */
+      if (heat && heat.status === 'running' && comp.phase === 'running') {
         const sid = Number(client.compSid);
         heat.live[sid] = { done: false, failed: true, fin: null, time: 0, prog: 0 };
         const allDone = heat.participants.every((s) => {

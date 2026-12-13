@@ -27,10 +27,11 @@ if ($track === '') {
 }
 $mode = ((string) ($body['mode'] ?? 'angle')) === 'acro' ? 'acro' : 'angle';
 $time = flyResultsFloat($body['time'] ?? null, null);
-if ($time === null || $time < 3.0 || $time > 7200.0) {
+if ($time === null || $time < flyRaceMinTime($track) || $time > flyRaceMaxTime($track)) {
     flyFail('Некорректное время', 400);
 }
-$stars = flyResultsInt($body['stars'] ?? 0, 0, 3, 0);
+/* Звёзды — по времени и нормативам трассы; присланные клиентом игнорируем. */
+$stars = flyRaceStarsForTime($track, $time);
 
 $db = FlyDb::getInstance();
 flyRateLimit($db, $userId);

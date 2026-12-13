@@ -24,12 +24,60 @@ const FLY_PAIR_MAX      = 3;                   // парная гонка: на�
 const FLY_DIRECTOR_MAX  = 7;                   // гонка с наблюдателем: админ + до 6 гонщиков
 const FLY_DIRECTOR_RACERS = 6;
 const FLY_RACES         = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village', 'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry', 'city17', 'ravenholm'];
+/* Нормативы трасс (star3 / star2 / timeLimit) — копия LEVELS из public/app.js.
+   Нужны, чтобы сервер сам проверял время и считал звёзды: клиентские время,
+   звёзды и места доверять нельзя. Сверяется tools/check-levels.mjs. */
+const FLY_RACE_LIMITS = [
+    'utt1'      => ['star3' => 40,  'star2' => 50,  'timeLimit' => 75],
+    'utt2'      => ['star3' => 27,  'star2' => 34,  'timeLimit' => 50],
+    'utt5'      => ['star3' => 23,  'star2' => 29,  'timeLimit' => 45],
+    'utt4'      => ['star3' => 36,  'star2' => 45,  'timeLimit' => 70],
+    'forest'    => ['star3' => 126, 'star2' => 158, 'timeLimit' => 240],
+    'city'      => ['star3' => 122, 'star2' => 152, 'timeLimit' => 235],
+    'village'   => ['star3' => 118, 'star2' => 147, 'timeLimit' => 225],
+    'quarry'    => ['star3' => 116, 'star2' => 145, 'timeLimit' => 220],
+    'port'      => ['star3' => 115, 'star2' => 144, 'timeLimit' => 220],
+    'alpine'    => ['star3' => 131, 'star2' => 164, 'timeLimit' => 250],
+    'metro'     => ['star3' => 142, 'star2' => 177, 'timeLimit' => 270],
+    'skyport'   => ['star3' => 134, 'star2' => 167, 'timeLimit' => 255],
+    'foundry'   => ['star3' => 162, 'star2' => 202, 'timeLimit' => 310],
+    'city17'    => ['star3' => 155, 'star2' => 195, 'timeLimit' => 270],
+    'ravenholm' => ['star3' => 195, 'star2' => 240, 'timeLimit' => 360],
+];
+/** Половина норматива трёх звёзд — недостижимое время, отсекает подделки. */
+function flyRaceMinTime(string $track): float
+{
+    $lim = FLY_RACE_LIMITS[$track] ?? null;
+    return $lim ? round((float) $lim['star3'] * 0.5, 2) : 0.0;
+}
+/** Верхняя граница разумного времени: лимит трассы плюс запас на финиш. */
+function flyRaceMaxTime(string $track): float
+{
+    $lim = FLY_RACE_LIMITS[$track] ?? null;
+    return $lim ? (float) $lim['timeLimit'] + 5.0 : 7200.0;
+}
+/** Звёзды считает сервер по времени, а не клиент. */
+function flyRaceStarsForTime(string $track, float $time): int
+{
+    $lim = FLY_RACE_LIMITS[$track] ?? null;
+    if (!$lim) {
+        return 1;
+    }
+    if ($time < (float) $lim['star3']) {
+        return 3;
+    }
+    if ($time < (float) $lim['star2']) {
+        return 2;
+    }
+    return 1;
+}
 /* Турнир на сайте (без релея): серия заездов с очками среди вошедших
    пользователей. Потолок — размер WebRTC-mesh, 8 человек. */
 const FLY_TOURNAMENT_MAX        = 8;
 const FLY_TOURNAMENT_ROUNDS_MAX = 8;
 const FLY_TOURNAMENT_POINTS     = [25, 22, 20, 18, 16, 15, 14, 13];
 const FLY_SDP_MAX_BYTES = 32768;
+const FLY_BODY_MAX_BYTES = 1572864;  // 1.5 МБ: потолок тела запроса API
 const FLY_NAME_MAX      = 60;
 const FLY_POLL_WINDOW   = 60;   // окно rate-limit, сек
 const FLY_POLL_LIMIT    = 120;  // запросов на окно на игрока (~2/сек)
@@ -72,6 +120,11 @@ function flyBody(): array
     $raw = file_get_contents('php://input');
     if ($raw === false || $raw === '') {
         return [];
+    }
+    /* Лимит тела проверяем здесь: CONTENT_LENGTH при chunked-запросе пустой,
+       а nginx по умолчанию режет только на 1 МБ. */
+    if (strlen($raw) > FLY_BODY_MAX_BYTES) {
+        flyFail('Payload too large', 413);
     }
     $data = json_decode($raw, true);
     if (!is_array($data)) {
@@ -363,7 +416,10 @@ function flySanitizeMax($value): int
 
 function flyIsAdmin(array $user): bool
 {
-    return !empty($user['is_admin']);
+    /* Строго: auth-web может отдать is_admin строкой ("false"/"0"),
+       а !empty() от неё истинно — это была бы эскалация прав. */
+    $v = $user['is_admin'] ?? false;
+    return $v === true || $v === 1 || $v === '1';
 }
 
 /** Доступные размеры комнаты для создания: > FLY_PUBLIC_MAX — только админ. */
@@ -606,6 +662,9 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
             ];
         }
         $params['roster'] = $roster;
+        /* Кто начинал гонку: хостом может стать другой участник, если
+           создатель комнаты выйдет, а отчёт должен прислать именно стартовавший. */
+        $params['hostAtStart'] = (int) $room['host_user_id'];
     }
 
     $title = (string) $room['title'];

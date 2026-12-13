@@ -245,6 +245,52 @@ try { compareRegistry('records.js TRACK_NAMES', nameMapKeys(read('public/records
 try { compareRegistry('results.js TRACK_NAMES', nameMapKeys(read('public/results.js'), 'const TRACK_NAMES')); } catch (e) { fail(String(e.message || e)); }
 try { compareRegistry('results-admin.js TRACK_NAMES', nameMapKeys(read('public/results-admin.js'), 'const TRACK_NAMES')); } catch (e) { fail(String(e.message || e)); }
 
+/* --- нормативы трасс на сервере и на релее (star3/star2/timeLimit) ---
+   Сервер сам проверяет время и считает звёзды, поэтому его копия нормативов
+   обязана совпадать с LEVELS — иначе честный результат отвергается. */
+function limBlock(src, marker){
+  const at = markerIndex(src, marker);
+  /* PHP-константа — массив `[`, JS-объект — `{`: берём ближайшую скобку. */
+  const a = src.indexOf('[', at);
+  const b = src.indexOf('{', at);
+  const open = (a >= 0 && (b < 0 || a < b)) ? a : b;
+  return scanBalanced(src, open).text;
+}
+function compareLimits(label, parsed){
+  const byTrack = new Map(levels.filter((l) => l.race && l.raceId).map((l) => [l.raceId, l]));
+  for (const [track, lim] of parsed){
+    const lv = byTrack.get(track);
+    if (!lv) { fail(`${label}: лишняя трасса «${track}»`); continue; }
+    for (const k of ['star3', 'star2', 'timeLimit']){
+      if (lv[k] == null) { fail(`${label}/${track}: в LEVELS нет ${k}`); continue; }
+      if (Number(lim[k]) !== Number(lv[k])) {
+        fail(`${label}/${track}: ${k}=${lim[k]}, а в LEVELS ${lv[k]}`);
+      }
+    }
+  }
+  for (const track of byTrack.keys()){
+    if (!parsed.has(track)) fail(`${label}: нет трассы «${track}»`);
+  }
+}
+try {
+  const block = limBlock(read('relay/results.js'), 'const RACE_LIMITS');
+  const parsed = new Map();
+  for (const m of block.matchAll(/([a-z0-9]+)\s*:\s*\{\s*star3\s*:\s*([\d.]+)\s*,\s*star2\s*:\s*([\d.]+)\s*,\s*timeLimit\s*:\s*([\d.]+)\s*\}/g)){
+    parsed.set(m[1], { star3: Number(m[2]), star2: Number(m[3]), timeLimit: Number(m[4]) });
+  }
+  compareLimits('relay/results.js RACE_LIMITS', parsed);
+  registries.push(`RACE_LIMITS (${parsed.size})`);
+} catch (e) { fail(String(e.message || e)); }
+try {
+  const block = limBlock(read('server/lib/http.php'), 'const FLY_RACE_LIMITS');
+  const parsed = new Map();
+  for (const m of block.matchAll(/'([a-z0-9]+)'\s*=>\s*\[\s*'star3'\s*=>\s*([\d.]+)\s*,\s*'star2'\s*=>\s*([\d.]+)\s*,\s*'timeLimit'\s*=>\s*([\d.]+)\s*\]/g)){
+    parsed.set(m[1], { star3: Number(m[2]), star2: Number(m[3]), timeLimit: Number(m[4]) });
+  }
+  compareLimits('server/lib/http.php FLY_RACE_LIMITS', parsed);
+  registries.push(`FLY_RACE_LIMITS (${parsed.size})`);
+} catch (e) { fail(String(e.message || e)); }
+
 /* --- итог --- */
 const lessonCount = levels.filter((l) => !l.race).length;
 console.log(`Уровней: ${levels.length} (уроков ${lessonCount}, трасс ${raceIds.length})`);

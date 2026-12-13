@@ -30,6 +30,39 @@ const RECORD_TRACKS = [
 const KIND_PRIORITY = { rated: 3, training: 2, solo: 1 };
 const SYNC_INTERVAL_MS = 30000;
 const SYNC_BATCH = 25;
+/* Пределы трасс для проверки одиночных результатов: минута/звёзды не могут
+   приходить от клиента — иначе «рекорд» ставится правкой запроса.
+   Значения сверяются с LEVELS в public/app.js через tools/check-levels.mjs. */
+const RACE_LIMITS = {
+  utt1:      { star3: 40,  star2: 50,  timeLimit: 75 },
+  utt2:      { star3: 27,  star2: 34,  timeLimit: 50 },
+  utt5:      { star3: 23,  star2: 29,  timeLimit: 45 },
+  utt4:      { star3: 36,  star2: 45,  timeLimit: 70 },
+  forest:    { star3: 126, star2: 158, timeLimit: 240 },
+  city:      { star3: 122, star2: 152, timeLimit: 235 },
+  village:   { star3: 118, star2: 147, timeLimit: 225 },
+  quarry:    { star3: 116, star2: 145, timeLimit: 220 },
+  port:      { star3: 115, star2: 144, timeLimit: 220 },
+  alpine:    { star3: 131, star2: 164, timeLimit: 250 },
+  metro:     { star3: 142, star2: 177, timeLimit: 270 },
+  skyport:   { star3: 134, star2: 167, timeLimit: 255 },
+  foundry:   { star3: 162, star2: 202, timeLimit: 310 },
+  city17:    { star3: 155, star2: 195, timeLimit: 270 },
+  ravenholm: { star3: 195, star2: 240, timeLimit: 360 },
+};
+/* Половина норматива трёх звёзд — заведомо недостижимое время, но грубые
+   подделки (3 с на «Равенхольме») отсекает. */
+function raceMinTime(track) {
+  const lim = RACE_LIMITS[track];
+  return lim ? Math.round(lim.star3 * 50) / 100 : 0;
+}
+function starsForTime(track, time) {
+  const lim = RACE_LIMITS[track];
+  if (!lim) return 1;
+  if (time < lim.star3) return 3;
+  if (time < lim.star2) return 2;
+  return 1;
+}
 
 const state = {
   dataDir: '',
@@ -38,11 +71,15 @@ const state = {
   archive: { version: 1, updatedAt: 0, events: [] },
   eventKeys: new Set(),
   pending: new Set(),
+  /* Ключи, которые сервер отверг по существу (старая физика, битая трасса):
+     повторять их бессмысленно, иначе они навсегда загораживают очередь. */
+  dead: new Set(),
   ratings: new Map(),
   solo: new Map(),
   minTs: 0,
   syncBusy: false,
   syncTimer: null,
+  soloSaveTimer: null,
   lastSyncAt: 0,
   lastSyncOk: false,
   lastSyncError: '',
@@ -130,6 +167,7 @@ function saveSyncState() {
   writeJsonAtomic(filePath('sync-state.json'), {
     version: 1,
     pending: [...state.pending],
+    dead: [...state.dead],
     lastSyncAt: state.lastSyncAt,
     lastSyncOk: state.lastSyncOk,
     lastSyncError: state.lastSyncError,
@@ -160,14 +198,26 @@ function saveSolo() {
 /* Личный рекорд одиночного полёта на LAN-рееле. Ученик не авторизован,
    поэтому личность — имя, введённое в клиенте; для учебной доски этого
    достаточно. Хранится лучшее время на трассу/режим и число попыток. */
+function scheduleSoloSave() {
+  if (state.soloSaveTimer) return;
+  state.soloSaveTimer = setTimeout(() => {
+    state.soloSaveTimer = null;
+    saveSolo();
+  }, 1500);
+  state.soloSaveTimer.unref?.();
+}
 function archiveSoloResult(data) {
   if (!data || typeof data !== 'object') return false;
   const name = String(data.name || '').trim().slice(0, 60);
   const track = String(data.track || '');
   const mode = data.mode === 'acro' ? 'acro' : 'angle';
   const time = Number(data.time);
-  const stars = Math.max(0, Math.min(3, Math.round(Number(data.stars) || 0)));
-  if (!name || !RECORD_TRACKS.includes(track) || !(time > 0) || time > 7200) return false;
+  const lim = RACE_LIMITS[track];
+  if (!name || !RECORD_TRACKS.includes(track) || !lim) return false;
+  if (!Number.isFinite(time) || time <= 0 || time > lim.timeLimit + 5) return false;
+  /* Время вдвое быстрее норматива трёх звёзд недостижимо: отсекает подделку
+     запроса (на релее личность — просто имя). Звёзды считаем сами. */
+  if (time < raceMinTime(track)) return false;
   const key = soloKey(name, track, mode);
   const now = Date.now();
   const rec = state.solo.get(key) || {
@@ -176,7 +226,7 @@ function archiveSoloResult(data) {
     track,
     mode,
     time,
-    stars,
+    stars: starsForTime(track, time),
     attempts: 0,
     best_at: now,
     last_at: now,
@@ -186,11 +236,11 @@ function archiveSoloResult(data) {
   rec.last_at = now;
   if (time < rec.time - 0.005) {
     rec.time = time;
-    rec.stars = stars;
+    rec.stars = starsForTime(track, time);
     rec.best_at = now;
   }
   state.solo.set(key, rec);
-  saveSolo();
+  scheduleSoloSave();
   return true;
 }
 
@@ -368,7 +418,7 @@ function addEvent(event, localOnly) {
   const local = !!localOnly || !event.rows.some((r) => Number(r.user_id) > 0);
   state.eventKeys.add(event.key);
   state.archive.events.push(event);
-  if (!local) state.pending.add(event.key);
+  if (!local && !state.dead.has(event.key)) state.pending.add(event.key);
   saveArchive();
   rebuildRatings();
   if (!local) saveSyncState();
@@ -536,11 +586,22 @@ function syncStatus() {
   return {
     configured: syncConfigured(),
     pending: state.pending.size,
+    rejected: state.dead.size,
     total: state.archive.events.length,
     lastSyncAt: state.lastSyncAt,
     lastSyncOk: state.lastSyncOk,
     lastSyncError: state.lastSyncError,
   };
+}
+/* Отклонённое событие запоминаем навсегда, но не даём файлу состояния расти
+   бесконечно: держим последние 2000 ключей. */
+function markDeadKey(key) {
+  state.dead.add(key);
+  while (state.dead.size > 2000) {
+    const first = state.dead.values().next().value;
+    if (first === undefined) break;
+    state.dead.delete(first);
+  }
 }
 
 function scheduleSync(delay) {
@@ -579,16 +640,27 @@ async function trySync() {
     const accepted = Array.isArray(data && data.accepted) ? data.accepted : [];
     const duplicates = Array.isArray(data && data.duplicates) ? data.duplicates : [];
     for (const key of accepted.concat(duplicates)) {
-      state.pending.delete(String(key));
+      const k = String(key);
+      state.pending.delete(k);
+      state.dead.delete(k);
     }
-    if (Array.isArray(data && data.errors)) {
-      for (const item of data.errors) {
-        if (item && item.key) state.lastSyncError = String(item.error || 'rejected');
-      }
+    /* Сервер может ответить 200 и перечислить отклонённые события (старая
+       физика, битая трасса). Раньше такие ключи оставались в pending навсегда
+       и вместе с собой блокировали всю очередь, а текст ошибки сразу затирался. */
+    const rejected = [];
+    const errors = Array.isArray(data && data.errors) ? data.errors : [];
+    for (const item of errors) {
+      if (!item || !item.key) continue;
+      const k = String(item.key);
+      state.pending.delete(k);
+      markDeadKey(k);
+      rejected.push(k + ': ' + String(item.error || 'rejected'));
     }
     state.lastSyncAt = Date.now();
     state.lastSyncOk = true;
-    state.lastSyncError = '';
+    state.lastSyncError = rejected.length
+      ? ('отклонено ' + rejected.length + ' — ' + rejected.slice(0, 3).join('; '))
+      : '';
     saveSyncState();
   } catch (err) {
     state.lastSyncAt = Date.now();
@@ -647,13 +719,20 @@ function initResults(opts) {
 
   const sync = readJson(filePath('sync-state.json'), null);
   const lanKeys = new Set(events.filter((e) => e.source === 'lan').map((e) => e.key));
+  if (sync && Array.isArray(sync.dead)) {
+    state.dead = new Set(sync.dead.map((k) => String(k)).filter((k) => state.eventKeys.has(k)));
+  }
   if (sync && Array.isArray(sync.pending)) {
-    state.pending = new Set(sync.pending.filter((k) => state.eventKeys.has(k) && !lanKeys.has(k)));
+    state.pending = new Set(sync.pending
+      .map((k) => String(k))
+      .filter((k) => state.eventKeys.has(k) && !lanKeys.has(k) && !state.dead.has(k)));
     state.lastSyncAt = Number(sync.lastSyncAt) || 0;
     state.lastSyncOk = !!sync.lastSyncOk;
     state.lastSyncError = String(sync.lastSyncError || '');
   } else {
-    state.pending = new Set(events.filter((e) => e.source !== 'lan').map((e) => e.key));
+    state.pending = new Set(events
+      .filter((e) => e.source !== 'lan' && !state.dead.has(e.key))
+      .map((e) => e.key));
   }
 
   rebuildRatings();

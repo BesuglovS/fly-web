@@ -46,9 +46,11 @@ $rooms = FlyDb::immediateTxn($db, function (PDO $db): array {
         }
         $nameStmt->execute([(int) $row['host_user_id']]);
         $params = json_decode((string) $row['params'], true);
-        if (is_array($params) && !empty($params['tournament'])) {
-            // В лобби достаточно настроек; зачёт и снимок состава — только в комнате.
-            unset($params['tournamentState'], $params['roster']);
+        if (is_array($params)) {
+            /* В лобби — только настройки комнаты. Состав (ФИО, id auth-web,
+               слоты) и зачёт турнира видны лишь внутри комнаты: roster пишется
+               при старте ЛЮБОЙ комнаты, а не только турнирной. */
+            unset($params['tournamentState'], $params['roster'], $params['hostAtStart'], $params['lastReportAt']);
         }
         $out[] = [
             'id' => (int) $row['id'],

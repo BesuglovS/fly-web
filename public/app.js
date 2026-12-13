@@ -995,6 +995,11 @@ const stickL = { x:0, y:0 };
 const stickR = { x:0, y:0 };
 const keys = {};
 const sticks = [];
+/* Пульт отвалился/выключен: стики нельзя оставлять в последнем положении,
+   иначе борт продолжает лететь по последней команде. */
+function zeroSticks(){
+  stickL.x = stickL.y = stickR.x = stickR.y = 0;
+}
 
 function knobRadius(el){
   return Math.max(1, el.getBoundingClientRect().width/2 - 16);
@@ -1581,9 +1586,14 @@ function gpUpdate(){
      кривую «центр = висение» */
   throttleCurve = (gamepad.connected && gpIsActive())
     ? (gamepad.config.throttleMode || 'centered') : 'centered';
+  const active = gamepad.connected && gpIsActive();
+  /* Пульт выключили/отвалился/сняли с «взвода»: последняя команда стиков
+     не должна оставаться в силе (борт улетал с прежним газом). */
+  if(gamepad._wasActive && !active) zeroSticks();
+  gamepad._wasActive = active;
   if(!gamepad.connected){ return; }
   gpHandleButtons();
-  if(gpIsActive()){
+  if(active){
     const s = gpReadSticks();
     stickL.x = s.L.x; stickL.y = s.L.y;
     stickR.x = s.R.x; stickR.y = s.R.y;
@@ -2105,13 +2115,12 @@ addEventListener('keydown', e=>{
 });
 
 /* Кнопка «УРОВНИ ▾» открывает стартовый экран на шаге выбора уровня.
-   Клон узла снимает старый обработчик (toggle levelmenu). Локально — menuBtnEl
-   объявляется ниже по файлу, нельзя на неё ссылаться при инициализации. */
-const mbEl = document.getElementById('menuBtn');
-mbEl.replaceWith(mbEl.cloneNode(true));
+   Обработчик ровно один: раньше здесь же вешался toggle выпадающего меню
+   (`#levelmenu`), и один клик открывал и стартовый экран, и меню под ним. */
+const menuBtnTop = document.getElementById('menuBtn');
 /* на тач-устройствах кнопка меню — маленький круглый «☰» */
-if(isMobile) document.getElementById('menuBtn').textContent = '☰';
-document.getElementById('menuBtn').addEventListener('click', e=>{
+if(isMobile) menuBtnTop.textContent = '☰';
+menuBtnTop.addEventListener('click', e=>{
   e.stopPropagation();
   if(gpCalOpen || cfgOpen) { closeLevelMenu(); return; }
   /* на тач-устройствах всё меню — в старт-экране */
@@ -2326,7 +2335,11 @@ function openLocalRelay(addr, opts){
   let url = relayHttpUrlFromAddr(addr);
   if(opts && opts.pair) url += '&pair=1';
   else if(opts && opts.director) url += '&director=1';
-  try{ window.open(url, '_blank', 'noopener'); }catch(_){ location.href = url; }
+  /* С 'noopener' window.open возвращает null при блокировке всплывающих,
+     а не бросает — прежний catch был недостижим. */
+  const w = window.open(url, '_blank');
+  if(w){ try{ w.opener = null; }catch(_){} }
+  else location.href = url;
   netSetStatus((opts && (opts.pair || opts.director) ? '↗ Открываю гонку на релее: ' : '↗ Открываю локальный релей: ') + url, true);
 }
 let relayTarget = relayDefaultAddr();
@@ -2344,6 +2357,19 @@ let relayWs = null;
 let relayReady = false;
 let relayHelloSeen = false;
 let relayAutoPairDone = false;
+/* Автопереподключение: обрыв Wi-Fi на секунду не должен заканчивать урок. */
+let relayRetryTimer = null;
+let relayRetryDelay = 1500;
+function scheduleRelayReconnect(){
+  if(relayRetryTimer) return;
+  const shown = Math.max(1, Math.round(relayRetryDelay/1000));
+  netSetStatus('○ Релей отключён — переподключение через ' + shown + ' с', false);
+  relayRetryTimer = setTimeout(()=>{
+    relayRetryTimer = null;
+    relayRetryDelay = Math.min(15000, Math.round(relayRetryDelay * 1.7));
+    relayConnect();
+  }, relayRetryDelay);
+}
 
 function relaySend(obj){
   try{ if(relayWs && relayWs.readyState === 1) relayWs.send(JSON.stringify(obj)); }catch(_){}
@@ -2431,6 +2457,7 @@ function relayConnect(addr){
   ws.addEventListener('open', ()=>{
     if(ws !== relayWs) return;
     relayReady = true;
+    relayRetryDelay = 1500;
     netRoom.selfName = lanName();
     relayHello(netRoom.selfName);
     relaySend({ t:'lobby' });
@@ -2450,6 +2477,9 @@ function relayConnect(addr){
     if(COMP_ADMIN_PAGE) compAdminNotice('Релей отключён. Проверьте, что сервер запущен, и обновите страницу.', false);
     else if(NET_STATION) compStationNotice('Релей отключён. Проверьте, что сервер запущен, и обновите страницу.', true);
     renderNetBody();
+    /* В режиме релея пробуем подняться сами (в comp/pair клиент заходит обратно
+       автоматически, в обычной комнате — из лобби). */
+    if(NET_RELAY) scheduleRelayReconnect();
   });
   ws.addEventListener('error', ()=>{});
   ws.addEventListener('message', ev => { if(ws === relayWs) relayOnMessage(ev.data); });
@@ -3953,21 +3983,38 @@ function renderRoom(){
 }
 
 /* ---------- HTTP API ---------- */
+const NET_REQ_TIMEOUT_MS = 8000;
 async function netApi(path, body){
-  const res = await fetch(NET_API + '/' + path, {
-    method:'POST',
-    credentials:'include',
-    headers:{ 'Content-Type':'application/json', 'Accept':'application/json' },
-    body: JSON.stringify(body || {}),
-  });
-  let data = null;
-  try{ data = await res.json(); }catch(_){}
-  if(!res.ok){
-    const err = new Error((data && data.error) || ('HTTP ' + res.status));
-    err.status = res.status;
+  /* Без таймаута зависший запрос сигналинга держал netRoom.polling=true
+     навсегда: комната выглядела подключённой, но состояние не обновлялось. */
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(()=>{ try{ ctrl.abort(); }catch(_){} }, NET_REQ_TIMEOUT_MS) : null;
+  try{
+    const res = await fetch(NET_API + '/' + path, {
+      method:'POST',
+      credentials:'include',
+      headers:{ 'Content-Type':'application/json', 'Accept':'application/json' },
+      body: JSON.stringify(body || {}),
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    let data = null;
+    try{ data = await res.json(); }catch(_){}
+    if(!res.ok){
+      const err = new Error((data && data.error) || ('HTTP ' + res.status));
+      err.status = res.status;
+      throw err;
+    }
+    return data || {};
+  }catch(err){
+    if(err && err.name === 'AbortError'){
+      const e = new Error('Таймаут запроса к серверу');
+      e.timeout = true;
+      throw e;
+    }
     throw err;
+  }finally{
+    if(timer) clearTimeout(timer);
   }
-  return data || {};
 }
 
 async function netCreate(){
@@ -4143,6 +4190,7 @@ function netKick(){
 
 async function netPollOnce(){
   if(!netRoom.active || netRoom.polling) return;
+  const pollRoomId = netRoom.id;
   netRoom.polling = true;
   try{
     const send = netRoom.pending.slice();
@@ -4150,6 +4198,9 @@ async function netPollOnce(){
     const body = { room_id: netRoom.id, send };
     if(control) body.control = control;
     const data = await netApi('exchange.php', body);
+    /* Пока ждали ответ, игрок мог выйти из комнаты: применять данные к
+       остановленной сессии нельзя (иначе восстанавливались пиры и уровень). */
+    if(!netRoom.active || netRoom.id !== pollRoomId) return;
     if(send.length) netRoom.pending = netRoom.pending.filter(x => send.indexOf(x) === -1);
     if(control) netRoom.control = {};
     if(data.room) netRoom.info = data.room;
@@ -4160,9 +4211,17 @@ async function netPollOnce(){
     applyParticipants(data.participants || []);
     applyNetGame(false);
     for(const sig of (data.signals || [])) await handleSignal(sig);
+    netRoom.pollTimeouts = 0;
     updateNetStatusText();
     renderNetBody();
   }catch(err){
+    if(err && err.timeout){
+      /* Сервер сигналинга не ответил: поллинг продолжается сам, но игрок
+         должен видеть, что связь нестабильна. */
+      netRoom.pollTimeouts = (netRoom.pollTimeouts || 0) + 1;
+      if(netRoom.pollTimeouts === 3) netSetStatus('⚠ Сервер не отвечает — повторяем подключение…', false);
+      return;
+    }
     if(err.status === 401)      stopNet(), netSetStatus('⚠ Требуется вход через портал', false);
     else if(err.status === 404) netStopWithNotice(netIsSpectate() ? 'Гонка закрыта' : 'Игра закрыта');
     else if(err.status === 403) netStopWithNotice(netIsSpectate() ? 'Гонка закрыта' : 'Сессия закрыта');
@@ -7062,7 +7121,7 @@ function cycleCamera(){
   camMode = (camMode+1) % CAM_MODES.length;
   updateCamBtn();
   /* оверлей FPV рисуется только в FPV; при уходе из режима стираем его */
-  if(camMode !== 3 && fpvCtx) fpvCtx.clearRect(0, 0, fpvCanvas.width, fpvCanvas.height);
+  if(camMode !== 3 && fpvCtx) fpvCtx.clearRect(0, 0, innerWidth, innerHeight);
 }
 updateCamBtn();
 
@@ -7640,18 +7699,26 @@ const FPV_OVERLAY_WARN = '#ff5c4d';
 
 function fpvResize(){
   if(!fpvCanvas) return;
-  if(fpvCanvas.width !== innerWidth || fpvCanvas.height !== innerHeight){
-    fpvCanvas.width = innerWidth;
-    fpvCanvas.height = innerHeight;
+  /* Холст в физических пикселях, рисование — в CSS-пикселях (масштаб dpr):
+     иначе на retina/HiDPI весь оверлей растягивается и мылится. */
+  const dpr = Math.max(1, Math.min(2, devicePixelRatio || 1));
+  const w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr);
+  if(fpvCanvas.width !== w || fpvCanvas.height !== h){
+    fpvCanvas.width = w;
+    fpvCanvas.height = h;
   }
+  if(fpvCtx) fpvCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 addEventListener('resize', fpvResize);
 fpvResize();
 
 function drawFpvHud(){
   if(!fpvCtx) return;
-  fpvCtx.clearRect(0, 0, fpvCanvas.width, fpvCanvas.height);
-  const W = fpvCanvas.width, H = fpvCanvas.height;
+  /* Базовый масштаб выставляем перед каждым кадром: canvas.width сбрасывает
+     трансформацию при изменении размера, а рисование идёт в CSS-пикселях. */
+  fpvResize();
+  const W = innerWidth, H = innerHeight;
+  fpvCtx.clearRect(0, 0, W, H);
   const cx = W/2, cy = H/2;
   const G = FPV_GREEN, WARN = FPV_OVERLAY_WARN;
 
@@ -7777,7 +7844,9 @@ function drawFpvHud(){
   /* ---------- Компас-лента (курс вверху) ---------- */
   const hd = (state.yaw*180/Math.PI % 360 + 360) % 360;
   fpvCtx.save();
-  fpvCtx.translate(cx, 44);
+  /* Внутри уже выполнен translate(cx, cy): чтобы лента оказалась в 44 px
+     от верхнего края, нужен относительный y = 44 − cy. */
+  fpvCtx.translate(0, 44 - cy);
   fpvCtx.font = '11px system-ui,Segoe UI,Arial';
   fpvCtx.textAlign = 'center';
   const tapeHalf = Math.min(W*0.22, 210);
@@ -7809,37 +7878,40 @@ function drawFpvHud(){
   fpvCtx.fillText(hd.toFixed(0) + '°', 0, 49);
   fpvCtx.restore();
 
-  /* ---------- Скорость (слева), высота и вариометр (справа) ---------- */
+  /* ---------- Скорость (слева), высота и вариометр (справа) ----------
+     Начало координат уже сдвинуто в центр экрана, поэтому здесь только
+     смещения от центра (cx/cy прибавлять нельзя — получится 2·cx). */
+  const sideX = Math.min(186, Math.max(70, W * 0.30));
   const speed = state.vel.length();
   const vsi = state.vel.y;
   const alt = aglAlt();
   fpvCtx.textAlign = 'left';
   fpvCtx.fillStyle = G;
   fpvCtx.font = '11px system-ui,Segoe UI,Arial';
-  fpvCtx.fillText('СКОРОСТЬ', cx-186, cy-34);
+  fpvCtx.fillText('СКОРОСТЬ', -sideX, -34);
   fpvCtx.font = 'bold 20px system-ui,Segoe UI,Arial';
-  fpvCtx.fillText(speed.toFixed(1), cx-186, cy-10);
+  fpvCtx.fillText(speed.toFixed(1), -sideX, -10);
   fpvCtx.font = '11px system-ui,Segoe UI,Arial';
   fpvCtx.fillStyle = (vsi >= 0) ? G : WARN;
-  fpvCtx.fillText((vsi>=0?'▲ ':'▼ ') + Math.abs(vsi).toFixed(1) + ' м/с', cx-186, cy+8);
+  fpvCtx.fillText((vsi>=0?'▲ ':'▼ ') + Math.abs(vsi).toFixed(1) + ' м/с', -sideX, 8);
   /* угол наклона камеры (Shift + ↑/↓) */
   fpvCtx.fillStyle = G;
-  fpvCtx.fillText('КАМ ' + (camTiltDeg()>=0?'+':'') + camTiltDeg().toFixed(0) + '°', cx-186, cy+26);
+  fpvCtx.fillText('КАМ ' + (camTiltDeg()>=0?'+':'') + camTiltDeg().toFixed(0) + '°', -sideX, 26);
 
   fpvCtx.textAlign = 'right';
   fpvCtx.fillStyle = G;
-  fpvCtx.fillText('ВЫСОТА', cx+186, cy-34);
+  fpvCtx.fillText('ВЫСОТА', sideX, -34);
   fpvCtx.font = 'bold 20px system-ui,Segoe UI,Arial';
-  fpvCtx.fillText(alt.toFixed(1), cx+186, cy-10);
+  fpvCtx.fillText(alt.toFixed(1), sideX, -10);
   fpvCtx.font = '11px system-ui,Segoe UI,Arial';
-  fpvCtx.fillText('м', cx+186, cy+10);
+  fpvCtx.fillText('м', sideX, 10);
 
   /* предупреждение о низкой высоте при быстром снижении */
   if(alt < 3 && state.vel.y < -1){
     fpvCtx.fillStyle = WARN;
     fpvCtx.font = 'bold 13px system-ui,Segoe UI,Arial';
     fpvCtx.textAlign = 'center';
-    fpvCtx.fillText('НИЗКАЯ ВЫСОТА', 0, cy+88);
+    fpvCtx.fillText('НИЗКАЯ ВЫСОТА', 0, 88);
   }
 
   fpvCtx.restore();
@@ -7869,9 +7941,14 @@ let modalPause = false;     // полёт остановлен на время �
 /* --- построение сцены уровня --- */
 function disposeTree(node){
   node.traverse(o=>{
+    /* InstancedMesh держит instanceMatrix/instanceColor отдельными буферами:
+       geometry.dispose() их не освобождает, на каждой трассе копилась память. */
+    if(o.isInstancedMesh) o.dispose();
     if(o.geometry) o.geometry.dispose();
     if(o.material){
       (Array.isArray(o.material)?o.material:[o.material]).forEach(m=>{
+        /* Материалы, живущие всю сессию (логотип), не трогаем. */
+        if(!m || (m.userData && m.userData.keep)) return;
         if(m.map) m.map.dispose();
         m.dispose();
       });
@@ -13732,7 +13809,10 @@ function levelProgressLabel(lv){
   const p = lv && levelProgress ? levelProgress[lv.id] : null;
   if(!p || !p.done) return '';
   const best = Number.isFinite(p.best) ? ` · ${p.best.toFixed(1)} с` : '';
-  const stars = '★'.repeat(p.stars || 0) + '☆'.repeat(3 - (p.stars || 0));
+  /* Прогресс лежит в localStorage и мог быть испорчен правкой руками:
+     '☆'.repeat(-2) бросает RangeError и ломает всё меню. */
+  const s = Math.max(0, Math.min(3, Math.trunc(Number(p.stars) || 0)));
+  const stars = '★'.repeat(s) + '☆'.repeat(3 - s);
   return `${best} · ${stars}`;
 }
 
@@ -14259,8 +14339,12 @@ function buildStadium(lv){
 }
 
 /* --- сборка сцены уровня --- */
-/* Логотип академии: щиты вдоль трасс, эмблема на старте и на поле стадиона. */
-function addAcademyLogos(lv){
+/* Логотип академии: щиты вдоль трасс, эмблема на старте и на поле стадиона.
+   Текстура и материал кэшируются на сессию: иначе PNG перезагружался и
+   пересоздавался при каждом заходе на уровень/рестарте. */
+let academyLogoAssets = null;
+function academyLogoAssetsGet(){
+  if(academyLogoAssets) return academyLogoAssets;
   const tex = new THREE.TextureLoader().load('academy-logo.png');
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -14268,6 +14352,13 @@ function addAcademyLogos(lv){
     map: tex, transparent: true, side: THREE.DoubleSide,
     depthWrite: false, toneMapped: false,
   });
+  /* disposeTree не должен освобождать общий материал при смене уровня. */
+  logoMat.userData.keep = true;
+  academyLogoAssets = { tex, logoMat };
+  return academyLogoAssets;
+}
+function addAcademyLogos(lv){
+  const { logoMat } = academyLogoAssetsGet();
   const poleMat = new THREE.MeshStandardMaterial({ color:0x3a444e, roughness:.6, metalness:.4 });
   const poleGeo = new THREE.CylinderGeometry(.08, .11, 1, 8);
   const sign = (x, z, size, yaw, groundY)=>{
@@ -14598,7 +14689,14 @@ function updateGuide(){
 
 /* --- оверлей завершения/провала --- */
 function showOverlay(html){ overlayEl.innerHTML = html; overlayEl.classList.add('show'); makeCollapsible(overlayEl); paused = true; }
-function hideOverlay(){ overlayEl.classList.remove('show'); overlayEl.innerHTML = ''; paused = false; pauseOverlay = false; }
+function hideOverlay(){
+  overlayEl.classList.remove('show');
+  overlayEl.innerHTML = '';
+  pauseOverlay = false;
+  /* Не снимаем паузу вслепую: оверлей закрывается и при открытом стартовом
+     экране/модалке, иначе симуляция ехала за интерфейсом. */
+  paused = (stStep !== 0) || modalPause;
+}
 
 /* Одиночная пауза: Esc, уход со вкладки или открытая модалка. */
 function canPauseGame(){
@@ -14786,8 +14884,10 @@ function updateLevelBar(){
     obj = `⏱ Лимит: ${left.toFixed(1)} с. ` + obj;
   }
   if(lv.star3 != null || lv.star2 != null){
-    const t3 = lv.star3 != null ? lv.star3 : lv.timeLimit*0.42;
-    const t2 = lv.star2 != null ? lv.star2 : lv.timeLimit*0.65;
+    /* Те же фолбэки, что в completeLevel(): star3 без timeLimit раньше давал
+       «NaN с» в строке уровня. */
+    const t3 = lv.star3 != null ? lv.star3 : (lv.timeLimit ? lv.timeLimit*0.42 : 22);
+    const t2 = lv.star2 != null ? lv.star2 : (lv.timeLimit ? lv.timeLimit*0.65 : 50);
     obj += ` · ★★★ ${t3.toFixed(0)} с / ★★ ${t2.toFixed(0)} с`;
   }
   lvObjEl.textContent  = obj;
@@ -14818,7 +14918,8 @@ function updateLevelMenu(){
 }
 function openLevelMenu(){ levelmenuEl.classList.add('open'); }
 function closeLevelMenu(){ levelmenuEl.classList.remove('open'); }
-menuBtnEl.addEventListener('click', e=>{ e.stopPropagation(); levelmenuEl.classList.toggle('open'); });
+/* Кнопка меню обрабатывается выше (открывает стартовый экран); выпадающий
+   список уровней остаётся для действия «Уровни» в оверлее. */
 levelmenuEl.addEventListener('click', e=>{
   const b = e.target.closest('button[data-id]');
   if(!b) return;

@@ -53,14 +53,29 @@ if (!is_array($params)) {
 $rated = !empty($params['rated']) ? 1 : 0;
 $tournament = is_array($params['tournament'] ?? null) ? $params['tournament'] : null;
 $isTournament = $tournament !== null;
+/* Хост мог смениться после старта (создатель комнаты вышел) — отчёт
+   принимаем только от того, кто начинал гонку. В турнире доска может
+   передать управление другому участнику, поэтому там проверку не ставим. */
+$hostAtStart = (int) ($params['hostAtStart'] ?? 0);
+if (!$isTournament && $hostAtStart > 0 && $hostAtStart !== $userId) {
+    flyFail('Отчёт может отправить только хост, начинавший гонку', 403);
+}
 $tournamentRound = 0;
 $tournamentStateBefore = is_array($params['tournamentState'] ?? null) ? $params['tournamentState'] : null;
-$track = flySanitizeRace((string) ($body['track'] ?? ''));
+/* Трасса — из настроек комнаты (её выбрал хост и её видят ученики);
+   тело запроса только запасной вариант. */
+$track = flySanitizeRace((string) ($params['race'] ?? ''));
 if ($track === '') {
-    $track = flySanitizeRace((string) ($params['race'] ?? ''));
+    $track = flySanitizeRace((string) ($body['track'] ?? ''));
 }
 if ($track === '') {
     flyFail('Трасса не определена', 400);
+}
+/* Одна комната — один отчёт: иначе host слал один и тот же заезд под разными
+   race_key и получал по рейтинговому событию на каждую попытку. */
+$lastReportAt = (int) ($params['lastReportAt'] ?? 0);
+if (!$isTournament && $lastReportAt > 0 && ($now - $lastReportAt) < 20) {
+    flyFail('Результат этой комнаты уже отправлен', 429);
 }
 if ($isTournament) {
     $tournamentRound = (int) ($body['tournamentRound'] ?? 0);
@@ -143,11 +158,18 @@ foreach ($rowsRaw as $raw) {
     $seen[$uid] = true;
     $done = !empty($raw['done']);
     $failed = !empty($raw['failed']) || !$done;
+    $rowTime = max(0.0, (float) ($raw['time'] ?? 0));
     $fin = flyResultsFloat($raw['fin'] ?? null, null);
-    if ($done && $fin === null) {
-        $fin = max(0.0, (float) ($raw['time'] ?? 0));
-    }
-    if (!$done) {
+    if ($done) {
+        if ($fin === null) {
+            $fin = $rowTime;
+        }
+        /* Время финиша проверяем по нормативам трассы: без этого host
+           присылал fin:-1 и забирал первое место в рейтинговой гонке. */
+        if ($fin < flyRaceMinTime($track) || $fin > flyRaceMaxTime($track) || $fin > $rowTime + 1.0) {
+            flyFail('Некорректное время финиша', 400);
+        }
+    } else {
         $fin = null;
     }
     $rawClass = trim((string) ($raw['class_name'] ?? ''));
@@ -158,7 +180,7 @@ foreach ($rowsRaw as $raw) {
         'class_name' => mb_substr($rawClass !== '' ? $rawClass : $rosterClass, 0, 60),
         'place' => 0,
         'fin' => $fin,
-        'time' => max(0.0, (float) ($raw['time'] ?? 0)),
+        'time' => $rowTime,
         'prog' => flyResultsInt($raw['prog'] ?? 0, 0, 1000, 0),
         'done' => $done ? 1 : 0,
         'failed' => $failed ? 1 : 0,
@@ -246,6 +268,17 @@ $result = ['status' => 'duplicate', 'event_id' => 0];
 $tournamentStateAfter = $tournamentStateBefore;
 FlyDb::immediateTxn($db, function (PDO $db) use ($event, &$result, &$tournamentStateAfter, $isTournament, $roomId, $tournament, $tournamentRound, $track, $room, $now): void {
     $result = flyResultsInsertEvent($db, $event);
+    if ($result['status'] === 'accepted' && !$isTournament) {
+        /* Отметка «заезд уже засчитан»: повторный отчёт по этой комнате
+           отсекается проверкой lastReportAt выше. */
+        $pStmt = $db->prepare('SELECT params FROM rooms WHERE id = ?');
+        $pStmt->execute([$roomId]);
+        $p = json_decode((string) $pStmt->fetchColumn(), true);
+        if (is_array($p)) {
+            $p['lastReportAt'] = $now;
+            $db->prepare('UPDATE rooms SET params = ? WHERE id = ?')->execute([json_encode($p), $roomId]);
+        }
+    }
     if ($result['status'] === 'accepted') {
         if ($isTournament) {
             $tournamentStateAfter = flyTournamentApplyHeat($db, $roomId, $tournament, $tournamentRound, $track, $event['rows']);

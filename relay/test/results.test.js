@@ -1,0 +1,114 @@
+'use strict';
+
+/**
+ * Тесты архива результатов релея (node --test): проверяют то, что ломало
+ * сезон на практике — очередь синхронизации и приём одиночных рекордов.
+ *
+ *   cd relay && npm test
+ */
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const results = require('../results');
+
+function tmpDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'fly-results-'));
+}
+
+function makeEvent(key) {
+  return {
+    key,
+    source: 'comp',
+    compId: 'c1',
+    title: 'Турнир',
+    track: 'utt1',
+    mode: 'angle',
+    format: 'heats',
+    rated: false,
+    heatId: 1,
+    round: 1,
+    label: 'Заезд 1',
+    finishedAt: 1700000000000,
+    reason: 'finish',
+    rows: [
+      { user_id: 1, name: 'A', class_name: '', place: 1, fin: 30, time: 30, prog: 100, done: 1, failed: 0, points: 0 },
+      { user_id: 2, name: 'B', class_name: '', place: 2, fin: 40, time: 40, prog: 100, done: 1, failed: 0, points: 0 },
+    ],
+  };
+}
+
+function initWith(events) {
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify({
+    version: 1,
+    updatedAt: Date.now(),
+    events,
+  }));
+  fs.writeFileSync(path.join(dir, 'sync-token'), 'test-token');
+  return dir;
+}
+
+test('отклонённое событие не блокирует очередь синхронизации навсегда', async (t) => {
+  const events = [makeEvent('comp:1'), makeEvent('comp:2'), makeEvent('old:3')];
+  const dir = initWith(events);
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: 'test-token' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+
+  assert.equal(results.syncStatus().pending, 3, 'все события должны ждать отправки');
+
+  let calls = 0;
+  const realFetch = global.fetch;
+  global.fetch = async (url, opts) => {
+    calls += 1;
+    const sent = JSON.parse(opts.body).events.map((e) => e.key);
+    assert.ok(sent.length > 0, 'отправлять пустой батч нельзя');
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        ok: true,
+        accepted: ['comp:1', 'comp:2'],
+        duplicates: [],
+        errors: [{ key: 'old:3', error: 'old physics' }],
+      }),
+    };
+  };
+  t.after(() => { global.fetch = realFetch; });
+
+  await results.trySync();
+
+  const st = results.syncStatus();
+  assert.equal(st.pending, 0, 'после ответа очередь должна опустеть');
+  assert.equal(st.rejected, 1, 'отклонённый ключ учитывается отдельно');
+  assert.match(st.lastSyncError, /old physics/, 'ошибка не должна затираться');
+
+  /* Повторный запуск не должен снова отправлять отклонённое событие. */
+  calls = 0;
+  await results.trySync();
+  assert.equal(calls, 0, 'повторно отклонённые события не переотправляются');
+});
+
+test('одиночный рекорд: время и звёзды проверяются на сервере', (t) => {
+  const dir = initWith([]);
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: 'test-token' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+
+  const mk = (time, stars) => results.archiveSoloResult({
+    name: 'Пилот', track: 'ravenholm', mode: 'angle', time, stars,
+  });
+
+  assert.equal(mk(3, 3), false, 'время 3 с на «Равенхольме» — подделка');
+  assert.equal(mk(0.5, 3), false, 'нулевое время отклоняется');
+  assert.equal(mk(3600, 3), false, 'время больше лимита трассы отклоняется');
+  assert.equal(mk(200, 3), true, 'реалистичное время принимается');
+
+  const board = results.records(new URL('http://relay/api/results/records?kind=solo&track=ravenholm'));
+  const row = (board.groups || []).flatMap((g) => g.rows).find((r) => r.name === 'Пилот');
+  assert.ok(row, 'рекорд должен попасть на доску');
+  assert.equal(Number(row.time), 200);
+  assert.equal(Number(row.stars), 2, 'звёзды считаются по времени, а не по запросу клиента');
+});

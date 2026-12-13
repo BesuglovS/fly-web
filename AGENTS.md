@@ -565,7 +565,11 @@ Git и деплой независимы: `push` обновляет GitHub, пр
    шлёт `comp{comp,self}`. Перед каждым заездом — 10 с выбора камеры
    (`COMP_CAMERA_PICK_MS`, `c.picking`/`pickLeftMs`; физика стоит, `C` работает)
    и только затем 5 с отсчёта (`COMP_COUNTDOWN_MS`); «Завершить заезд» на доске
-   в это окно скрыта.
+   в это окно скрыта. Дисконнект считается сходом **только** при
+   `comp.phase === 'running'`: перезагрузка страницы на выборе камеры не
+   превращает заезд в DNF. `compTryJoin` → `compRebindStation` заново
+   привязывает станцию к активному заезду, поэтому после обрыва Wi-Fi ученик
+   возвращается в заезд и может прислать результат (заезд не ждёт таймаут).
    `comp.format` выбирает построение сетки: `heats` (по умолчанию,
    `compBuildHeats`: группы по heatSize, проходят `floor(heatSize/число заездов)`
    лучших), `olympic` (`compBuildOlympic`: пары 1×1, победитель идёт дальше,
@@ -631,7 +635,12 @@ Git и деплой независимы: `push` обновляет GitHub, пр
    страница `/results.html` и `/api/results/*` релея. При заданном
    `FLY_SYNC_TOKEN` (или `relay/data/sync-token`) записи пачками уходят на
    сайт в `server/api/results/ingest.php` (токен в `data/results_token`),
-   очередь — `sync-state.json`. Сетевые гонки сайта: админ включает
+   очередь — `sync-state.json`. Событие, отклонённое сервером по существу
+   (`errors[].key`: старая физика, битая трасса), уходит из очереди в
+   `dead` и больше не переотправляется — иначе оно навсегда загораживало
+   бы все следующие (это и было причиной «архив перестал уезжать»);
+   `syncStatus()` отдаёт `pending`/`rejected` и текст последней ошибки.
+   Сетевые гонки сайта: админ включает
    `control.rated` до старта; хост после заезда отправляет таблицу в
    `report.php`, сервер проверяет комнату/состав и хранит все результаты,
    Elo — только у рейтинговых. LAN-рейс без auth остаётся тренировкой
@@ -650,7 +659,12 @@ Git и деплой независимы: `push` обновляет GitHub, пр
    (solo/comp/training/rated), `track`, `mode`, `class`, `q`, `from/to`, `per`.
    `completeLevel()` после финиша трассы шлёт `POST /api/results/solo.php`
    (на сайте; при 401 подсказывает войти) или `solo_result` по WebSocket
-   релея (на LAN). Класс для фильтра берётся из auth-web
+   релея (на LAN). **Время и звёзды проверяет сервер**: `FLY_RACE_LIMITS`
+   (`server/lib/http.php`) и `RACE_LIMITS` (`relay/results.js`) повторяют
+   `star3/star2/timeLimit` из `LEVELS`, время ниже `star3/2` и выше
+   `timeLimit+5` отвергается, звёзды считаются из времени (клиентские
+   игнорируются), а сверку копий с `LEVELS` делает `tools/check-levels.mjs`.
+   Класс для фильтра берётся из auth-web
    (`flyResultsClassNames`: группы + членство, подгруппы «7 В1/7 В2»
    сводятся к «7 В»), а в `report.php` добирается для строк сетевых
    гонок/турниров. На LAN-рееле `/api/results/records` строит ту же доску
@@ -686,13 +700,18 @@ Git и деплой независимы: `push` обновляет GitHub, пр
 - Security-набор (HSTS, XFO DENY, nosniff, Referrer/Permissions-Policy, CSP
   default-src self …) дублируется В КАЖДОМ location со своим `add_header` —
   nginx не наследует add_header при наличии собственного.
-- Скрытые файлы: `location ~ /\.` → deny.
+- Скрытые файлы: `location ~ /\.` → deny; правило стоит в начале server-блока,
+  до regex-location расширений (иначе `/.git/x.js` отдавался бы как статика),
+  `/.well-known/` пропускается для ACME. `server_tokens off`.
 
-## 🧪 Проверки (вручную; тестов и CI нет)
+## 🧪 Проверки (тесты релея + скрипты; CI нет)
 
 - Локально: `node --check public\app.js` и `public\records.js`, проверка
   `relay\results.js` (`node --check`), осмотр `style.css`-скобки,
   `php -l` по всем файлам `server/` и `public/api/`.
+- Релей: `cd relay && npm test` — `node --test` по `relay/test/`: очередь
+  синхронизации (отклонённое событие не блокирует архив и не переотправляется)
+  и проверка одиночных рекордов (время/звёзды считаются на сервере).
 - Уровни: `node tools/check-levels.mjs` — схема `LEVELS`, уникальные `id`/`raceId`,
   нормативы (`star3 < star2 < timeLimit`), совпадение чисел в `brief`
   («Лимит/Норматив/три звезды») с полями, сверка `raceId` с `RACES`,

@@ -64,10 +64,23 @@ server {
     root /var/www/fly.nayanovaacademy.ru/public;
     index index.html;
     autoindex off;
+    server_tokens off;
 
     # Логирование
     access_log /var/log/nginx/fly.nayanovaacademy.ru.access.log;
     error_log  /var/log/nginx/fly.nayanovaacademy.ru.error.log;
+
+    # 0. Скрытые файлы — раньше всех: regex-location расширений срабатывает
+    # первым и иначе отдал бы /.git/x.js или /.env.svg как статику.
+    # ACME-челленджи живут в /.well-known — их пропускаем.
+    location ^~ /.well-known/ {
+        try_files $uri =404;
+    }
+    location ~ /\. {
+        deny all;
+        access_log off;
+        log_not_found off;
+    }
 
     # 1. Основная маршрутизация
     location / {
@@ -84,6 +97,8 @@ server {
         include fastcgi_params;
         fastcgi_read_timeout 30s;
         fastcgi_send_timeout 30s;
+        # Синхронизация архива релея (пачки событий) — не больше 2 МБ.
+        client_max_body_size 2m;
 
         add_header Cache-Control "no-store" always;
         add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
@@ -124,10 +139,6 @@ server {
         add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://auth.nayanovaacademy.ru; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
     }
 
-    # 3. Блокировка скрытых файлов
-    location ~ /\. {
-        deny all;
-        access_log off;
-        log_not_found off;
-    }
+    # 3. Блокировка скрытых файлов перенесена в начало server-блока (см. п.0):
+    # правило должно проверяться ДО regex-location расширений.
 }

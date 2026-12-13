@@ -670,35 +670,10 @@ function flyResultsRecords(PDO $db, array $filters): array
         $params[':c_to'] = (int) $toTs;
     }
 
-    $parts = [];
-    if ($kind === '' || $kind === 'solo') {
-        $parts[] =
-            "SELECT user_id, name, class_name, track, mode, time, stars,
-                    best_at AS ts, attempts, 'solo' AS kind
-             FROM solo_records WHERE " . implode(' AND ', $soloWhere);
-    }
-    if ($kind !== 'solo') {
-        if ($kind === 'training') {
-            $compWhere[] = 'e.rated = 0';
-        } elseif ($kind === 'rated') {
-            $compWhere[] = 'e.rated = 1';
-        }
-        $parts[] =
-            "SELECT r.user_id, r.name,
-                    COALESCE(NULLIF(r.class_name, ''), e.class_name) AS class_name,
-                    e.track, e.mode, r.fin AS time, 0 AS stars,
-                    e.finished_at AS ts, 1 AS attempts,
-                    CASE WHEN e.rated = 1 THEN 'rated' ELSE 'training' END AS kind
-             FROM race_rows r
-             JOIN race_events e ON e.id = r.event_id
-             WHERE " . implode(' AND ', $compWhere);
-    }
-
-    $best = [];
-    $summary = ['runs' => 0, 'solo' => 0, 'training' => 0, 'rated' => 0];
-    if ($parts) {
-        $sql = implode(' UNION ALL ', $parts);
-        $stmt = $db->prepare($sql);
+    /* Кандидаты: solo — по строке на (user,track,mode), comp — лучшая строка
+       на пилота/трассу/режим (ROW_NUMBER), чтобы не тащить весь архив в PHP.
+       Попытки comp — COUNT(*) по группе, solo — из attempts. */
+    $bind = static function (PDOStatement $stmt, string $sql, array $params): void {
         foreach ($params as $key => $value) {
             /* В зависимости от фильтра типа в запросе может не быть части
                плейсхолдеров (solo/comp) — привязываем только присутствующие. */
@@ -707,61 +682,140 @@ function flyResultsRecords(PDO $db, array $filters): array
             }
             $stmt->bindValue($key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
         }
+    };
+    $candidates = [];
+    $summary = ['runs' => 0, 'solo' => 0, 'training' => 0, 'rated' => 0];
+
+    if ($kind === '' || $kind === 'solo') {
+        $sql = "SELECT user_id, name, class_name, track, mode, time, stars,
+                       best_at AS ts, attempts, 'solo' AS kind
+                FROM solo_records WHERE " . implode(' AND ', $soloWhere);
+        $stmt = $db->prepare($sql);
+        $bind($stmt, $sql, $params);
         $stmt->execute();
         foreach ($stmt->fetchAll() as $row) {
             $time = (float) $row['time'];
             if ($time <= 0) {
                 continue;
             }
-            $rowKind = (string) $row['kind'];
-            if ($rowKind === 'solo') {
-                /* В solo_records хранится лучшая попытка, а attempts — их число. */
-                $attempts = max(1, (int) $row['attempts']);
-                $summary['runs'] += $attempts;
-                $summary['solo'] += $attempts;
-            } else {
-                $summary['runs']++;
-                $summary[$rowKind] = (int) ($summary[$rowKind] ?? 0) + 1;
-            }
-
-            $uid = (int) $row['user_id'];
-            $name = trim((string) $row['name']);
-            $who = $uid > 0 ? ('u' . $uid) : ('n' . mb_strtolower($name));
-            $groupKey = (string) $row['track'] . '|' . (string) $row['mode'];
-            $entryKey = $groupKey . '|' . $who;
-            $candidate = [
-                'user_id' => $uid,
-                'name' => $name !== '' ? $name : ('Участник ' . $uid),
+            $attempts = max(1, (int) $row['attempts']);
+            $summary['runs'] += $attempts;
+            $summary['solo'] += $attempts;
+            $candidates[] = [
+                'user_id' => (int) $row['user_id'],
+                'name' => trim((string) $row['name']),
                 'class_name' => (string) $row['class_name'],
                 'track' => (string) $row['track'],
                 'mode' => (string) $row['mode'],
                 'time' => $time,
                 'stars' => (int) $row['stars'],
                 'ts' => (int) $row['ts'],
-                'kind' => $rowKind,
-                'attempts' => (int) $row['attempts'],
+                'kind' => 'solo',
+                'attempts' => $attempts,
             ];
-            if (!isset($best[$entryKey])) {
-                $best[$entryKey] = $candidate;
+        }
+    }
+
+    if ($kind !== 'solo') {
+        if ($kind === 'training') {
+            $compWhere[] = 'e.rated = 0';
+        } elseif ($kind === 'rated') {
+            $compWhere[] = 'e.rated = 1';
+        }
+        $where = implode(' AND ', $compWhere);
+
+        /* Сводка — по всем строкам (а не только лучшим): так «попытки» и
+           тренировочные/рейтинговые считаются как раньше. */
+        $sumSql = "SELECT COUNT(*) AS runs,
+                          COALESCE(SUM(CASE WHEN e.rated = 1 THEN 1 ELSE 0 END), 0) AS rated,
+                          COALESCE(SUM(CASE WHEN e.rated = 0 THEN 1 ELSE 0 END), 0) AS training
+                   FROM race_rows r
+                   JOIN race_events e ON e.id = r.event_id
+                   WHERE {$where}";
+        $stmt = $db->prepare($sumSql);
+        $bind($stmt, $sumSql, $params);
+        $stmt->execute();
+        $sum = $stmt->fetch() ?: ['runs' => 0, 'rated' => 0, 'training' => 0];
+        $summary['runs'] += (int) $sum['runs'];
+        $summary['training'] += (int) $sum['training'];
+        $summary['rated'] += (int) $sum['rated'];
+
+        /* Лучшая строка на (track, mode, пилот). Пилот — user_id, а для
+           гостей (LAN) — имя; регистр имени сведёт PHP-мерж ниже. */
+        $compSql = "
+            SELECT user_id, name, class_name, track, mode, time, 0 AS stars,
+                   ts, attempts, kind
+            FROM (
+                SELECT r.user_id, r.name,
+                       COALESCE(NULLIF(r.class_name, ''), e.class_name) AS class_name,
+                       e.track, e.mode, r.fin AS time, e.finished_at AS ts,
+                       CASE WHEN e.rated = 1 THEN 'rated' ELSE 'training' END AS kind,
+                       COUNT(*) OVER (
+                           PARTITION BY e.track, e.mode,
+                               CASE WHEN r.user_id > 0 THEN 'u' || r.user_id ELSE 'n' || r.name END
+                       ) AS attempts,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY e.track, e.mode,
+                               CASE WHEN r.user_id > 0 THEN 'u' || r.user_id ELSE 'n' || r.name END
+                           ORDER BY r.fin ASC, e.rated DESC, e.finished_at ASC, r.id ASC
+                       ) AS rn
+                FROM race_rows r
+                JOIN race_events e ON e.id = r.event_id
+                WHERE {$where}
+            ) WHERE rn = 1";
+        $stmt = $db->prepare($compSql);
+        $bind($stmt, $compSql, $params);
+        $stmt->execute();
+        foreach ($stmt->fetchAll() as $row) {
+            $time = (float) $row['time'];
+            if ($time <= 0) {
                 continue;
             }
-            $cur = $best[$entryKey];
-            $cur['attempts'] += $candidate['attempts'];
-            $better = $candidate['time'] < $cur['time'] - 0.005
-                || (abs($candidate['time'] - $cur['time']) <= 0.005
-                    && flyResultsKindPriority($candidate['kind']) > flyResultsKindPriority($cur['kind']));
-            if ($better) {
-                $candidate['attempts'] = $cur['attempts'];
-                if ($candidate['class_name'] === '' && $cur['class_name'] !== '') {
-                    $candidate['class_name'] = $cur['class_name'];
-                }
-                $best[$entryKey] = $candidate;
-            } else {
-                if ($cur['class_name'] === '' && $candidate['class_name'] !== '') {
-                    $cur['class_name'] = $candidate['class_name'];
-                }
-                $best[$entryKey] = $cur;
+            $candidates[] = [
+                'user_id' => (int) $row['user_id'],
+                'name' => trim((string) $row['name']),
+                'class_name' => (string) $row['class_name'],
+                'track' => (string) $row['track'],
+                'mode' => (string) $row['mode'],
+                'time' => $time,
+                'stars' => 0,
+                'ts' => (int) $row['ts'],
+                'kind' => (string) $row['kind'],
+                'attempts' => max(1, (int) $row['attempts']),
+            ];
+        }
+    }
+
+    $best = [];
+    foreach ($candidates as $candidate) {
+        $uid = (int) $candidate['user_id'];
+        $name = $candidate['name'];
+        $who = $uid > 0 ? ('u' . $uid) : ('n' . mb_strtolower($name));
+        $groupKey = $candidate['track'] . '|' . $candidate['mode'];
+        $entryKey = $groupKey . '|' . $who;
+        if ($name === '') {
+            $candidate['name'] = 'Участник ' . $uid;
+        }
+        if (!isset($best[$entryKey])) {
+            $best[$entryKey] = $candidate;
+            continue;
+        }
+        $cur = $best[$entryKey];
+        $cur['attempts'] += $candidate['attempts'];
+        $better = $candidate['time'] < $cur['time'] - 0.005
+            || (abs($candidate['time'] - $cur['time']) <= 0.005
+                && flyResultsKindPriority($candidate['kind']) > flyResultsKindPriority($cur['kind']));
+        if ($better) {
+            $candidate['attempts'] = $cur['attempts'];
+            if ($candidate['class_name'] === '' && $cur['class_name'] !== '') {
+                $candidate['class_name'] = $cur['class_name'];
             }
+            $best[$entryKey] = $candidate;
+        } else {
+            if ($cur['class_name'] === '' && $candidate['class_name'] !== '') {
+                $cur['class_name'] = $candidate['class_name'];
+            }
+            $best[$entryKey] = $cur;
         }
     }
 

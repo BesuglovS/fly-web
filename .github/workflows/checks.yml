@@ -54,6 +54,7 @@ jobs:
           php tools/test-rating.php
           php tools/test-signals.php
           php tools/test-results.php
+          php tools/test-records.php
 
       - name: Relay tests
         working-directory: relay

@@ -132,9 +132,16 @@ if ($DryRun) {
 
   $targz = Join-Path $env:TEMP "deploy-fly-$(Get-Random).tar.gz"
   try {
-    # fly-relay.zip — локальный архив для раздачи, в репозитории его нет:
-    # не тащим 530 КБ на прод и не держим там устаревшую копию.
-    & tar -czf $targz -C $srcPath --exclude=fly-relay.zip .
+    # Архив релея раздаётся по /fly-relay.zip — предупреждаем, если он устарел,
+    # но деплой не блокируем (файлы уже готовы).
+    $zipScript = Join-Path $PSScriptRoot 'tools\build-relay-zip.ps1'
+    if (Test-Path $zipScript) {
+      & powershell -NoProfile -ExecutionPolicy Bypass -File $zipScript -Check 2>$null | Out-Null
+      if ($LASTEXITCODE -ne 0) {
+        Write-Host "  WARNING: public/fly-relay.zip устарел — пересоберите: tools\build-relay-zip.ps1" -ForegroundColor Yellow
+      }
+    }
+    & tar -czf $targz -C $srcPath .
     if ($LASTEXITCODE -ne 0) {
       Write-Host "  Archive creation failed" -ForegroundColor Red
       exit 1
@@ -225,6 +232,7 @@ if (-not $DryRun) {
     @{ url = "https://$nginxSite/";                         code = 200; name = 'index.html' },
     @{ url = "https://$nginxSite/app.js";                   code = 200; name = 'app.js' },
     @{ url = "https://$nginxSite/three.module.min.js";      code = 200; name = 'three.js' },
+    @{ url = "https://$nginxSite/fly-relay.zip";            code = 200; name = 'fly-relay.zip' },
     @{ url = "https://$nginxSite/api/results/records.php";  code = 401; name = 'records (без входа)' }
   )
   foreach ($s in $smoke) {

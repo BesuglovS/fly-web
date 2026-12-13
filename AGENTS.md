@@ -353,7 +353,9 @@ fly.nayanovaacademy.ru  # nginx-конфиг: 80→301; wildcard cert.pem/key.pe
                         # location ~ ^/api/.*\.php$ → php8.1-fpm; прочий .php → 404;
                         # security-набор продублирован в каждом location с add_header
 deploy.ps1              # public/ → webroot, server/ → app/; см. «Команды»
-tools/                  # офлайн-проверки без сборки: check-levels.mjs
+tools/                  # офлайн-проверки без сборки: check-levels.mjs,
+                        # test-gates.mjs, test-rating.php, test-signals.php;
+                        # build-relay-zip.ps1 — сборка/проверка public/fly-relay.zip
 .env / .env.example     # DEPLOY_SSH_HOST/PORT/USER/KEY/DEPLOY_REMOTE_PATH
 .git/                   # репозиторий: origin = github.com/BesuglovS/fly-web, ветка main
 AGENTS.md               # этот файл
@@ -378,11 +380,15 @@ git add -A; git commit -m "…"   # фиксируем правки
 git push origin main    # отправить в github.com/BesuglovS/fly-web
 
 .\deploy.ps1 -DryRun    # просмотр команд
-.\deploy.ps1            # деплой: tar public/ (без fly-relay.zip) | ssh rm -rf + mkdir + untar;
+.\deploy.ps1            # деплой: tar public/ | ssh rm -rf + mkdir + untar;
+                        # (перед упаковкой предупреждает, если fly-relay.zip устарел)
                         # затем scp nginx-конфиг → /tmp;
                         # ssh sudo deploy-nginx.sh fly.nayanovaacademy.ru;
                         # smoke-check: / → 200, /app.js → 200, /three.module.min.js → 200,
-                        # /api/results/records.php → 401 (без входа)
+                        # /fly-relay.zip → 200, /api/results/records.php → 401 (без входа)
+
+.\tools\build-relay-zip.ps1         # пересобрать public/fly-relay.zip из текущего дерева
+.\tools\build-relay-zip.ps1 -Check  # проверить, не устарел ли архив (код 1 — устарел)
 ```
 
 Билда нет: контент — готовая статика; правки в `public/` сразу уходят в прод.
@@ -760,6 +766,11 @@ Git и деплой независимы: `push` обновляет GitHub, пр
 - Сигналинг: `php tools/test-signals.php` — SDP с подтверждением (at-least-once):
   сигнал не теряется при первом чтении, выдаётся повторно без ack, удаляется
   по ack получателя и по TTL.
+- Архив релея: `.\tools\build-relay-zip.ps1 -Check` — сверяет ключевые файлы
+  внутри `public/fly-relay.zip` с текущим деревом (код 1 = устарел).
+  Пересборка — `.\tools\build-relay-zip.ps1`; архив раздаётся по `/fly-relay.zip`
+  (переходы из NetcDrone), поэтому при правках `app.js`/`relay/*` его надо
+  обновлять. `deploy.ps1` сам предупреждает, если архив устарел.
 - Уровни: `node tools/check-levels.mjs` — схема `LEVELS`, уникальные `id`/`raceId`,
   нормативы (`star3 < star2 < timeLimit`), совпадение чисел в `brief`
   («Лимит/Норматив/три звезды») с полями, сверка `raceId` с `RACES`,

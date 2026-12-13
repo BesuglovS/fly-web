@@ -4406,6 +4406,9 @@ function netPlaceLocalAtSpawn(){
   state.pitch = 0; state.roll = 0;
   state.quat.setFromEuler(_e.set(0, state.yaw, 0, 'YXZ'));
   camera.position.set(s.x, s.y + 3.4, s.z - 9);
+  /* Перестановка борта — не пролёт: сбрасываем состояние пересечения ворот,
+     иначе телепорт через плоскость мог засчитать ворота. */
+  for(const g of levelGates) g._cross = null;
 }
 
 /* ============================================================
@@ -8022,6 +8025,7 @@ function clearLevelRoot(){
 
 function buildGateVisual(g, race, idx){
   g.done = false; g.timer = 0;
+  g._cross = null;                     /* состояние пересечения плоскости */
   g.raceGate = false;                 /* квадратная рама (гонки) или круглое кольцо */
   if(g.type === 'ring' && race){ buildRaceGate(g, idx); return; }
   const grp = new THREE.Group();
@@ -14623,11 +14627,42 @@ function completeGate(g){
 
 /* --- проверка ворот --- */
 const _gateV = new THREE.Vector3();
+/* Пересечение плоскости ворот.
+   Раньше засчитывалась близость к центру (сфера радиусом r): можно было
+   «собрать» ворота, зависнув перед рамой или пройдя рядом с ней. Теперь
+   сравниваем знак смещения вдоль нормали (faceYaw — направление трассы) с
+   прошлым кадром и проверяем точку пересечения внутри проёма. Точку берём
+   интерполяцией между кадрами — на высокой скорости ворота не «проскакивают». */
+function ringCrossed(g){
+  const yaw = g.faceYaw || 0;
+  const nx = Math.sin(yaw), nz = Math.cos(yaw);      /* нормаль к плоскости */
+  const rx = Math.cos(yaw), rz = -Math.sin(yaw);     /* поперечная ось */
+  const dx = state.pos.x - g.pos[0];
+  const dy = state.pos.y - g.pos[1];
+  const dz = state.pos.z - g.pos[2];
+  const along = dx*nx + dz*nz;
+  const side  = dx*rx + dz*rz;
+  const prev = g._cross;
+  g._cross = { along, side, dy, x: state.pos.x, y: state.pos.y, z: state.pos.z };
+  if(!prev) return false;                            /* первый кадр — только запомнили */
+  /* Телепорт (спавн в сети, перестановка борта) — не пролёт: иначе прыжок
+     через плоскость засчитывал бы ворота. 25 м за кадр физически невозможно. */
+  const jump = Math.hypot(state.pos.x - prev.x, state.pos.y - prev.y, state.pos.z - prev.z);
+  if(jump > 25) return false;
+  if((prev.along > 0) === (along > 0)) return false; /* плоскость не пересекли */
+  const denom = prev.along - along;
+  const t = denom === 0 ? 0 : prev.along / denom;
+  const cs = prev.side + (side - prev.side) * t;
+  const cy = prev.dy + (dy - prev.dy) * t;
+  /* Гоночные ворота — квадратная рама, уроки — тор (круг). */
+  if(g.raceGate) return Math.abs(cs) <= g.r && Math.abs(cy) <= g.r;
+  return cs*cs + cy*cy <= g.r*g.r;
+}
 function checkGate(g, dt){
   const alt = aglAlt();
   const spd = state.vel.length();
   if(g.type === 'ring'){
-    if(state.pos.distanceTo(_gateV.set(g.pos[0],g.pos[1],g.pos[2])) < g.r) completeGate(g);
+    if(ringCrossed(g)) completeGate(g);
   } else if(g.type === 'altitude'){
     if(alt >= g.pos[1]) completeGate(g);
   } else if(g.type === 'hover'){
@@ -14714,7 +14749,11 @@ function updateLevel(dt){
   if(lv.unordered){
     for(const g of levelGates){
       if(g.done) continue;
-      if(state.pos.distanceTo(_gateV.set(g.pos[0],g.pos[1],g.pos[2])) < g.r) completeGate(g);
+      if(g.type === 'ring'){
+        if(ringCrossed(g)) completeGate(g);
+      } else if(state.pos.distanceTo(_gateV.set(g.pos[0],g.pos[1],g.pos[2])) < g.r){
+        completeGate(g);
+      }
     }
   } else {
     const g = levelGates[levelState.progress];

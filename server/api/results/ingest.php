@@ -6,7 +6,8 @@ declare(strict_types=1);
  *
  * Пакетная синхронизация архива с LAN-релея. Авторизация — общий токен
  * (data/results_token или FLY_RESULTS_TOKEN), не пользовательская кука.
- * Идемпотентность по record_key; Elo пересчитывается после вставки.
+ * Идемпотентность по record_key; Elo обновляется инкрементально (полный
+ * пересчёт — только если события пришли не по порядку).
  */
 
 require_once __DIR__ . '/../../lib/http.php';
@@ -32,10 +33,11 @@ if (count($events) > 100) {
 
 $db = FlyDb::getInstance();
 $accepted = [];
+$acceptedIds = [];
 $duplicates = [];
 $errors = [];
 
-FlyDb::immediateTxn($db, function (PDO $db) use ($events, &$accepted, &$duplicates, &$errors): void {
+FlyDb::immediateTxn($db, function (PDO $db) use ($events, &$accepted, &$acceptedIds, &$duplicates, &$errors): void {
     foreach ($events as $raw) {
         if (!is_array($raw)) {
             continue;
@@ -54,12 +56,16 @@ FlyDb::immediateTxn($db, function (PDO $db) use ($events, &$accepted, &$duplicat
         $res = flyResultsInsertEvent($db, $norm['event']);
         if ($res['status'] === 'accepted') {
             $accepted[] = $norm['event']['key'];
+            $acceptedIds[] = (int) $res['event_id'];
         } else {
             $duplicates[] = $norm['event']['key'];
         }
     }
-    if ($accepted) {
-        flyRatingRebuild($db);
+    /* Инкрементально: полный пересчёт на каждый батч — O(всего архива) и
+       перезапись всех строк. Если порядок событий нарушен, функция сама
+       откатится к полному пересчёту. */
+    if ($acceptedIds) {
+        flyRatingApplyNewEvents($db, $acceptedIds);
     }
 });
 

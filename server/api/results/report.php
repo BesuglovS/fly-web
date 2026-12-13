@@ -325,7 +325,10 @@ FlyDb::immediateTxn($db, function (PDO $db) use ($event, &$result, &$tournamentS
                 }
             }
         }
-        flyRatingRebuild($db);
+        /* Только принятое событие: повторный отчёт (duplicate) уже учтён. */
+        if ($result['status'] === 'accepted') {
+            flyRatingApplyNewEvents($db, [(int) $result['event_id']]);
+        }
     }
 });
 

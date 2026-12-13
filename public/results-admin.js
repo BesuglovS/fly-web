@@ -1,6 +1,6 @@
 'use strict';
 
-import { trackName } from './tracks.js';
+import { trackName, TRACK_IDS } from './tracks.js';
 import { escapeHtml, fmtTime } from './ui-format.js';
 
 (function(){
@@ -26,6 +26,7 @@ import { escapeHtml, fmtTime } from './ui-format.js';
   let page = 1;
   let pages = 1;
   let loadSeq = 0;   // ответы не по порядку не должны перерисовывать список
+  let pendingClass = '';  // класс из URL до прихода фасетов
 
   function sourceName(s){
     return s === 'comp' ? 'соревнование' : (s === 'net' ? 'сетевая' : (s || '—'));
@@ -59,22 +60,31 @@ import { escapeHtml, fmtTime } from './ui-format.js';
   }
 
   function fillSelect(el, values, allLabel, labelFn){
-    const cur = el.value;
+    const cur = el.value || (el === elClass ? pendingClass : '');
     const label = (v) => (labelFn ? labelFn(v) : v);
     el.innerHTML = '<option value="">' + allLabel + '</option>' +
       values.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(label(v)) + '</option>').join('');
-    if(values.indexOf(cur) >= 0) el.value = cur;
+    /* Класса из URL может не быть в фасетах — добавляем option. */
+    if(cur && values.indexOf(cur) < 0){
+      const opt = document.createElement('option');
+      opt.value = cur;
+      opt.textContent = cur === '__none__' ? 'Без класса' : cur;
+      el.appendChild(opt);
+    }
+    if(cur) el.value = cur;
   }
   function applyFacets(facets){
     if(!facets) return;
     fillSelect(elClass, facets.classes || [], 'Все классы');
     /* В списке — человеческие названия трасс, а не сырые utt1/city17. */
     fillSelect(elTrack, facets.tracks || [], 'Все трассы', trackName);
+    pendingClass = '';
   }
 
   function buildQuery(){
     const p = new URLSearchParams();
     if(elClass.value) p.set('class', elClass.value);
+    else if(pendingClass) p.set('class', pendingClass);
     if(elTrack.value) p.set('track', elTrack.value);
     if(elRated.value !== '') p.set('rated', elRated.value);
     if(elSource.value) p.set('source', elSource.value);
@@ -84,6 +94,32 @@ import { escapeHtml, fmtTime } from './ui-format.js';
     p.set('per', elPer.value || '25');
     p.set('page', String(page));
     return p;
+  }
+
+  /* Фильтры и страница в URL: ссылку на выборку можно передать коллеге. */
+  function readUrl(){
+    const p = new URLSearchParams(location.search);
+    fillSelect(elTrack, TRACK_IDS, 'Все трассы', trackName);
+    const set = (el, name) => { if(p.has(name)) el.value = p.get(name); };
+    set(elRated, 'rated');
+    set(elSource, 'source');
+    set(elFrom, 'from');
+    set(elTo, 'to');
+    set(elQ, 'q');
+    set(elPer, 'per');
+    const track = p.get('track') || '';
+    if(track) elTrack.value = track;
+    pendingClass = p.get('class') || '';
+    const pg = Number(p.get('page'));
+    if(Number.isFinite(pg) && pg > 0) page = Math.trunc(pg);
+  }
+  function syncUrl(){
+    const qs = buildQuery().toString();
+    const next = location.pathname + (qs ? '?' + qs : '') + (location.hash || '');
+    const cur = location.pathname + location.search + (location.hash || '');
+    if(next !== cur){
+      try{ history.replaceState(null, '', next); }catch(_){}
+    }
   }
 
   function renderEvents(events){
@@ -136,10 +172,11 @@ import { escapeHtml, fmtTime } from './ui-format.js';
       return;
     }
     const buttons = [];
-    const add = (p, label, cls) => {
-      buttons.push('<button type="button" class="res-btn ' + (cls || '') + '" data-page="' + p + '">' + label + '</button>');
+    const add = (p, label, cls, disabled) => {
+      buttons.push('<button type="button" class="res-btn ' + (cls || '') + '" data-page="' + p + '"' +
+        (disabled ? ' disabled' : '') + '>' + label + '</button>');
     };
-    add(Math.max(1, page - 1), '←');
+    add(Math.max(1, page - 1), '←', '', page <= 1);
     const start = Math.max(1, page - 3);
     const end = Math.min(pages, page + 3);
     if(start > 1) add(1, '1');
@@ -149,7 +186,7 @@ import { escapeHtml, fmtTime } from './ui-format.js';
     }
     if(end < pages - 1) buttons.push('<span class="res-muted">…</span>');
     if(end < pages) add(pages, String(pages));
-    add(Math.min(pages, page + 1), '→');
+    add(Math.min(pages, page + 1), '→', '', page >= pages);
     elPager.innerHTML = buttons.join('');
     elPager.querySelectorAll('button[data-page]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -191,6 +228,7 @@ import { escapeHtml, fmtTime } from './ui-format.js';
         (data.updatedAt ? ' · ' + fmtTime(data.updatedAt) : '');
       renderEvents(data.events || []);
       renderPager();
+      syncUrl();
     }catch(err){
       if(my !== loadSeq) return;
       showError('Не удалось загрузить историю: ' + (err && err.message ? err.message : 'ошибка сети'));
@@ -205,6 +243,7 @@ import { escapeHtml, fmtTime } from './ui-format.js';
   });
   elReset.addEventListener('click', () => {
     elClass.value = '';
+    pendingClass = '';
     elTrack.value = '';
     elRated.value = '';
     elSource.value = '';
@@ -216,6 +255,8 @@ import { escapeHtml, fmtTime } from './ui-format.js';
   });
   elRefresh.addEventListener('click', () => load(false));
   elPer.addEventListener('change', () => load(true));
+  elClass.addEventListener('change', () => { pendingClass = ''; });
 
-  load(true);
+  readUrl();
+  load(false);
 })();

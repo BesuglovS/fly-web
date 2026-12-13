@@ -47,8 +47,16 @@ class FlyDb
             $pdo->exec('PRAGMA busy_timeout=5000');
             $pdo->exec('PRAGMA foreign_keys=ON');
 
+            /* Миграцию сериализуем: два воркера на свежей/обновлённой БД
+               иначе оба делают ALTER TABLE, и второй падает с «duplicate
+               column name» (необработанный 500). Внутри immediateTxn второй
+               прочитает уже поднятую user_version и пропустит миграции. */
+            if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 8) {
+                self::immediateTxn($pdo, static function (PDO $db): void {
+                    self::migrate($db);
+                });
+            }
             self::$pdo = $pdo;
-            self::migrate($pdo);
         }
         return self::$pdo;
     }

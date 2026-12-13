@@ -289,6 +289,11 @@
   .st-gpbtn{background:rgba(57,211,83,.14);border:1px solid rgba(57,211,83,.5);color:#c9ffd6;
     border-radius:9px;padding:8px 14px;font-size:12.5px;font-weight:600;cursor:pointer}
   .st-gpbtn:hover{background:rgba(57,211,83,.26)}
+  /* Узкое окно/планшет: центрированная строка уровня наезжает на телеметрию,
+     уводим HUD ниже (на телефонах правило ниже дополнительно уменьшает шрифт). */
+  @media (max-width:900px){
+    #hud{top:104px}
+  }
   @media (max-width:560px){
     .st-models,.st-modes{grid-template-columns:1fr}
   }

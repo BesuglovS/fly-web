@@ -1621,6 +1621,9 @@ function gpOpenModal(){
   gpModalEl.setAttribute('aria-hidden','false');
   makeCollapsible(gpModalEl);
   expandWindow(gpModalEl);
+  /* Диалог: переводим фокус внутрь, чтобы Tab не уходил в игру за оверлеем. */
+  const gpCard = gpModalEl.querySelector('.gp-card');
+  if(gpCard) gpCard.focus();
   buildGpDeviceList();
   buildGpAxesLive();
   buildGpMap();
@@ -1901,6 +1904,8 @@ function openCfgModal(){
   cfgModalEl.setAttribute('aria-hidden','false');
   makeCollapsible(cfgModalEl);
   expandWindow(cfgModalEl);
+  const cfgCard = cfgModalEl.querySelector('.gp-card');
+  if(cfgCard) cfgCard.focus();
   buildCfgModels(); buildCfgSelects(); updateCfgStats();
   pauseForModal();
 }
@@ -2733,6 +2738,8 @@ function openNetModal(){
   netModalEl.setAttribute('aria-hidden','false');
   makeCollapsible(netModalEl);
   expandWindow(netModalEl);
+  const netCard = netModalEl.querySelector('.gp-card');
+  if(netCard) netCard.focus();
   updateNetStatusText();
   renderNetBody();
   if(NET_RELAY) relayConnect();

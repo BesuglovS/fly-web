@@ -1659,6 +1659,12 @@ function compPublic(opts) {
     createdAt: comp.createdAt,
     startedAt: comp.phase === 'running' ? activeStartedAt : 0,
     raceElapsed: comp.phase === 'running' ? compRaceElapsed(active) : 0,
+    /* Общий старт: абсолютные времена в часах сервера + его текущее время.
+       Клиент считает остаток от дедлайна, а не от момента получения снимка,
+       поэтому сборка сцены и задержка доставки больше не сдвигают старт. */
+    serverNow: Date.now(),
+    startAtMs: comp.phase === 'countdown' ? (Number(comp.startAt) || 0) : 0,
+    raceStartedAtMs: comp.phase === 'running' ? activeStartedAt : 0,
     startsInMs: comp.phase === 'countdown' ? Math.max(0, comp.startAt - Date.now()) : 0,
     pickMs: COMP_CAMERA_PICK_MS,
     countdownMs: COMP_COUNTDOWN_MS,
@@ -2228,6 +2234,9 @@ function compStartHeat(adminClient) {
   const prestartMs = COMP_CAMERA_PICK_MS + COMP_COUNTDOWN_MS;
   comp.startAt = Date.now() + prestartMs;
   comp.startsIn = prestartMs;
+  /* Плановый момент старта — единый для сервера и всех клиентов: таймер может
+     сработать на пару мс позже, но гонка для всех начинается в startAt. */
+  const plannedStartAt = comp.startAt;
   /* Для «накопления очков» трасса назначена конкретному заезду. */
   const heatTrack = sanitizeRace(heat.track) || comp.track;
   comp.track = heatTrack;
@@ -2244,7 +2253,7 @@ function compStartHeat(adminClient) {
     comp.phase = 'running';
     comp.startAt = 0;
     comp.startsIn = 0;
-    heat.startedAt = Date.now();
+    heat.startedAt = plannedStartAt || Date.now();
     compSaveState();
     compBroadcast();
   }, prestartMs);
@@ -3606,6 +3615,15 @@ wss.on('connection', (ws, req) => {
         send(ws, lobbyMessage(client));
         break;
 
+      /* Синхронизация часов: клиент считает сдвиг к Date.now() релея, чтобы
+         соревнование и сетевой старт начинались у всех в один момент. Ответ
+         крошечный, поэтому rate-limit общий (CTRL_RATE). */
+      case 'clock': {
+        const n = Math.max(0, Math.min(1e9, Math.floor(Number(msg.n) || 0)));
+        send(ws, { t: 'clock', n, at: Date.now() });
+        break;
+      }
+
       case 'create': {
         const pair = msg.pair === true || msg.pair === 1 || msg.pair === '1';
         const director = msg.director === true || msg.director === 1 || msg.director === '1';
@@ -3827,6 +3845,11 @@ wss.on('connection', (ws, req) => {
           const sec = Number(msg.sec);
           if (Number.isFinite(sec) && sec >= 0 && sec <= 30) out.sec = sec;
           if (typeof msg.race === 'string') out.race = sanitizeRace(msg.race);
+          /* Абсолютный дедлайн старта в часах релея (общий старт для всех). */
+          const startAt = Number(msg.startAt);
+          if (Number.isFinite(startAt) && startAt > 0 && startAt <= Date.now() + 120000) {
+            out.startAt = Math.round(startAt);
+          }
         }
         if (msg.t === 'reset') {
           if (typeof msg.race === 'string') out.race = sanitizeRace(msg.race);

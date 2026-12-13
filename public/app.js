@@ -1,7 +1,7 @@
 import * as THREE from './three.module.min.js';
 import { TRACKS } from './tracks.js';
 import { compassTicks, activeRaceTime } from './fpv-utils.js';
-import { elapsedFromServer, countdownFromDeadline } from './net-clock.js';
+import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from './net-clock.js';
 
 /* ============================================================
    Константы симуляции
@@ -2487,6 +2487,57 @@ function savedRelayRoom(){
     return id;
   }catch(_){ return 0; }
 }
+/* ---------- часы релея (общий старт) ----------
+   Сервер отвечает своим Date.now(), клиент считает сдвиг к performance.now().
+   Часы школьных ПК могут расходиться на минуты, поэтому абсолютное время
+   берём только у релея: так дедлайн отсчёта одинаков для всех станций и не
+   зависит от задержки доставки сообщения. */
+const relayClock = { skew: 0, rtt: 0, at: 0, ok: false };
+const RELAY_CLOCK_EVERY_MS = 8000;
+let relayClockTimer = null;
+let relayClockSentAt = 0;
+let relayClockReq = 0;
+function relayClockPing(){
+  if(!relayReady) return;
+  /* Предыдущий замер не дождались — просто перезаписываем: RTT тогда
+     получится завышенным и замер отбросится (см. clockSkewSample). */
+  relayClockReq += 1;
+  relayClockSentAt = performance.now();
+  relaySend({ t:'clock', n: relayClockReq });
+}
+function relayClockStart(){
+  relayClockPing();
+  if(relayClockTimer) return;
+  relayClockTimer = setInterval(relayClockPing, RELAY_CLOCK_EVERY_MS);
+}
+function relayClockStop(){
+  if(relayClockTimer){ clearInterval(relayClockTimer); relayClockTimer = null; }
+  relayClockSentAt = 0;
+  relayClock.ok = false;
+  relayClock.skew = 0;
+  relayClock.rtt = 0;
+  relayClock.at = 0;
+}
+function relayClockApply(m){
+  const sentAt = relayClockSentAt;
+  if(!(sentAt > 0)) return;
+  relayClockSentAt = 0;
+  const sample = clockSkewSample(
+    relayClock.ok ? relayClock : null, sentAt, performance.now(), Number(m.at));
+  if(!sample) return;
+  relayClock.skew = sample.skew;
+  relayClock.rtt = sample.rtt;
+  relayClock.at = sample.at;
+  relayClock.ok = true;
+}
+/* Текущее время сервера по локальным часам (мс). */
+function relayNowMs(){ return performance.now() + relayClock.skew; }
+/* Дедлайн в локальной шкале performance.now() из абсолютного времени релея. */
+function relayDeadlineAt(serverMs){
+  if(!relayClock.ok) return 0;
+  return deadlineFromServer(serverMs, relayClock.skew);
+}
+
 function scheduleRelayReconnect(){
   if(relayRetryTimer) return;
   const shown = Math.max(1, Math.round(relayRetryDelay/1000));
@@ -2630,6 +2681,7 @@ function relayConnect(addr){
     netRoom.selfName = lanName();
     relayHello(netRoom.selfName);
     relaySend({ t:'lobby' });
+    relayClockStart();
     renderNetBody();
   });
   ws.addEventListener('close', ()=>{
@@ -2637,6 +2689,7 @@ function relayConnect(addr){
     relayReady = false;
     relayWs = null;
     relayRejoinPending = false;
+    relayClockStop();
     if(netRoom.active){
       relayRejoinRoomId = NET_AUTO_COMP ? 0 : Number(netRoom.id) || 0;
       for(const id of Array.from(netRoom.peers.keys())) removePeer(id);
@@ -2660,6 +2713,7 @@ function relayOnMessage(data){
   let m;
   try{ m = JSON.parse(data); }catch(_){ return; }
   if(!m || !m.t) return;
+  if(m.t === 'clock'){ relayClockApply(m); return; }
   if(m.t === 'hello'){
     if(m.self && m.self.name) netRoom.selfName = m.self.name;
     if(m.self) netRoom.isAdmin = !!m.self.isAdmin;
@@ -4760,6 +4814,13 @@ function netRoomRaceEpoch(info){
 /* Относительное серверное время не зависит от Date.now() на школьном ПК. */
 function netInfoElapsedNow(info, receivedAt){
   if(!info) return 0;
+  /* В LAN-рееле есть абсолютный raceStartedAt в часах сервера: в отличие от
+     raceElapsed он не «стареет» на время доставки снимка (на сайте поле
+     приходит с часов хоста — его не используем). */
+  const startedAt = Number(info.raceStartedAt) || 0;
+  if(startedAt > 0 && relayClock.ok){
+    return Math.max(0, (relayNowMs() - startedAt) / 1000);
+  }
   const base = Number(info.raceElapsed) || 0;
   if(!(base > 0) && !(Number(info.startedAt) > 0)) return 0;
   const at = Number(receivedAt) || Number(netRoom.infoAt) || performance.now();
@@ -4949,10 +5010,16 @@ function netRaceGo(){
   if(netRace.phase === 'countdown' || netRace.phase === 'running') return;
   netRace.phase = 'countdown';
   netRace.countdown = 3.2;
-  netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
+  /* Абсолютный дедлайн в часах релея: у гостей он один и тот же независимо от
+     задержки доставки «go». Без синхронизации часов (сайт, WebRTC) — как
+     раньше, от момента получения. */
+  const startAt = relayClock.ok ? Math.round(relayNowMs() + netRace.countdown * 1000) : 0;
+  netRace.countdownEndsAt = startAt > 0
+    ? relayDeadlineAt(startAt)
+    : performance.now() + netRace.countdown * 1000;
   netRace.cdSec = 3.2;
   netRace.camSec = 0;
-  if(netRaceIsHost()) netBroadcastOnce({ t:'go', sec: netRace.countdown, epoch: netRace.epoch }, 3);
+  if(netRaceIsHost()) netBroadcastOnce({ t:'go', sec: netRace.countdown, epoch: netRace.epoch, startAt }, 3);
   renderCountdown();
 }
 /* Полный перезапуск гонки (по кнопке хоста). raceId — трасса следующего
@@ -5023,7 +5090,15 @@ function netRaceHandle(fromId, m){
       if(m.epoch) netRace.epoch = String(m.epoch);
       netRace.phase = 'countdown';
       netRace.countdown = Number(m.sec) || 3.2;
-      netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
+      const startAt = Number(m.startAt) || 0;
+      const deadline = startAt > 0 ? relayDeadlineAt(startAt) : 0;
+      if(deadline > 0){
+        /* Хост присылает дедлайн в часах релея — старт общий для всех. */
+        netRace.countdownEndsAt = deadline;
+        netRace.countdown = countdownFromDeadline(deadline, performance.now());
+      } else {
+        netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
+      }
       netRace.cdSec = netRace.countdown;
       netRace.camSec = 0;
       renderCountdown();
@@ -7258,17 +7333,25 @@ function compBeginHeat(c, self){
     netRace.countdownEndsAt = 0;
     netRace.cdSec = 0;
     netRace.camSec = 0;
-    netRace.startedAt = performance.now() - elapsed * 1000;
+    netRace.startedAt = compLocalStart(c, elapsed);
     if(levelState) levelState.wallElapsed = elapsed;
     if(countdownEl) countdownEl.classList.remove('show', 'wait', 'pick');
   } else {
     netRace.phase = 'countdown';
-    const startsIn = c.startsInMs != null ? Number(c.startsInMs) : 15000;
-    netRace.countdown = Math.max(0.6, startsIn / 1000);
-    netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
+    netRace.startedAt = 0;
+    /* Дедлайн берём абсолютный (startAtMs в часах релея) — тогда сборка сцены
+       трассы и задержка доставки не сдвигают старт этой станции. */
+    const deadline = compStartDeadline(c);
+    if(deadline > 0){
+      netRace.countdownEndsAt = deadline;
+      netRace.countdown = countdownFromDeadline(deadline, performance.now());
+    } else {
+      const startsIn = c.startsInMs != null ? Number(c.startsInMs) : 15000;
+      netRace.countdown = Math.max(0.6, startsIn / 1000);
+      netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
+    }
     netRace.cdSec = Math.max(0.1, Number(c.countdownMs || 5000) / 1000);
     netRace.camSec = Math.max(0, Number(c.pickMs || 10000) / 1000);
-    netRace.startedAt = 0;
     renderCountdown();
   }
   netRace.selfFailed = false;
@@ -7277,8 +7360,39 @@ function compBeginHeat(c, self){
   netRace.ready.clear();
   compStationLive(c, self);
 }
+/* Абсолютный дедлайн старта заезда в локальной шкале performance.now().
+   Сервер присылает startAtMs (свой Date.now), сдвиг часов релея уже посчитан,
+   поэтому у всех станций это один и тот же момент. 0 — если синхронизации
+   ещё нет или данные подозрительные: тогда работает старый относительный
+   отсчёт от момента получения. */
+function compStartDeadline(c){
+  if(!c) return 0;
+  const abs = Number(c.startAtMs) || 0;
+  if(!(abs > 0)) return 0;
+  const deadline = relayDeadlineAt(abs);
+  if(!(deadline > 0)) return 0;
+  const left = deadline - performance.now();
+  const maxWindow = (Number(c.pickMs) || 10000) + (Number(c.countdownMs) || 5000);
+  /* Больше окна подготовки старт быть не может — значит, замер часов битый. */
+  if(left > maxWindow + 5000) return 0;
+  return deadline;
+}
+/* Локальное performance.now, соответствующее серверному старту заезда. */
+function compLocalStart(c, elapsed){
+  const abs = Number(c && c.raceStartedAtMs) || 0;
+  const local = abs > 0 ? relayDeadlineAt(abs) : 0;
+  const now = performance.now();
+  if(local > 0 && local <= now) return local;
+  return now - Math.max(0, Number(elapsed) || 0) * 1000;
+}
 function compServerElapsed(c){
   if(!c) return 0;
+  /* При синхронизированных часах elapsed считается по абсолютному startedAt:
+     задержка доставки снимка уже не накапливается. */
+  const abs = Number(c.raceStartedAtMs) || 0;
+  if(abs > 0 && relayClock.ok){
+    return Math.max(0, (relayNowMs() - abs) / 1000);
+  }
   const base = Number(c.raceElapsed) || 0;
   const at = Number(netRoom.compAt) || performance.now();
   return elapsedFromServer(base, at, performance.now());
@@ -7295,7 +7409,7 @@ function compSyncRunningClock(c){
     netRace.phase = 'running';
     netRace.countdown = 0;
     netRace.countdownEndsAt = 0;
-    netRace.startedAt = performance.now() - elapsed * 1000;
+    netRace.startedAt = compLocalStart(c, elapsed);
     if(levelState) levelState.wallElapsed = elapsed;
     if(countdownEl) countdownEl.classList.remove('show', 'pick', 'wait');
   }
@@ -7577,8 +7691,16 @@ function compAdminOnState(c, self){
     netRace.active = true;
     netRace.phase = 'countdown';
     netRace.spectatorResultShown = true;
-    netRace.countdown = Math.max(0.6, (Number(c.startsInMs) || 15000) / 1000);
-    netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
+    /* Дедлайн абсолютный (часы релея), чтобы отсчёт на доске не откатывался
+       к «15 с» на каждом снимке и совпадал со станциями. */
+    const deadline = compStartDeadline(c);
+    if(deadline > 0){
+      netRace.countdownEndsAt = deadline;
+      netRace.countdown = countdownFromDeadline(deadline, performance.now());
+    } else {
+      netRace.countdown = Math.max(0.6, (Number(c.startsInMs) || 15000) / 1000);
+      netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
+    }
     netRace.cdSec = Math.max(0.1, (Number(c.countdownMs) || 5000) / 1000);
     netRace.camSec = Math.max(0, (Number(c.pickMs) || 10000) / 1000);
     renderCountdown();
@@ -7587,7 +7709,7 @@ function compAdminOnState(c, self){
     netRace.phase = 'running';
     netRace.spectatorResultShown = true;
     const elapsed = compServerElapsed(c);
-    if(!netRace.startedAt) netRace.startedAt = performance.now() - elapsed * 1000;
+    if(!netRace.startedAt) netRace.startedAt = compLocalStart(c, elapsed);
     if(countdownEl) countdownEl.classList.remove('show', 'pick', 'wait');
   } else {
     netRace.phase = 'done';
@@ -14595,6 +14717,9 @@ function maybeReportLevelValidation(){
       epoch: netRace.epoch,
       startedAt: Number(netRace.startedAt) || 0,
       elapsed: raceElapsedTime(),
+      /* Синхронизация часов релея: без неё старт считается от получения. */
+      clockOk: !!relayClock.ok,
+      clockRtt: Number(relayClock.rtt) || 0,
       lobby: netRoom.lobbyRooms.map((r) => ({ id: r.id, count: r.count, started: r.started })),
     }),
   };

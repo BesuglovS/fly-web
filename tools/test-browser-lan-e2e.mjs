@@ -159,6 +159,22 @@ try {
     throw new Error('epoch гонщиков не совпал: ' + hostRunning.epoch + ' / ' + guestRunning.epoch);
   }
 
+  /* Часы релея: без синхронизации дедлайн старта считался бы от момента
+     доставки сообщения, и станции стартовали бы в разное время. */
+  const hostClock = await a.waitFor(() => {
+    const s = flyDebugNet.snapshot();
+    return s.clockOk ? s : null;
+  }, 8000, 'host relay clock');
+  const guestClock = await b.waitFor(() => {
+    const s = flyDebugNet.snapshot();
+    return s.clockOk ? s : null;
+  }, 8000, 'guest relay clock');
+  if (!(hostClock.clockRtt >= 0 && hostClock.clockRtt < 2000)
+    || !(guestClock.clockRtt >= 0 && guestClock.clockRtt < 2000)) {
+    throw new Error('RTT замера часов слишком велик: '
+      + hostClock.clockRtt + ' / ' + guestClock.clockRtt);
+  }
+
   /* Ждём, пока серверное время выйдет за prestart, затем F5 гостя: он должен
      вернуться в ту же running-попытку, а не запустить новый отсчёт. */
   await a.waitFor(() => {

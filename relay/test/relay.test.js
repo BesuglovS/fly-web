@@ -265,3 +265,65 @@ test('watch-ссылка использует отдельный токен, а 
   const denied = await intruder.wait((m) => m.t === 'error');
   assert.equal(denied.code, 'comp_view_denied');
 });
+
+test('часы релея и общий дедлайн старта заезда', async (t) => {
+  const port = PORT + 1200;
+  const relay = await startRelay({ ADMIN_KEY: 'admin-clock', PORT: String(port) });
+  t.after(() => stopRelay(relay));
+
+  const admin = client(port);
+  const st1 = client(port);
+  const st2 = client(port);
+  t.after(() => { for (const c of [admin, st1, st2]) c.close(); });
+  await Promise.all([admin.open, st1.open, st2.open]);
+
+  /* Синхронизация часов: ответ содержит Date.now() сервера, эхо номера. */
+  admin.send({ t: 'clock', n: 7 });
+  const clock = await admin.wait((m) => m.t === 'clock');
+  assert.equal(clock.n, 7);
+  assert.ok(Math.abs(Number(clock.at) - Date.now()) < 5000, 'время сервера в мс');
+
+  admin.send({ t: 'hello', name: 'Admin', admin: 'admin-clock', compadmin: 1 });
+  await admin.wait((m) => m.t === 'hello');
+  admin.send({
+    t: 'comp_create',
+    title: 'Общий старт',
+    className: '7 А',
+    track: 'utt1',
+    format: 'heats',
+    students: [{ id: 11, name: 'Первый' }, { id: 12, name: 'Второй' }],
+    stations: ['R109-01', 'R109-02'],
+    roster: [{ id: 11, name: 'Первый' }, { id: 12, name: 'Второй' }],
+  });
+  const created = await admin.wait((m) => m.t === 'comp' && m.comp);
+  assert.equal(created.comp.phase, 'prep');
+  assert.equal(created.comp.startAtMs, 0, 'до старта дедлайна нет');
+
+  for (const [c, station] of [[st1, 'R109-01'], [st2, 'R109-02']]) {
+    c.send({ t: 'hello', name: station, station });
+    const hello = await c.wait((m) => m.t === 'hello');
+    assert.equal(hello.self.station, station, 'станция закрепилась за ПК');
+  }
+
+  /* Обе станции получили состав и попали на свои ПК. */
+  const ready = await admin.wait((m) => m.t === 'comp' && m.comp
+    && (m.comp.activeHeat || m.comp.currentHeat)
+    && (m.comp.activeHeat || m.comp.currentHeat).assignmentsReady);
+  assert.ok(ready, 'заезд готов к старту');
+
+  admin.drain();
+  admin.send({ t: 'comp_start' });
+  const countdown = await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'countdown');
+  const startAt = Number(countdown.comp.startAtMs);
+  assert.ok(startAt > Date.now(), 'дедлайн в будущем: ' + startAt);
+  assert.ok(startAt <= Date.now() + 16000, 'дедлайн не дальше окна подготовки');
+  assert.equal(countdown.comp.raceStartedAtMs, 0, 'гонка ещё не началась');
+  assert.ok(Number(countdown.comp.serverNow) > 0, 'сервер присылает своё время');
+  /* Остаток считается от дедлайна, а не от момента доставки. */
+  assert.ok(Math.abs(countdown.comp.startsInMs - (startAt - countdown.comp.serverNow)) < 50);
+  assert.ok(Math.abs(Number(countdown.comp.startsInMs) - 15000) < 2000, 'старт через ~15 с');
+
+  /* Станции тоже получают абсолютный дедлайн (общий старт). */
+  const stationSnap = await st1.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'countdown');
+  assert.equal(Number(stationSnap.comp.startAtMs), startAt);
+});

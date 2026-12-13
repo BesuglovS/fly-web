@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { compassTicks, activeRaceTime } from '../public/fpv-utils.js';
 import { escapeHtml, fmtSec, fmtTime } from '../public/ui-format.js';
-import { elapsedFromServer, countdownFromDeadline } from '../public/net-clock.js';
+import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from '../public/net-clock.js';
 
 let failed = 0;
 function check(name, fn) {
@@ -66,6 +66,38 @@ check('countdown не уходит в минус и не зависит от Dat
   assert.equal(countdownFromDeadline(2500, 1000), 1.5);
   assert.equal(countdownFromDeadline(2500, 3500), 0);
   assert.equal(countdownFromDeadline(0, 3500), 0);
+});
+
+check('сдвиг часов релея: остаётся замер с наименьшим RTT', () => {
+  const best = clockSkewSample(null, 1000, 1002, 500000);
+  assert.equal(best.rtt, 2);
+  /* Замер с большим RTT отбрасывается: односторонняя задержка делится пополам. */
+  const worse = clockSkewSample(best, 2000, 2100, 600000);
+  assert.equal(worse, best);
+  const better = clockSkewSample(best, 3000, 3001, 500000 + 2000);
+  assert.equal(better.rtt, 1);
+  /* Замер с мусором не обнуляет уже посчитанный сдвиг. */
+  assert.equal(clockSkewSample(better, 5000, 4000, 1), better);
+  assert.equal(clockSkewSample(null, 'bad', 4000, 500000), null);
+});
+
+check('общий старт: дедлайн одинаков при разной задержке доставки', () => {
+  /* Часы клиента и сервера совпадают; сервер отвечает своим Date.now(). */
+  const deadline = 5000;
+  /* Быстрый канал: 1 мс вверх, 1 мс вниз. */
+  const a = clockSkewSample(null, 1000, 1002, 1002);
+  const dlA = deadlineFromServer(deadline, a.skew);
+  /* Медленный и несимметричный канал: 4 мс вверх, 10 мс вниз. */
+  const b = clockSkewSample(null, 2000, 2015, 2005);
+  const dlB = deadlineFromServer(deadline, b.skew);
+  assert.ok(Math.abs(dlA - deadline) <= 2, 'быстрый канал: ' + dlA);
+  assert.ok(Math.abs(dlB - deadline) <= 3, 'медленный канал: ' + dlB);
+  /* Разброс между станциями — единицы мс, а не задержка доставки. */
+  assert.ok(Math.abs(dlA - dlB) <= 4, 'разброс старта: ' + Math.abs(dlA - dlB));
+
+  /* Без синхронизации (нет часов / битые данные) дедлайна нет. */
+  assert.equal(deadlineFromServer(deadline, NaN), 0);
+  assert.equal(deadlineFromServer(0, 0), 0);
 });
 
 if (failed) {

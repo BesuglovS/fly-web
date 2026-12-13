@@ -758,9 +758,11 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   перекодировка UTF-8→cp1251→UTF-8 (после неё страницы рекордов/рейтинга
   показывали нечитаемый текст). `deploy.ps1` запускает проверку сам и
   прерывает деплой при ошибке.
+- Результаты: `php tools/test-results.php` — DNF для отсутствующих в отчёте,
+  отклонение подделанного `fin`/`finishedAt` и защита `started`/`roster`.
 - CI: `.github/workflows/checks.yml` на push/PR запускает `node --check`,
   `check-levels`, `check-encoding`, `test-gates`, `php -l`, `test-rating`,
-  `test-signals` и `relay/npm test` (Ubuntu, Node 20, PHP 8.1).
+  `test-signals`, `test-results` и `relay/npm test` (Ubuntu, Node 20, PHP 8.1).
 - Релей: `cd relay && npm test` — `node --test` по `relay/test/`: очередь
   синхронизации (отклонённое событие не блокирует архив и не переотправляется),
   проверка одиночных рекордов (время/звёзды считаются на сервере) и живой

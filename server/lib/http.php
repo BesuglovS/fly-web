@@ -16,15 +16,16 @@ declare(strict_types=1);
 require_once __DIR__ . '/../auth-client/AuthClient.php';
 require_once __DIR__ . '/Db.php';
 
-/* Часовой пояс для фильтров по датам и разбивки purge. По умолчанию берём
-   системный (php.ini), а если задан FLY_TZ — переключаемся на школьный,
-   чтобы «с 10.12» означало местные сутки, а не UTC. */
+/* Часовой пояс для фильтров по датам и разбивки purge. По умолчанию —
+   школьный (Самара, UTC+4), иначе на UTC-сервере «с 10.12» отсекало бы
+   результаты с 00:00 до 04:00 местного времени. FLY_TZ переопределяет. */
 if (!defined('FLY_TZ_APPLIED')) {
     define('FLY_TZ_APPLIED', true);
     $flyTz = getenv('FLY_TZ');
-    if (is_string($flyTz) && trim($flyTz) !== '') {
-        @date_default_timezone_set(trim($flyTz));
+    if (!is_string($flyTz) || trim($flyTz) === '') {
+        $flyTz = 'Europe/Samara';
     }
+    @date_default_timezone_set(trim($flyTz));
 }
 
 const FLY_DEFAULT_MAX   = 4;                   // размер комнаты по умолчанию

@@ -49,10 +49,11 @@ jobs:
           echo "$out"
           if echo "$out" | grep -q 'Parse error'; then exit 1; fi
 
-      - name: Rating and signaling
+      - name: Rating, signaling and results
         run: |
           php tools/test-rating.php
           php tools/test-signals.php
+          php tools/test-results.php
 
       - name: Relay tests
         working-directory: relay

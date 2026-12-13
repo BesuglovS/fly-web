@@ -626,8 +626,10 @@ function flyRoomInfo(PDO $db, int $roomId): ?array
             $startedAtMs = $roundStart < 1000000000000 ? $roundStart * 1000 : $roundStart;
         }
     }
-    $raceElapsed = ($started && $startedAtMs > 0)
-        ? max(0.0, (microtime(true) * 1000 - $startedAtMs) / 1000) : 0.0;
+    $raceStartedAtMs = (int) ($params['raceStartedAt'] ?? 0);
+    $elapsedBaseMs = $raceStartedAtMs > 0 ? $raceStartedAtMs : $startedAtMs;
+    $raceElapsed = ($started && $elapsedBaseMs > 0)
+        ? max(0.0, (microtime(true) * 1000 - $elapsedBaseMs) / 1000) : 0.0;
     return [
         'id' => (int) $room['id'],
         'title' => (string) $room['title'],
@@ -639,6 +641,7 @@ function flyRoomInfo(PDO $db, int $roomId): ?array
         'host_name' => (string) ($hn->fetchColumn() ?: ''),
         'started' => $started,
         'startedAt' => $startedAtMs,
+        'raceStartedAt' => $raceStartedAtMs,
         'raceElapsed' => $raceElapsed,
         'max' => (int) $room['max'],
     ];
@@ -702,6 +705,11 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
     $params = json_decode((string) $room['params'], true);
     if (!is_array($params)) {
         $params = [];
+    }
+    /* Фактический GO: до него startedAt означает только начало подготовки
+       (выбор камеры + отсчёт), и reconnect не должен добавлять это время. */
+    if (!empty($room['started']) && array_key_exists('raceStartedAt', $control)) {
+        $params['raceStartedAt'] = $now * 1000;
     }
     $isTournament = !empty($params['tournament']) && is_array($params['tournament']);
     if (array_key_exists('mode', $control)) {
@@ -818,6 +826,9 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
         /* Абсолютный старт попытки нужен для reconnect, но берём только
            серверные часы: Date.now() школьного ПК может быть сдвинут. */
         $params['startedAt'] = $now * 1000;
+        if ($firstStart || $restarted || empty($params['raceStartedAt'])) {
+            $params['raceStartedAt'] = 0;
+        }
     }
     if ($started && ($firstStart || ($restarted && !$isTournament))) {
         $rosterStmt = $db->prepare(

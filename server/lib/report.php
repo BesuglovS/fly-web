@@ -224,7 +224,10 @@ function flyReportSubmit(PDO $db, int $userId, array $body, ?callable $classReso
         /* ─── строки отчёта ─── */
         $maxRaceTime = flyRaceMaxTime($track);
         $eventMode = ((string) ($params['mode'] ?? 'angle')) === 'acro' ? 'acro' : 'angle';
-        $startedAtMs = (int) ($params['startedAt'] ?? 0);
+        $startedAtMs = (int) ($params['raceStartedAt'] ?? 0);
+        if ($startedAtMs <= 0) {
+            $startedAtMs = (int) ($params['startedAt'] ?? 0);
+        }
         if ($isTournament && is_array($tournamentStateBefore)) {
             $roundStart = (int) ($tournamentStateBefore['startedAt'] ?? 0);
             if ($roundStart > 0) {

@@ -2458,6 +2458,35 @@ let relayRetryDelay = 1500;
 let relayRejoinRoomId = 0;
 let relayRejoinAttempts = 0;
 let relayRejoinPending = false;
+const RELAY_ROOM_KEY = 'fly-relay-room';
+function rememberRelayRoom(roomId){
+  relayRejoinRoomId = Number(roomId) || 0;
+  try{
+    if(relayRejoinRoomId){
+      sessionStorage.setItem(RELAY_ROOM_KEY, JSON.stringify({
+        roomId: relayRejoinRoomId, at: Date.now(),
+      }));
+    } else {
+      sessionStorage.removeItem(RELAY_ROOM_KEY);
+    }
+  }catch(_){}
+}
+function savedRelayRoom(){
+  if(relayRejoinRoomId) return relayRejoinRoomId;
+  try{
+    const raw = sessionStorage.getItem(RELAY_ROOM_KEY);
+    if(!raw) return 0;
+    const obj = JSON.parse(raw);
+    const id = Number(obj && obj.roomId) || 0;
+    const at = Number(obj && obj.at) || 0;
+    if(!id || !at || Date.now() - at > 6 * 3600 * 1000){
+      sessionStorage.removeItem(RELAY_ROOM_KEY);
+      return 0;
+    }
+    relayRejoinRoomId = id;
+    return id;
+  }catch(_){ return 0; }
+}
 function scheduleRelayReconnect(){
   if(relayRetryTimer) return;
   const shown = Math.max(1, Math.round(relayRetryDelay/1000));
@@ -2475,18 +2504,20 @@ function relaySend(obj){
 /* Автовход в открытую комнату с наблюдателем при переходе с сайта
    (?lan&pair=1 или ?lan&director=1). */
 function relayRejoinTry(){
-  if(!relayHelloSeen || netRoom.active || !relayReady || !relayRejoinRoomId) return false;
+  if(!relayHelloSeen || netRoom.active || !relayReady) return false;
   if(NET_AUTO_COMP) return false;   // у станции/доски свой comp lifecycle
+  const roomId = savedRelayRoom();
+  if(!roomId) return false;
   if(relayRejoinPending) return true;
   if(relayRejoinAttempts >= 3){
-    relayRejoinRoomId = 0;
+    rememberRelayRoom(0);
     netSetStatus('⚠ Не удалось вернуться в комнату — возможно, она закрыта', false);
     return false;
   }
   relayRejoinAttempts += 1;
   relayRejoinPending = true;
   netSetStatus('⟳ Восстанавливаем сетевую игру…', true);
-  relaySend({ t:'join', roomId: relayRejoinRoomId });
+  relaySend({ t:'join', roomId });
   return true;
 }
 function relayAutoPairTry(){
@@ -2566,7 +2597,7 @@ function relayConnect(addr){
   // Переключение на другой релей: уходим из комнаты, закрываем старое соединение.
   if(netRoom.active){
     if(target !== relayTarget){
-      relayRejoinRoomId = 0;
+      rememberRelayRoom(0);
       relayRejoinAttempts = 0;
       relayRejoinPending = false;
     }
@@ -2697,7 +2728,7 @@ function relayOnMessage(data){
     }
     if(m.code === 'room_closed'){
       const wasRace = netRace.active;
-      relayRejoinRoomId = 0;
+      rememberRelayRoom(0);
       relayRejoinAttempts = 0;
       stopNet();
       netSetStatus('⚠ ' + (m.message || 'Игра закрыта'), false);
@@ -2738,6 +2769,7 @@ function relayEnter(m){
   relayRejoinAttempts = 0;
   relayRejoinPending = false;
   netRoom.id = m.room ? Number(m.room.id) : 0;
+  if(netRoom.id) rememberRelayRoom(netRoom.id);
   netRoom.selfId = Number(m.self.id);
   netRoom.selfSlot = Number(m.self.slot) || 0;
   netRoom.selfName = m.self.name;
@@ -4335,7 +4367,7 @@ async function netLoadIce(){
 
 async function netLeave(){
   stopLobbyPolling();
-  relayRejoinRoomId = 0;
+  rememberRelayRoom(0);
   relayRejoinAttempts = 0;
   relayRejoinPending = false;
   stopNet();
@@ -4496,6 +4528,12 @@ function hostControl(patch){
       info.startedAt = Date.now();
       patch.startedAt = info.startedAt;
     }
+  }
+  if('raceStartedAt' in patch){
+    info.raceStartedAt = Date.now();
+    info.raceElapsed = 0;
+    netRoom.infoAt = performance.now();
+    patch.raceStartedAt = info.raceStartedAt;
   }
   if('tournamentPhase' in patch || 'tournamentRound' in patch){
     info.params = info.params || {};
@@ -4786,14 +4824,17 @@ function netRaceResume(info){
   if(!netRoom.active || !info || !info.started) return false;
   /* raceElapsed посчитан сервером; абсолютный startedAt оставляем только
      для совместимости со старым релеем (часы ПК могут быть сдвинуты). */
-  let elapsed = netInfoElapsedNow(info);
-  if(!(elapsed > 0)){
+  let serverElapsed = netInfoElapsedNow(info);
+  if(!(serverElapsed > 0)){
     const startedAt = Number(info.startedAt || (info.params && info.params.startedAt)) || 0;
     if(!(startedAt > 0)) return false;
-    elapsed = Math.max(0, (Date.now() - startedAt) / 1000);
+    serverElapsed = Math.max(0, (Date.now() - startedAt) / 1000);
   }
   const raceId = netInfoRaceId(info);
   const prestart = raceId ? 14.2 : 9.2;
+  const hasRaceStartedAt = Number(info.raceStartedAt) > 0;
+  const countdownLeft = hasRaceStartedAt ? 0 : Math.max(0, prestart - serverElapsed);
+  const elapsed = hasRaceStartedAt ? serverElapsed : Math.max(0, serverElapsed - prestart);
   /* Комната после финиша остаётся started=true до явного рестарта хоста.
      Поздний участник не должен «войти в старый заезд» и мгновенно получить
      «Время вышло»: показываем ожидание следующего запуска. */
@@ -4827,7 +4868,7 @@ function netRaceResume(info){
   netRace.lastResetEpoch = netRace.epoch;
   netRace.reportedKey = '';
   netRace.spectatorResultShown = false;
-  if(elapsed >= prestart){
+  if(countdownLeft <= 0.01){
     netRace.phase = 'running';
     netRace.countdown = 0;
     netRace.countdownEndsAt = 0;
@@ -4837,7 +4878,7 @@ function netRaceResume(info){
     if(countdownEl) countdownEl.classList.remove('show', 'wait', 'pick');
   } else {
     netRace.phase = 'countdown';
-    netRace.countdown = Math.max(0.6, prestart - elapsed);
+    netRace.countdown = Math.max(0.6, countdownLeft);
     netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
     netRace.cdSec = netRace.countdown;
     netRace.camSec = 0;
@@ -14536,6 +14577,27 @@ function maybeReportLevelValidation(){
   /* Дымовой прогон старта соревнования без реальной комнаты/WS. */
   window.flyDebugCompBegin = compBeginHeat;
   window.flyDebugRace = netRace;
+  window.flyDebugNet = {
+    connect: () => { if(NET_RELAY) relayConnect(); },
+    create: netCreate,
+    quick: netQuick,
+    start: hostStart,
+    send: () => netRaceSendState(true),
+    snapshot: () => ({
+      relayReady,
+      active: netRoom.active,
+      roomId: Number(netRoom.id) || 0,
+      hostId: Number(netRoom.info && netRoom.info.host_user_id) || 0,
+      selfId: Number(netRoom.selfId) || 0,
+      peers: [...netRoom.peers.values()].map((p) => ({ id: p.userId, open: !!p.open })),
+      phase: netRace.phase,
+      raceActive: !!netRace.active,
+      epoch: netRace.epoch,
+      startedAt: Number(netRace.startedAt) || 0,
+      elapsed: raceElapsedTime(),
+      lobby: netRoom.lobbyRooms.map((r) => ({ id: r.id, count: r.count, started: r.started })),
+    }),
+  };
   reportLevelValidation();
 }
 
@@ -15659,6 +15721,9 @@ function animate(){
         netRace.startedAt = netRace.countdownEndsAt > 0
           ? netRace.countdownEndsAt : performance.now();
         netRace.countdownEndsAt = 0;
+        /* Фактический старт гонки (после отсчёта) — только теперь. Серверный
+           timestamp нужен reconnect-у, чтобы не включать камеру/отсчёт. */
+        if(netRaceIsHost() && !netIsComp()) hostControl({ raceStartedAt: Date.now() });
         renderCountdown();
         netRaceSendState(true);
         if(netRaceIsHost() && !netIsComp()){

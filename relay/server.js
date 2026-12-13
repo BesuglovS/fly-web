@@ -3039,8 +3039,9 @@ function roomInfo(room) {
     host_name: host ? host.name : '',
     started: room.started,
     startedAt: Number(room.startedAt) || 0,
-    raceElapsed: room.started && room.startedAt
-      ? Math.max(0, (Date.now() - Number(room.startedAt)) / 1000)
+    raceStartedAt: Number(room.raceStartedAt) || 0,
+    raceElapsed: room.started && (room.raceStartedAt || room.startedAt)
+      ? Math.max(0, (Date.now() - Number(room.raceStartedAt || room.startedAt)) / 1000)
       : 0,
     max: room.max,
   };
@@ -3284,6 +3285,7 @@ function applyControl(room, client, ctrl) {
     if (next && !room.started) {
       room.started = true;
       room.startedAt = Date.now();
+      room.raceStartedAt = 0;
       room.startRoster = [];
     } else if (!next && room.started) {
       room.started = true;
@@ -3294,7 +3296,10 @@ function applyControl(room, client, ctrl) {
        стартовый состав. Иначе ушедший B навсегда оставался DNF, а новый C
        отбрасывался из отчёта. */
     const restarted = next && !!ctrl.startedAt && Number(room.startedAt) > 0;
-    if (restarted) room.startedAt = Date.now();
+    if (restarted) {
+      room.startedAt = Date.now();
+      room.raceStartedAt = 0;
+    }
     if (next && (restarted || !room.startRoster || !room.startRoster.length)) {
       room.startRoster = [...room.members.values()].map((c) => ({
         user_id: Number(c.id),
@@ -3303,6 +3308,9 @@ function applyControl(room, client, ctrl) {
       }));
     }
   }
+  /* GO/отсчёт закончился: таймер заезда начинается здесь, а не с момента
+     открытия камеры/подготовки. */
+  if ('raceStartedAt' in ctrl && room.started) room.raceStartedAt = Date.now();
   if ('title' in ctrl) { const t = sanitizeName(ctrl.title, 60); if (t) room.title = t; }
   if ('max' in ctrl && !room.pair && !room.director) {
     const m = sanitizeMax(ctrl.max, client.isAdmin);
@@ -3318,7 +3326,8 @@ function netResultRows(room, msg) {
   const racers = roster.filter((p) => p.role !== 'spectator' && Number(p.user_id) > 0);
   if (racers.length < 2) return [];
   const raw = new Map();
-  const elapsed = Math.max(0, (Date.now() - Number(room.startedAt)) / 1000);
+  const elapsedBase = Number(room.raceStartedAt) || Number(room.startedAt);
+  const elapsed = Math.max(0, (Date.now() - elapsedBase) / 1000);
   for (const r of (Array.isArray(msg.rows) ? msg.rows : [])) {
     const uid = Number(r && r.user_id) || 0;
     if (!racers.some((p) => Number(p.user_id) === uid) || raw.has(uid)) continue;
@@ -3810,6 +3819,7 @@ wss.on('connection', (ws, req) => {
         /* «Старт» и «сброс» задаёт только хозяин комнаты: иначе любой гонщик
            мог сбросить чужой заезд или запустить отсчёт всем. */
         if ((msg.t === 'go' || msg.t === 'reset') && room.hostId !== client.id) break;
+        if (msg.t === 'reset') room.raceStartedAt = 0;
         /* Поля собираем по allow-list, а не пересылаем всё тело клиента. */
         const out = { t: msg.t, id: client.id };
         if (typeof msg.epoch === 'string') out.epoch = msg.epoch.slice(0, 80);

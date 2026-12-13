@@ -36,6 +36,7 @@ jobs:
           node --check tools/test-gates.mjs
           node --check tools/test-client-logic.mjs
           node --check tools/test-browser-smoke.mjs
+          node --check tools/test-browser-lan-e2e.mjs
 
       - name: Levels, encoding, gates
         run: |
@@ -76,6 +77,9 @@ jobs:
       # Живые тесты сами создают временный FLY_DATA_DIR и отключают sync.
       - name: Browser smoke (app boot + competition start)
         run: node tools/test-browser-smoke.mjs
+
+      - name: LAN browser E2E (create/join/start/reconnect)
+        run: node tools/test-browser-lan-e2e.mjs
 
       - name: Relay tests
         working-directory: relay

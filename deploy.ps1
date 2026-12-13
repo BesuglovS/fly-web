@@ -427,6 +427,7 @@ function Invoke-Preflight {
     @{ label = 'зачёт ворот';                args = @((Join-Path $PSScriptRoot 'tools\test-gates.mjs')) },
     @{ label = 'клиентская логика';          args = @((Join-Path $PSScriptRoot 'tools\test-client-logic.mjs')) },
     @{ label = 'браузерный smoke';           args = @((Join-Path $PSScriptRoot 'tools\test-browser-smoke.mjs')) },
+    @{ label = 'LAN browser E2E';            args = @((Join-Path $PSScriptRoot 'tools\test-browser-lan-e2e.mjs')) },
     @{ label = 'манифест fly-relay.zip';     args = @((Join-Path $PSScriptRoot 'tools\check-relay-zip.mjs')); optional = [bool]$SkipRelayZipCheck }
   )
 

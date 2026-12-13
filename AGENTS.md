@@ -785,6 +785,10 @@ Git и деплой независимы: `push` обновляет GitHub, пр
 - Браузерный smoke: `node tools/test-browser-smoke.mjs` — запускает временный
   релей и headless Chrome, проверяет загрузку уровня и `compBeginHeat()`.
   Без установленного Chrome тест пропускается; путь можно задать `CHROME_BIN`.
+- LAN E2E: `node tools/test-browser-lan-e2e.mjs` — два Chrome-клиента через
+  временный релей: create/join, общий старт, сверка epoch/time, reload гостя
+  и возврат в ту же running-попытку (room ID хранится в sessionStorage,
+  reconnect использует серверный `raceStartedAt`).
 - Нагрузка доски рекордов (вручную, не CI): `php tools/bench-records.php
   [events] [per]` — временная БД, время и peak memory для `flyResultsRecords()`.
 - `relay/supervisor.js` запускается через `npm start` и перезапускает

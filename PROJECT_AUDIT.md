@@ -655,8 +655,13 @@ participants: { state, result, disconnectedAt, rebindUntil }
   загрузку уровня и старт соревнования);
 - supervisor релея перезапускает упавший `server.js`; deploy проверяет, что
   переехали все top-level файлы staged-релиза, а не только 4 контрольных;
-- серверный `raceElapsed` и `net-clock.js` убрали зависимость заезда от
-  `Date.now()` школьного ПК; roster пересобирается на рестарте комнаты;
+- серверный `raceElapsed`/`raceStartedAt` и `net-clock.js` убрали зависимость
+  заезда от `Date.now()` школьного ПК, а reconnect не добавляет время выбора
+  камеры/отсчёта; roster пересобирается на рестарте комнаты;
+- LAN browser E2E (`tools/test-browser-lan-e2e.mjs`) проверяет два реальных
+  Chrome-клиента, create/join/start, совпадение epoch, обмен состоянием и
+  возврат гостя после F5 в ту же running-попытку; ID комнаты теперь переживает
+  reload в sessionStorage;
 - исторические дубли рейтинговых комнат обрабатывает
   `POST /api/results/dedupe.php` (dry-run + `confirm:"DEDUPE"`);
 - добавлен ручной замер `php tools/bench-records.php [events] [per]`.

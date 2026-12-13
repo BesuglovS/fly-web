@@ -749,7 +749,7 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   до regex-location расширений (иначе `/.git/x.js` отдавался бы как статика),
   `/.well-known/` пропускается для ACME. `server_tokens off`.
 
-## 🧪 Проверки (тесты релея + скрипты; CI нет)
+## 🧪 Проверки (тесты релея + скрипты; CI — GitHub Actions)
 
 - Локально: `node --check public\app.js` и `public\records.js`, проверка
   `relay\results.js` (`node --check`), осмотр `style.css`-скобки,
@@ -758,6 +758,9 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   перекодировка UTF-8→cp1251→UTF-8 (после неё страницы рекордов/рейтинга
   показывали нечитаемый текст). `deploy.ps1` запускает проверку сам и
   прерывает деплой при ошибке.
+- CI: `.github/workflows/checks.yml` на push/PR запускает `node --check`,
+  `check-levels`, `check-encoding`, `test-gates`, `php -l`, `test-rating`,
+  `test-signals` и `relay/npm test` (Ubuntu, Node 20, PHP 8.1).
 - Релей: `cd relay && npm test` — `node --test` по `relay/test/`: очередь
   синхронизации (отклонённое событие не блокирует архив и не переотправляется),
   проверка одиночных рекордов (время/звёзды считаются на сервере) и живой

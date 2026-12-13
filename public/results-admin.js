@@ -58,16 +58,18 @@ import { escapeHtml, fmtTime } from './ui-format.js';
     elAuth.hidden = true;
   }
 
-  function fillSelect(el, values, allLabel){
+  function fillSelect(el, values, allLabel, labelFn){
     const cur = el.value;
+    const label = (v) => (labelFn ? labelFn(v) : v);
     el.innerHTML = '<option value="">' + allLabel + '</option>' +
-      values.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(v) + '</option>').join('');
+      values.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(label(v)) + '</option>').join('');
     if(values.indexOf(cur) >= 0) el.value = cur;
   }
   function applyFacets(facets){
     if(!facets) return;
     fillSelect(elClass, facets.classes || [], 'Все классы');
-    fillSelect(elTrack, facets.tracks || [], 'Все трассы');
+    /* В списке — человеческие названия трасс, а не сырые utt1/city17. */
+    fillSelect(elTrack, facets.tracks || [], 'Все трассы', trackName);
   }
 
   function buildQuery(){
@@ -118,7 +120,8 @@ import { escapeHtml, fmtTime } from './ui-format.js';
             '<div class="adm-badges">' + badges + '</div></div>' +
           '<div class="adm-event-meta">' + escapeHtml(fmtTime(e.finished_at)) + '</div>' +
         '</div>' +
-        '<div class="res-table-wrap"><table class="adm-table">' +
+        '<div class="res-table-wrap" tabindex="0" role="region" aria-label="Таблица истории заездов">' +
+        '<table class="adm-table">' +
           '<thead><tr><th>#</th><th>Участник</th><th>Результат</th><th>Очки</th>' +
             '<th class="hide-sm">Было</th><th>Стало</th><th>Δ</th></tr></thead>' +
           '<tbody>' + rowsHtml + '</tbody>' +

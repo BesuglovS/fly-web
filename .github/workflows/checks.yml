@@ -1,0 +1,61 @@
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: JS syntax
+        run: |
+          node --check public/app.js
+          node --check public/records.js
+          node --check public/results.js
+          node --check public/results-admin.js
+          node --check public/station.js
+          node --check public/tracks.js
+          node --check public/ui-format.js
+          node --check relay/server.js
+          node --check relay/results.js
+          node --check relay/purge-old-results.js
+          node --check tools/check-levels.mjs
+          node --check tools/check-encoding.mjs
+          node --check tools/test-gates.mjs
+
+      - name: Levels, encoding, gates
+        run: |
+          node tools/check-levels.mjs
+          node tools/check-encoding.mjs
+          node tools/test-gates.mjs
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          extensions: pdo_sqlite, mbstring
+          coverage: none
+
+      - name: PHP syntax
+        run: |
+          out=$(find server public/api -name '*.php' -print0 | xargs -0 -n1 php -l)
+          echo "$out"
+          if echo "$out" | grep -q 'Parse error'; then exit 1; fi
+
+      - name: Rating and signaling
+        run: |
+          php tools/test-rating.php
+          php tools/test-signals.php
+
+      - name: Relay tests
+        working-directory: relay
+        run: |
+          npm ci
+          npm test

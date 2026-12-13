@@ -42,6 +42,7 @@ h1{margin:6px 0 4px;font-size:34px;line-height:1.1}
 .res-card-head h2{margin:0;font-size:16px;color:var(--accent)}
 .res-muted{color:var(--muted);font-size:11.5px}
 .res-table-wrap{overflow:auto}
+.res-table-wrap:focus-visible{outline:2px solid var(--accent,#5cd6ff);outline-offset:2px}
 .res-table{width:100%;border-collapse:collapse;font-size:13px;min-width:760px}
 .res-table th{position:sticky;top:0;background:#0b1622;color:var(--muted);font-size:11px;
   text-align:left;letter-spacing:.4px;font-weight:700;padding:10px 12px;border-bottom:1px solid var(--line2)}

@@ -17,7 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = process.argv[2] ? resolve(process.argv[2]) : resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const TEXT_EXT = /\.(html|css|js|mjs|php|md|json|ps1|conf|txt|svg)$/i;
+const TEXT_EXT = /\.(html|css|js|mjs|php|md|json|ps1|conf|txt|svg|ya?ml)$/i;
 const SKIP_DIR = new Set(['.git', 'node_modules', 'data', 'dist']);
 const SKIP_FILE = /^(three\.module\.min\.js|package-lock\.json|fly-relay\.zip)$/;
 

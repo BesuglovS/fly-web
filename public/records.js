@@ -1,6 +1,6 @@
 'use strict';
 
-import { trackName } from './tracks.js';
+import { trackName, TRACK_IDS } from './tracks.js';
 import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
 
 (function(){
@@ -26,6 +26,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
   let meId = 0;
   let loadSeq = 0;        // защита от ответов не по порядку
   let localApi = null;    // null — не знаем, true/false — есть ли API релея
+  let pendingClass = '';  // класс из URL до того, как пришли фасеты
 
   const KIND_NAMES = { solo: 'одиночный', training: 'тренировка', rated: 'рейтинг' };
 
@@ -94,11 +95,19 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
   }
 
   function fillClassSelect(values){
-    const cur = elClass.value;
+    const cur = elClass.value || pendingClass;
     elClass.innerHTML = '<option value="">Все классы</option>' +
       values.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(v) + '</option>').join('') +
       '<option value="__none__">Без класса</option>';
-    if(values.indexOf(cur) >= 0 || cur === '__none__') elClass.value = cur;
+    /* Класса из URL может не быть в фасетах (по нему нет результатов) —
+       добавляем option, чтобы фильтр не терялся. */
+    if(cur && cur !== '__none__' && values.indexOf(cur) < 0){
+      const opt = document.createElement('option');
+      opt.value = cur;
+      opt.textContent = cur;
+      elClass.appendChild(opt);
+    }
+    if(cur) elClass.value = cur;
   }
   function fillTrackSelect(values){
     const cur = elTrack.value;
@@ -108,8 +117,9 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
   }
   function applyFacets(facets){
     if(!facets) return;
-    fillTrackSelect(facets.tracks || []);
+    fillTrackSelect(facets.tracks || TRACK_IDS);
     fillClassSelect(facets.classes || []);
+    pendingClass = '';
   }
 
   function buildQuery(){
@@ -118,11 +128,37 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
     if(elTrack.value) p.set('track', elTrack.value);
     if(elMode.value) p.set('mode', elMode.value);
     if(elClass.value) p.set('class', elClass.value);
+    else if(pendingClass) p.set('class', pendingClass);
     if(elFrom.value) p.set('from', elFrom.value);
     if(elTo.value) p.set('to', elTo.value);
     if(elQ.value.trim()) p.set('q', elQ.value.trim());
     p.set('per', elPer.value || '10');
     return p.toString();
+  }
+
+  /* Фильтры в URL: ссылку можно передать коллеге, а после входа через
+     портал (redirect=location.href) они не теряются. */
+  function readUrl(){
+    const p = new URLSearchParams(location.search);
+    fillTrackSelect(TRACK_IDS);
+    const set = (el, name) => { if(p.has(name)) el.value = p.get(name); };
+    set(elKind, 'kind');
+    set(elMode, 'mode');
+    set(elFrom, 'from');
+    set(elTo, 'to');
+    set(elQ, 'q');
+    set(elPer, 'per');
+    const track = p.get('track') || '';
+    if(track) elTrack.value = track;
+    pendingClass = p.get('class') || '';
+  }
+  function syncUrl(){
+    const qs = buildQuery();
+    const next = location.pathname + (qs ? '?' + qs : '') + (location.hash || '');
+    const cur = location.pathname + location.search + (location.hash || '');
+    if(next !== cur){
+      try{ history.replaceState(null, '', next); }catch(_){}
+    }
   }
 
   function kindBadge(kind){
@@ -180,7 +216,8 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
           '<div class="rec-group-meta">Рекорд: <b>' + fmtSec(g.record) + '</b> · участников: ' +
             Number(g.total || 0) + shown + '</div>' +
         '</div>' +
-        '<div class="res-table-wrap"><table class="rec-table">' +
+        '<div class="res-table-wrap" tabindex="0" role="region" aria-label="Таблица рекордов">' +
+        '<table class="rec-table">' +
           '<thead><tr><th>#</th><th>Время</th><th>Пилот</th>' +
             '<th class="hide-sm">Класс</th><th>Тип</th><th class="hide-sm">Дата</th></tr></thead>' +
           '<tbody>' + rowsHtml + '</tbody>' +
@@ -203,6 +240,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
       applyFacets(data.facets);
       renderSummary(data);
       renderBoard(data.groups || []);
+      syncUrl();
       if(res.local){
         elStatus.hidden = false;
         elStatus.className = 'res-note res-status';
@@ -233,6 +271,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
     elTrack.value = '';
     elMode.value = '';
     elClass.value = '';
+    pendingClass = '';
     elFrom.value = '';
     elTo.value = '';
     elQ.value = '';
@@ -241,6 +280,9 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
   });
   elRefresh.addEventListener('click', load);
   elPer.addEventListener('change', load);
+  /* Ручной выбор класса отменяет «ожидающий» класс из URL. */
+  elClass.addEventListener('change', () => { pendingClass = ''; });
 
+  readUrl();
   load();
 })();

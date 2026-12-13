@@ -31,8 +31,8 @@
       <a id="recLogin" href="#" rel="noopener">Войти через портал</a>
       <span>или откройте страницу на релее, где локальный архив доступен без входа.</span>
     </div>
-    <div id="recError" class="res-note res-error" hidden></div>
-    <div id="recStatus" class="res-note" hidden></div>
+    <div id="recError" class="res-note res-error" role="alert" hidden></div>
+    <div id="recStatus" class="res-note" role="status" aria-live="polite" hidden></div>
 
     <form id="recFilters" class="adm-filters">
       <label>Тип<select id="fKind">
@@ -64,7 +64,7 @@
       </div>
     </form>
 
-    <div id="recSummary" class="adm-summary"></div>
+    <div id="recSummary" class="adm-summary" role="status" aria-live="polite"></div>
     <div id="recBoard" class="rec-board"></div>
 
     <p class="rec-help">Одиночный результат сохраняется автоматически после финиша трассы, если вы вошли

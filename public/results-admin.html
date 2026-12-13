@@ -29,7 +29,7 @@
       <a id="histLogin" href="#" rel="noopener">Войти через портал</a>
       <span>Страница доступна только администратору auth-web.</span>
     </div>
-    <div id="histError" class="res-note res-error" hidden></div>
+    <div id="histError" class="res-note res-error" role="alert" hidden></div>
 
     <form id="histFilters" class="adm-filters">
       <label>Класс<select id="fClass"><option value="">Все классы</option></select></label>
@@ -58,7 +58,7 @@
       </div>
     </form>
 
-    <div id="histSummary" class="adm-summary"></div>
+    <div id="histSummary" class="adm-summary" role="status" aria-live="polite"></div>
     <div id="histList" class="res-history adm-history"></div>
     <div id="histPager" class="adm-pager"></div>
   </main>

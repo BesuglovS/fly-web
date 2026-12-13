@@ -285,7 +285,9 @@
      не редактировать, не заменять на CDN.
    - `tracks.js` — **единый реестр трасс** (`TRACKS`: ID → название) для
      `app.js` (`NET_RACE_NAMES`) и страниц рейтинга/рекордов; `ui-format.js` —
-     общие `escapeHtml`/`fmtTime`/`fmtDate`/`fmtSec`. Это ES-модули, поэтому
+     общие `escapeHtml`/`fmtTime`/`fmtDate`/`fmtSec`; `fpv-utils.js` и
+     `net-clock.js` — чистые расчёты компаса/серверного времени (тестируются
+     без браузера). Это ES-модули, поэтому
      `records.js`, `results.js`, `results-admin.js` подключаются как
      `<script type="module">` и импортируют их; `tracks.js` сверяется с
      `LEVELS` в `tools/check-levels.mjs`.
@@ -345,6 +347,7 @@
 ```
 public/                 # webroot (см. правило 1); api/signal/*.php — фронт-контроллеры
 relay/                  # LAN-релей (Node+ws): статика + WebSocket /ws, звезда O(N).
+                        # supervisor.js перезапускает server.js после сбоя (npm start).
                         # НЕ деплоится на прод — запускается на машине в локальной сети.
 server/                 # PHP-бэкенд сигналинга (деплой → ../app, ВНЕ webroot):
                         # auth-client/AuthClient.php, lib/Db.php+http.php,
@@ -352,9 +355,10 @@ server/                 # PHP-бэкенд сигналинга (деплой �
 fly.nayanovaacademy.ru  # nginx-конфиг: 80→301; wildcard cert.pem/key.pem;
                         # location ~ ^/api/.*\.php$ → php8.1-fpm; прочий .php → 404;
                         # security-набор продублирован в каждом location с add_header
-deploy.ps1              # public/ → webroot, server/ → app/; см. «Команды»
+deploy.ps1              # public/ → webroot, server/ → app/; staging + swap, см. «Команды»
 tools/                  # офлайн-проверки без сборки: check-levels.mjs,
-                        # test-gates.mjs, test-rating.php, test-signals.php;
+                        # check-relay-zip.mjs (манифест ZIP), test-gates.mjs,
+                        # test-rating.php, test-signals.php;
                         # build-relay-zip.ps1 — сборка/проверка public/fly-relay.zip
 .env / .env.example     # DEPLOY_SSH_HOST/PORT/USER/KEY/DEPLOY_REMOTE_PATH
 .git/                   # репозиторий: origin = github.com/BesuglovS/fly-web, ветка main
@@ -379,16 +383,21 @@ git status -sb          # что изменено / насколько отст�
 git add -A; git commit -m "…"   # фиксируем правки
 git push origin main    # отправить в github.com/BesuglovS/fly-web
 
+.\deploy.ps1 -SelfTest  # проверить аргументы ssh -p / scp -P (без сети)
+.\deploy.ps1 -CheckOnly # только preflight (syntax, encoding, levels, gates, ZIP)
 .\deploy.ps1 -DryRun    # просмотр команд
-.\deploy.ps1            # деплой: tar public/ | ssh rm -rf + mkdir + untar;
-                        # (перед упаковкой предупреждает, если fly-relay.zip устарел)
+.\deploy.ps1            # preflight (syntax, encoding, levels, gates, ZIP);
+                        # tar public/ | ssh → распаковка в .deploy-new, проверка,
+                        # бэкап в .deploy-prev и swap (mv); так же server/ → ../app;
                         # затем scp nginx-конфиг → /tmp;
                         # ssh sudo deploy-nginx.sh fly.nayanovaacademy.ru;
                         # smoke-check: / → 200, /app.js → 200, /three.module.min.js → 200,
-                        # /fly-relay.zip → 200, /api/results/records.php → 401 (без входа)
+                        # /fly-relay.zip → 200, /api/results/records.php → 401 (без входа);
+                        # при неверном коде — exit 1 и восстановление .deploy-prev
 
 .\tools\build-relay-zip.ps1         # пересобрать public/fly-relay.zip из текущего дерева
 .\tools\build-relay-zip.ps1 -Check  # проверить, не устарел ли архив (код 1 — устарел)
+node tools\check-relay-zip.mjs      # та же проверка в CI/Linux: манифест + SHA256
 ```
 
 Билда нет: контент — готовая статика; правки в `public/` сразу уходят в прод.
@@ -720,10 +729,15 @@ Git и деплой независимы: `push` обновляет GitHub, пр
    количество событий/строк/solo до `before` и разбивку по дням; для удаления
    нужен `confirm: "PURGE"`; при применении удаляет
    `race_events`/`race_rows` с `finished_at < before` и `solo_records` с
-   `best_at < before`, затем полностью пересчитывает Elo. Граница также
-   пишется в `data/results_min_ts` (или `FLY_RESULTS_MIN_TS`), и `ingest.php`
-   больше не принимает события старше неё — старый архив релея не вернёт
-   удалённые записи при повторной синхронизации. На самом релее разово:
+   `best_at < before`, затем полностью пересчитывает Elo. Граница хранится
+   в SQLite `settings` и обновляется в той же транзакции; legacy
+   `data/results_min_ts`/`FLY_RESULTS_MIN_TS` учитываются как дополнительные
+   минимумы (понизить действующую границу нельзя), поэтому старый архив
+   релея не вернёт удалённые записи при повторной синхронизации. Исторические
+   дубли рейтинговых сетевых комнат (до транзакционного report) обслуживаются
+   `POST /api/results/dedupe.php` по sync-токену: `{dry_run:true}` показывает
+   план, применение требует `confirm:"DEDUPE"`; остаётся самое раннее событие
+   комнаты, затем Elo пересчитывается. На самом релее разово:
    `node relay/purge-old-results.js [cutoff]` — чистит `results.json`/solo,
    пересобирает рейтинг и пишет `relay/data/min_finished_at` (мс); `addEvent`
    не принимает события старше этой границы.
@@ -762,14 +776,29 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   отклонение подделанного `fin`/`finishedAt` и защита `started`/`roster`.
 - Доска рекордов: `php tools/test-records.php` — слияние solo/comp, приоритет
   рейтинга при равном времени, попытки, фильтры и `per`.
+- Отчёт/миграции/purge: `php tools/test-report.php`,
+  `php tools/test-maintenance.php`, `php tools/test-migration.php` — атомарный
+  параллельный report, инвариант done/failed, порядок турнирных раундов,
+  строгие даты, solo-upsert, граница ingest в `settings`, миграции v6/v8→v9.
+- Клиентская логика: `node tools/test-client-logic.mjs` — компас FPV на
+  дробном курсе, активное гоночное время и форматтеры без браузера.
+- Браузерный smoke: `node tools/test-browser-smoke.mjs` — запускает временный
+  релей и headless Chrome, проверяет загрузку уровня и `compBeginHeat()`.
+  Без установленного Chrome тест пропускается; путь можно задать `CHROME_BIN`.
+- Нагрузка доски рекордов (вручную, не CI): `php tools/bench-records.php
+  [events] [per]` — временная БД, время и peak memory для `flyResultsRecords()`.
+- `relay/supervisor.js` запускается через `npm start` и перезапускает
+  `server.js` после аварийного выхода; `npm run start:server` — без supervisor.
 - CI: `.github/workflows/checks.yml` на push/PR запускает `node --check`,
-  `check-levels`, `check-encoding`, `test-gates`, `php -l`, `test-rating`,
-  `test-signals`, `test-results`, `test-records` и `relay/npm test`
-  (Ubuntu, Node 20, PHP 8.1).
+  `check-levels`, `check-encoding`, `test-gates`, `test-client-logic`,
+  `php -l`, `test-rating`, `test-signals`, `test-results`, `test-records`,
+  `test-report`, `test-maintenance`, `test-migration`, `npm audit` и
+  `relay/npm test` (Ubuntu, Node 20, PHP 8.1).
 - Релей: `cd relay && npm test` — `node --test` по `relay/test/`: очередь
-  синхронизации (отклонённое событие не блокирует архив и не переотправляется),
-  проверка одиночных рекордов (время/звёзды считаются на сервере) и живой
-  процесс (старт/сброс принимаются только от хозяина комнаты).
+  синхронизации, malformed 2xx, восстановление из пустого main + `.tmp`,
+  формат race/DNS, одиночные рекорды, watch-token наблюдателя, идемпотентный
+  `join/quick` и живой процесс. Каждый тестовый сервер получает временный
+  `FLY_DATA_DIR` и не трогает `relay/data`.
 - Рейтинг: `php tools/test-rating.php` — на временной БД (`FLY_DATA_DIR`)
   проверяет пересчёт Elo, «среднее место по финишам» и что инкрементальное
   обновление совпадает с полным пересчётом (включая приход события не по порядку).
@@ -778,11 +807,18 @@ Git и деплой независимы: `push` обновляет GitHub, пр
 - Сигналинг: `php tools/test-signals.php` — SDP с подтверждением (at-least-once):
   сигнал не теряется при первом чтении, выдаётся повторно без ack, удаляется
   по ack получателя и по TTL.
-- Архив релея: `.\tools\build-relay-zip.ps1 -Check` — сверяет ключевые файлы
-  внутри `public/fly-relay.zip` с текущим деревом (код 1 = устарел).
-  Пересборка — `.\tools\build-relay-zip.ps1`; архив раздаётся по `/fly-relay.zip`
-  (переходы из NetcDrone), поэтому при правках `app.js`/`relay/*` его надо
-  обновлять. `deploy.ps1` сам предупреждает, если архив устарел.
+- Архив релея: `node tools/check-relay-zip.mjs` (кроссплатформенно; так же его
+  зовут `.\tools\build-relay-zip.ps1 -Check` и CI) — сверяет **полный манифест**
+  `public/**` + `relay/**` (кроме `relay/data`, `relay/test` и самого ZIP) по
+  SHA256, обязательные файлы и версию bundled `ws` с `package-lock.json`
+  (код 1 = устарел). Сравнение игнорирует CRLF/LF: ZIP собирается на Windows,
+  CI проверяет его из Linux-чекаута. Пересборка —
+  `cd relay; npm ci --omit=dev; cd ..; .\tools\build-relay-zip.ps1`
+  (сборка сама проверяет новый архив и не публикует его при ошибке).
+  Архив раздаётся по `/fly-relay.zip` (переходы из NetcDrone) и должен
+  запускаться без `npm install`; при правках `app.js`/`relay/*` его надо
+  обновлять. `deploy.ps1` блокирует деплой устаревшего архива
+  (`-SkipRelayZipCheck` — только для отладки).
 - Уровни: `node tools/check-levels.mjs` — схема `LEVELS`, уникальные `id`/`raceId`,
   нормативы (`star3 < star2 < timeLimit`), совпадение чисел в `brief`
   («Лимит/Норматив/три звезды») с полями, сверка `raceId` с `RACES`,

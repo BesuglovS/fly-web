@@ -43,18 +43,37 @@ class FlyDb
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                 PDO::ATTR_EMULATE_PREPARES => false,
             ]);
-            $pdo->exec('PRAGMA journal_mode=WAL');
+            /* busy_timeout — ДО journal_mode=WAL: включение WAL требует
+               кратковременной эксклюзивной блокировки и при живом втором
+               соединении падало SQLITE_BUSY мгновенно (без ожидания). */
             $pdo->exec('PRAGMA busy_timeout=5000');
-            $pdo->exec('PRAGMA foreign_keys=ON');
 
-            /* Миграцию сериализуем: два воркера на свежей/обновлённой БД
-               иначе оба делают ALTER TABLE, и второй падает с «duplicate
-               column name» (необработанный 500). Внутри immediateTxn второй
-               прочитает уже поднятую user_version и пропустит миграции. */
-            if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 8) {
-                self::immediateTxn($pdo, static function (PDO $db): void {
-                    self::migrate($db);
-                });
+            /* Инициализацию повторяем при временной блокировке: два воркера на
+               свежей/обновлённой БД иначе получали «database is locked» 500. */
+            $attempt = 0;
+            while (true) {
+                try {
+                    $pdo->exec('PRAGMA journal_mode=WAL');
+                    $pdo->exec('PRAGMA foreign_keys=ON');
+                    /* Миграцию сериализуем: два воркера на свежей/обновлённой БД
+                       иначе оба делают ALTER TABLE, и второй падает с «duplicate
+                       column name» (необработанный 500). Внутри immediateTxn второй
+                       прочитает уже поднятую user_version и пропустит миграции. */
+                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 9) {
+                        self::immediateTxn($pdo, static function (PDO $db): void {
+                            self::migrate($db);
+                        });
+                    }
+                    break;
+                } catch (PDOException $e) {
+                    $attempt++;
+                    $msg = strtolower($e->getMessage());
+                    $busy = strpos($msg, 'locked') !== false || strpos($msg, 'busy') !== false;
+                    if (!$busy || $attempt >= 4) {
+                        throw $e;
+                    }
+                    usleep(100000 * $attempt);
+                }
             }
             self::$pdo = $pdo;
         }
@@ -133,6 +152,10 @@ class FlyDb
         if ($version < 8) {
             self::migrateV8($db);
             $db->exec('PRAGMA user_version = 8');
+        }
+        if ($version < 9) {
+            self::migrateV9($db);
+            $db->exec('PRAGMA user_version = 9');
         }
     }
 
@@ -330,6 +353,13 @@ class FlyDb
         }
         if (!isset($cols['finishes'])) {
             $db->exec('ALTER TABLE ratings ADD COLUMN finishes INTEGER NOT NULL DEFAULT 0');
+            /* Столбец только что добавлен: у существующего рейтинга finishes=0
+               при непустом place_sum/races, и «среднее место» становилось
+               0/0 → фолбэк на races. Один раз пересобираем снимок рейтинга по
+               архиву — той же логикой, что flyRatingRebuild() (миграция уже
+               идёт внутри BEGIN IMMEDIATE). */
+            require_once __DIR__ . '/rating.php';
+            flyRatingRebuild($db);
         }
     }
 
@@ -348,6 +378,92 @@ class FlyDb
         }
         if (!isset($cols['delivered_at'])) {
             $db->exec('ALTER TABLE signals ADD COLUMN delivered_at INTEGER NOT NULL DEFAULT 0');
+        }
+    }
+
+    /**
+     * Миграция v9: служебные настройки, Unicode-поиск и чистка противоречий.
+     *
+     * 1) settings — key/value для атомарной границы ingest (results_min_ts) и
+     *    одноразовых «замков» (рейтинговая комната учитывается один раз).
+     *    Раньше граница хранилась в файле и писалась после COMMIT: между
+     *    коммитом purge и записью файла ingest успевал вернуть удалённые
+     *    события (BE-02).
+     * 2) race_rows.name_norm / solo_records.name_norm — нижний регистр имени:
+     *    SQLite LIKE не делает Unicode case-fold, и q=иван не находил «Иван».
+     * 3) Инвариант done/failed: done=1 ⇒ failed=0, done=0 ⇒ failed=1.
+     *    Противоречивые строки давали место по done и поражение в Elo по
+     *    failed; после чистки пересчитываем рейтинг (BE-06).
+     * 4) Бэкфилл finishes для БД, где v7 применилась без пересчёта (BE-03).
+     */
+    private static function migrateV9(PDO $db): void
+    {
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+        ");
+
+        require_once __DIR__ . '/results.php';
+
+        $rowCols = [];
+        foreach ($db->query('PRAGMA table_info(race_rows)') as $row) {
+            $rowCols[(string) $row['name']] = true;
+        }
+        if (!isset($rowCols['name_norm'])) {
+            $db->exec("ALTER TABLE race_rows ADD COLUMN name_norm TEXT NOT NULL DEFAULT ''");
+        }
+        $soloCols = [];
+        foreach ($db->query('PRAGMA table_info(solo_records)') as $row) {
+            $soloCols[(string) $row['name']] = true;
+        }
+        if (!isset($soloCols['name_norm'])) {
+            $db->exec("ALTER TABLE solo_records ADD COLUMN name_norm TEXT NOT NULL DEFAULT ''");
+        }
+        foreach (['race_rows', 'solo_records'] as $table) {
+            $update = $db->prepare("UPDATE {$table} SET name_norm = ? WHERE id = ?");
+            $lastId = 0;
+            while (true) {
+                $stmt = $db->prepare(
+                    "SELECT id, name FROM {$table} WHERE id > ? AND name_norm = '' ORDER BY id LIMIT 500"
+                );
+                $stmt->execute([$lastId]);
+                $batch = $stmt->fetchAll();
+                if (!$batch) {
+                    break;
+                }
+                foreach ($batch as $row) {
+                    $lastId = (int) $row['id'];
+                    $update->execute([flyResultsNameNorm((string) $row['name']), $lastId]);
+                }
+            }
+        }
+
+        $fixed = (int) $db->exec(
+            'UPDATE race_rows SET failed = CASE WHEN done = 1 THEN 0 ELSE 1 END
+             WHERE (done = 1 AND failed <> 0) OR (done = 0 AND failed <> 1)'
+        );
+
+        require_once __DIR__ . '/rating.php';
+        if ($fixed > 0) {
+            /* Противоречий больше нет — Elo надо пересчитать целиком. */
+            flyRatingRebuild($db);
+        } else {
+            /* БД уже на v8 и рейтинг пересчитан старой v7 без finishes:
+               достаточно восстановить счётчик финишей по событиям Elo
+               (полный replay не нужен, рейтинги не меняются). */
+            $db->exec(
+                'UPDATE ratings SET finishes = COALESCE((
+                    SELECT COUNT(*) FROM race_rows r
+                    JOIN race_events e ON e.id = r.event_id
+                    WHERE e.rated = 1 AND r.user_id = ratings.user_id
+                      AND r.failed = 0 AND r.place > 0
+                      AND (SELECT COUNT(*) FROM race_rows r2
+                           WHERE r2.event_id = e.id AND r2.user_id > 0) >= 2
+                ), 0)'
+            );
         }
     }
 

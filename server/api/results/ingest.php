@@ -38,6 +38,9 @@ $duplicates = [];
 $errors = [];
 
 FlyDb::immediateTxn($db, function (PDO $db) use ($events, &$accepted, &$acceptedIds, &$duplicates, &$errors): void {
+    /* Граница читается из settings той же БД и тем же соединением: purge
+       обновил её в своей транзакции, поэтому удалённое не вернётся (BE-02). */
+    $minTs = flyResultsMinFinishedAt($db);
     foreach ($events as $raw) {
         if (!is_array($raw)) {
             continue;
@@ -48,7 +51,6 @@ FlyDb::immediateTxn($db, function (PDO $db) use ($events, &$accepted, &$accepted
             $errors[] = ['key' => $key, 'error' => $norm['error']];
             continue;
         }
-        $minTs = flyResultsMinFinishedAt();
         if ($minTs > 0 && (int) $norm['event']['finished_at'] < $minTs) {
             $errors[] = ['key' => $key, 'error' => 'old physics'];
             continue;

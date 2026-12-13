@@ -8,6 +8,10 @@
 # Архив содержит public/ и relay/ (вместе с relay/node_modules/ws, чтобы
 # распакованный релей запускался без npm install). Исключаются рабочие данные
 # (relay/data), тесты (relay/test) и сам архив.
+#
+# Проверка — кросс-платформенный tools/check-relay-zip.mjs: полный манифест
+# public/** и relay/** + SHA256, обязательные файлы, bundled ws и его версия
+# против relay/package-lock.json. Тот же checker запускают CI и deploy.ps1.
 # ============================================================
 param(
   [switch]$Check
@@ -17,70 +21,62 @@ $ErrorActionPreference = 'Stop'
 
 $root = Split-Path $PSScriptRoot -Parent
 $zip  = Join-Path $root 'public\fly-relay.zip'
+$checker = Join-Path $PSScriptRoot 'check-relay-zip.mjs'
 
-# Файлы, которые чаще всего меняются: по ним и определяем «протух ли» архив.
-$keyFiles = @(
-  'public/app.js',
-  'public/index.html',
-  'public/style.css',
-  'public/tracks.js',
-  'public/ui-format.js',
-  'public/records.html',
-  'public/records.js',
-  'public/records.css',
-  'public/results.html',
-  'public/results.js',
-  'public/results.css',
-  'public/results-admin.html',
-  'public/results-admin.js',
-  'public/results-admin.css',
-  'public/pair-race.html',
-  'public/pair-race.css',
-  'public/station.html',
-  'public/station.js',
-  'public/favicon.svg',
-  'public/academy-logo.png',
-  'relay/server.js',
-  'relay/results.js'
-)
-
-function Test-RelayZip {
-  if (-not (Test-Path $zip)) {
-    Write-Host "fly-relay.zip отсутствует: $zip" -ForegroundColor Red
+function Invoke-ZipChecker {
+  param([string]$ZipPath)
+  if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+    Write-Host "Node.js не найден: проверка манифеста ZIP невозможна." -ForegroundColor Red
     return 1
   }
-  $tmp = Join-Path $env:TEMP ("relayzip-check-" + [guid]::NewGuid().ToString('N'))
-  New-Item -ItemType Directory -Path $tmp -Force | Out-Null
-  $stale = @()
+  & node $checker --root $root --zip $ZipPath | Out-Host
+  return $LASTEXITCODE
+}
+
+# Архив должен собираться из уже установленных зависимостей: если ws в
+# relay/node_modules старее package-lock (забыли `npm ci` после обновления),
+# упаковывать нельзя — в ZIP уедет уязвимая копия.
+function Assert-RelayDependencies {
+  $wsPkg = Join-Path $root 'relay\node_modules\ws\package.json'
+  $lockFile = Join-Path $root 'relay\package-lock.json'
+
+  if (-not (Test-Path $wsPkg)) {
+    Write-Host "В relay/ не установлен ws. Выполните:" -ForegroundColor Red
+    Write-Host "  cd relay; npm ci --omit=dev" -ForegroundColor Yellow
+    return $false
+  }
   try {
-    & tar -xf $zip -C $tmp
-    if ($LASTEXITCODE -ne 0) {
-      Write-Host "Не удалось прочитать $zip" -ForegroundColor Red
-      return 1
+    # Windows PowerShell 5.1 ConvertFrom-Json не умеет пакетный lockfile с
+    # пустым ключом корневого пакета (""), поэтому читаем JSON через Node.
+    $js = "const fs=require('fs');" +
+      "const w=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));" +
+      "const l=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));" +
+      "console.log(w.version);console.log(((l.packages||{})['node_modules/ws']||{}).version||'');"
+    $versions = @(& node -e $js $wsPkg $lockFile)
+    if ($LASTEXITCODE -ne 0 -or $versions.Count -lt 2) {
+      throw "node не прочитал версии ($LASTEXITCODE)"
     }
-    foreach ($rel in $keyFiles) {
-      $cur = Join-Path $root ($rel -replace '/', '\')
-      $in  = Join-Path $tmp  ($rel -replace '/', '\')
-      if (-not (Test-Path $cur)) { continue }
-      if (-not (Test-Path $in)) { $stale += "$rel (нет в архиве)"; continue }
-      $a = (Get-FileHash $cur -Algorithm SHA256).Hash
-      $b = (Get-FileHash $in  -Algorithm SHA256).Hash
-      if ($a -ne $b) { $stale += $rel }
-    }
-  } finally {
-    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    $installed = $versions[0]
+    $locked = $versions[1]
+  } catch {
+    Write-Host "Не удалось прочитать версии ws: $($_.Exception.Message)" -ForegroundColor Red
+    return $false
   }
-  if ($stale.Count -gt 0) {
-    Write-Host "fly-relay.zip устарел: отличаются $($stale -join ', ')" -ForegroundColor Yellow
-    Write-Host "Пересоберите: .\tools\build-relay-zip.ps1" -ForegroundColor Yellow
-    return 1
+  if ($locked -and $installed -ne $locked) {
+    Write-Host "Установлен ws $installed, а package-lock требует $locked." -ForegroundColor Red
+    Write-Host "Обновите зависимости: cd relay; npm ci --omit=dev" -ForegroundColor Yellow
+    return $false
   }
-  Write-Host "fly-relay.zip актуален" -ForegroundColor Green
-  return 0
+  Write-Host "ws $installed совпадает с package-lock; relay/node_modules готов к упаковке." -ForegroundColor Green
+  return $true
 }
 
 if ($Check) {
-  exit (Test-RelayZip)
+  exit (Invoke-ZipChecker $zip)
+}
+
+if (-not (Assert-RelayDependencies)) {
+  exit 1
 }
 
 # --- сборка ---
@@ -93,6 +89,7 @@ try {
       --exclude='relay/data/*' `
       --exclude='relay/test' `
       --exclude='relay/test/*' `
+      --exclude='relay/node_modules/.package-lock.json' `
       --exclude='public/fly-relay.zip' `
       public relay
   if ($LASTEXITCODE -ne 0) {
@@ -102,7 +99,15 @@ try {
   Pop-Location
 }
 
+# Проверяем ещё не опубликованный архив: при ошибке старый ZIP остаётся целым.
+$checkCode = Invoke-ZipChecker $tmpZip
+if ($checkCode -ne 0) {
+  Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
+  Write-Host "Сборка отменена: новый архив не прошёл проверку манифеста." -ForegroundColor Red
+  exit 1
+}
+
 Move-Item -Force $tmpZip $zip
 $size = [math]::Round((Get-Item $zip).Length / 1KB, 1)
 Write-Host "Собран $zip ($size КБ)" -ForegroundColor Green
-exit (Test-RelayZip)
+exit 0

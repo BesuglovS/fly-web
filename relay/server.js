@@ -36,6 +36,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const results = require('./results');
 
@@ -46,23 +47,43 @@ const results = require('./results');
    запуск) или ошибка восстановления турнира оставят «живой» процесс,
    который ничего не обслуживает и не пишет внятной ошибки. */
 let relayStarted = false;
+function shutdown(code, reason) {
+  if (reason) console.error('[relay] shutdown:', reason);
+  try {
+    if (!relayStarted) {
+      process.exit(code);
+    }
+    const flushed = results.flushAll();
+    if (!flushed.archive || !flushed.solo || !flushed.sync) {
+      console.error('[relay] shutdown flush incomplete:', flushed);
+      code = 1;
+    }
+  } catch (err) {
+    console.error('[relay] shutdown flush failed:', err && err.stack ? err.stack : err);
+    code = 1;
+  }
+  process.exit(code);
+}
 process.on('uncaughtException', (err) => {
   console.error('[relay] uncaught exception:', err && err.stack ? err.stack : err);
-  if (!relayStarted) process.exit(1);
+  /* После старта нельзя продолжать с потенциально повреждённым in-memory
+     состоянием: сохраняем всё, что можем, и выходим под supervisor. */
+  shutdown(1, 'uncaught exception');
 });
 process.on('unhandledRejection', (err) => {
   console.error('[relay] unhandled rejection:', err && err.stack ? err.stack : err);
 });
-/* Архив пишется пакетом (300 мс); при штатном выходе сбрасываем хвост. */
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
-    try { results.flushArchive(); } catch (_) {}
-    process.exit(0);
-  });
+  process.on(sig, () => shutdown(0, sig));
 }
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const PUBDIR = path.join(__dirname, '..', 'public');
+/* Каталог изменяемого состояния. В тестах и при нескольких релеях его можно
+   вынести через FLY_DATA_DIR; по умолчанию остаётся relay/data. */
+const DATA_DIR = process.env.FLY_DATA_DIR
+  ? path.resolve(String(process.env.FLY_DATA_DIR))
+  : path.join(__dirname, 'data');
 
 const MAPS = ['meadow', 'city', 'canyon', 'forest'];
 const MODES = ['angle', 'acro'];
@@ -79,10 +100,17 @@ const DIRECTOR_RACERS = 6;
 const COMP_VIEWERS_MAX = 8;
 const COMP_ROOM_MAX = DIRECTOR_MAX + COMP_VIEWERS_MAX;
 const ADMIN_KEY = process.env.ADMIN_KEY || ''; // ключ админа (если задан)
+/* Необязательный allowlist для недоверенной LAN: список origin через запятую.
+   Пусто — прежнее поведение (принимаем любой origin). */
+const ALLOWED_ORIGINS = String(process.env.FLY_ALLOWED_ORIGINS || '')
+  .split(',').map((s) => s.trim()).filter(Boolean);
 const NAME_MAX = 24;
 const ST_RATE = 40;        // st-сообщений в секунду на клиента
 const CTRL_RATE = 30;      // прочих в секунду
 const PING_MS = 30000;
+const MAX_CLIENTS = 256;
+/* 37 станций (6+7+24) могут прийти с одного NAT/прокси; лимит выше. */
+const MAX_CLIENTS_PER_IP = 64;
 
 /* Компьютеры аудиторий: метка передаётся в ?station=... (без логина ученика).
    В аудитории 109 — 6 машин, в 110 — 7, в 114 — 24. */
@@ -163,10 +191,23 @@ const COMP_TIMEOUT = {             // страховка на случай «з�
   city17: 310000, ravenholm: 410000,
 };
 /* Турнир сохраняется между перезапусками релея (каталог data/ в .gitignore). */
-const COMP_STATE_DIR = path.join(__dirname, 'data');
+const COMP_STATE_DIR = DATA_DIR;
 const COMP_STATE_FILE = path.join(COMP_STATE_DIR, 'competition.json');
 
 /* ───────────────────────── HTTP: статика игры ───────────────────────── */
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; "
+    + "img-src 'self' data:; connect-src 'self' ws: wss: https://auth.nayanovaacademy.ru; "
+    + "font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; "
+    + "form-action 'self'; frame-ancestors 'none'",
+};
+function withSecurity(headers) {
+  return Object.assign({}, SECURITY_HEADERS, headers || {});
+}
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -187,7 +228,7 @@ function serveStatic(req, res) {
   try {
     rel = decodeURIComponent((req.url || '/').split('?')[0]);
   } catch (_) {
-    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.writeHead(400, withSecurity({ 'Content-Type': 'text/plain; charset=utf-8' }));
     res.end('Bad request');
     return;
   }
@@ -204,7 +245,10 @@ function serveStatic(req, res) {
       if (!path.extname(filePath)) {
         fs.readFile(path.join(PUBDIR, 'index.html'), (e2, d2) => {
           if (e2) { res.writeHead(404); res.end('Not found'); return; }
-          res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
+          res.writeHead(200, withSecurity({
+            'Content-Type': MIME['.html'],
+            'Cache-Control': 'no-cache, must-revalidate',
+          }));
           res.end(d2);
         });
         return;
@@ -214,14 +258,17 @@ function serveStatic(req, res) {
       return;
     }
     const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache, must-revalidate' });
+    res.writeHead(200, withSecurity({
+      'Content-Type': type,
+      'Cache-Control': 'no-cache, must-revalidate',
+    }));
     res.end(data);
   });
 }
 
 const server = http.createServer((req, res) => {
   if (req.url === '/healthz') {
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.writeHead(200, withSecurity({ 'Content-Type': 'text/plain' }));
     res.end('ok');
     return;
   }
@@ -242,6 +289,9 @@ let compHeatSeq = 0;
 function sanitizeName(v, max = NAME_MAX) {
   return String(v == null ? '' : v).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, max);
 }
+function sanitizeResumeToken(v) {
+  return String(v == null ? '' : v).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
+}
 function sanitizeMap(v) { return MAPS.includes(v) ? v : 'meadow'; }
 function sanitizeMode(v) { return MODES.includes(v) ? v : 'angle'; }
 function sanitizeRace(v) { return RACES.includes(v) ? v : ''; }
@@ -260,6 +310,34 @@ function sanitizeMax(v, isAdmin) {
   if (!MAX_OPTIONS.includes(n)) n = 4;
   if (!isAdmin && n > PUBLIC_MAX) n = PUBLIC_MAX;
   return n;
+}
+function newWatchToken() {
+  return crypto.randomBytes(24).toString('hex');
+}
+function watchTokenMatches(raw) {
+  const expected = comp && String(comp.watchToken || '');
+  const got = String(raw || '');
+  if (!expected || !got || expected.length !== got.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(got));
+  } catch (_) {
+    return false;
+  }
+}
+/* Заезд с bye/пустым служебным heat не означает, что турнир уже стартовал:
+   до первой реальной гонки можно менять трассу и тип. */
+function compTournamentStarted() {
+  if (!comp) return false;
+  return compAllHeats().some((h) => {
+    if (h.startToken) return true;
+    if (h.status === 'pending' || h.status === 'running') return false;
+    if (h.finishReason === 'bye' || h.finishReason === 'empty' || h.kind === 'skipped') return false;
+    return (h.results || []).some((r) => r.done || r.failed);
+  });
+}
+function compRaceElapsed(heat) {
+  const started = Number(heat && heat.startedAt) || 0;
+  return started > 0 ? Math.max(0, (Date.now() - started) / 1000) : 0;
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -301,6 +379,7 @@ function compStateSnapshot() {
       format: comp.format || 'heats',
       roundCount: Number(comp.roundCount) || 0,
       rated: !!comp.rated,
+      watchToken: String(comp.watchToken || ''),
       adminName: comp.adminName,
       createdAt: comp.createdAt,
       stationIds: (comp.stationIds || STATIONS).slice(),
@@ -343,8 +422,10 @@ function compStateSnapshot() {
             prog: Number(x.prog) || 0,
             done: !!x.done,
             failed: !!x.failed,
+            dns: !!x.dns,
           })),
           status: h.status,
+          startedAt: Number(h.startedAt) || 0,
           assignments: h.assignments ? Object.assign({}, h.assignments) : null,
           qualifiers: h.qualifiers.slice(),
           kind: String(h.kind || ''),
@@ -364,11 +445,18 @@ function compStateSnapshot() {
   };
 }
 function compClearState() {
-  try { fs.rmSync(COMP_STATE_FILE, { force: true }); } catch (_) {}
+  let ok = true;
+  for (const file of [COMP_STATE_FILE, COMP_STATE_FILE + '.tmp']) {
+    try { fs.rmSync(file, { force: true }); } catch (err) {
+      ok = false;
+      console.warn('[comp] state clear failed:', file, err && err.message ? err.message : err);
+    }
+  }
+  return ok;
 }
 function compSaveState() {
   try {
-    if (!comp) { compClearState(); return; }
+    if (!comp) return compClearState();
     fs.mkdirSync(COMP_STATE_DIR, { recursive: true });
     const text = JSON.stringify(compStateSnapshot());
     const tmp = COMP_STATE_FILE + '.tmp';
@@ -381,8 +469,10 @@ function compSaveState() {
       fs.copyFileSync(tmp, COMP_STATE_FILE);
       try { fs.unlinkSync(tmp); } catch (__) {}
     }
+    return true;
   } catch (err) {
     console.warn('[comp] state save failed:', err && err.message ? err.message : err);
+    return false;
   }
 }
 /* Восстановление турнира при старте релея. Незавершённый заезд (countdown/
@@ -453,9 +543,10 @@ function compRestoreState() {
       const sources = (Array.isArray(h.sources) ? h.sources : [])
         .map((s) => ({ heatId: Number(s && s.heatId), place: Number(s && s.place) }))
         .filter((s) => Number.isFinite(s.heatId) && s.heatId > 0 && Number.isFinite(s.place) && s.place > 0);
+      const historySeen = new Set([...seen, ...removedSeen]);
       const results = (Array.isArray(h.results) ? h.results : []).map((x) => {
         const sid = Number(x && x.sid);
-        if (!seen.has(sid)) return null;
+        if (!historySeen.has(sid)) return null;
         return {
           sid,
           place: Number(x.place) || 0,
@@ -464,6 +555,7 @@ function compRestoreState() {
           prog: Number(x.prog) || 0,
           done: !!x.done,
           failed: !!x.failed,
+          dns: !!x.dns,
         };
       }).filter(Boolean);
       let assignments = null;
@@ -490,6 +582,7 @@ function compRestoreState() {
         results,
         live: {},
         status,
+        startedAt: Number(h.startedAt) || 0,
         assignments,
         qualifiers,
         startToken: '',
@@ -536,6 +629,8 @@ function compRestoreState() {
     format: sanitizeCompFormat(saved.format),
     roundCount: sanitizeCompRounds(saved.roundCount),
     rated: !!saved.rated,
+    watchToken: /^[a-f0-9]{48}$/i.test(String(saved.watchToken || ''))
+      ? String(saved.watchToken) : newWatchToken(),
     adminId: 0,
     adminName: sanitizeName(saved.adminName, COMP_NAME_MAX) || 'Учитель',
     createdAt: Number(saved.createdAt) || Date.now(),
@@ -593,6 +688,7 @@ function compRestoreState() {
     interrupted.assignments = null;
     interrupted.qualifiers = [];
     interrupted.startToken = '';
+    interrupted.startedAt = 0;
     interrupted.skipped = false;
     interrupted.finishScheduled = false;
     if (comp.lastHeatId === interrupted.id) comp.lastHeatId = 0;
@@ -673,8 +769,10 @@ function compRestoreState() {
 }
 function compStudentName(sid) {
   if (!comp) return 'Ученик';
-  const s = comp.students.find((x) => x.id === Number(sid));
-  return s ? s.name : 'Ученик';
+  const id = Number(sid);
+  const s = comp.students.find((x) => Number(x.id) === id)
+    || (comp.removedStudents || []).find((x) => Number(x.id) === id);
+  return s ? s.name : ('Ученик ' + id);
 }
 function compStudentExists(sid) {
   return !!(comp && comp.students.some((s) => Number(s.id) === Number(sid)));
@@ -729,6 +827,7 @@ function compNewHeat(round, index, participants, sources) {
     results: [],
     live: {},
     status: 'pending',
+    startedAt: 0,
     assignments: null,
     qualifiers: [],
     startToken: '',
@@ -1026,9 +1125,26 @@ function compBuildBracket(students) {
 }
 /* Заполнить участников следующего раунда по результатам source-заездов.
    Возвращает true, если состав какого-то заезда изменился. */
+function compHeatCapacity() {
+  if (!comp) return COMP_MAX;
+  const seats = (Array.isArray(comp.stationIds) && comp.stationIds.length
+    ? comp.stationIds : STATIONS).length;
+  return Math.max(1, Math.min(COMP_MAX, seats, Number(comp.heatSize) || COMP_MAX));
+}
+function compHeatReserved(heat) {
+  return Array.isArray(heat && heat.sources) ? heat.sources.length : 0;
+}
+function compHeatHasRoom(heat, cap) {
+  if (!heat) return false;
+  const limit = Math.max(1, Number(cap) || compHeatCapacity());
+  /* Источники ещё не сыграны, но каждое место в них уже зарезервировано:
+     extras не должны занять будущие места квалифицировавшихся. */
+  return (heat.participants || []).length + compHeatReserved(heat) < limit;
+}
 function compFillSourcesOnce() {
   if (!comp) return false;
   let changed = false;
+  const cap = compHeatCapacity();
   for (const heat of compAllHeats()) {
     if (!heat.sources.length) continue;
     if (!Array.isArray(heat.extras)) heat.extras = [];
@@ -1039,10 +1155,16 @@ function compFillSourcesOnce() {
       heat.extras = extras;
       changed = true;
     }
+    const maxExtras = Math.max(0, cap - heat.sources.length);
+    if (extras.length > maxExtras) {
+      heat.extras = extras.slice(0, maxExtras);
+      changed = true;
+    }
     const sourceHeats = heat.sources.map((s) => compFindHeat(s.heatId));
     if (!sourceHeats.every((h) => h && h.status === 'done')) {
-      if (heat.participants.join(',') !== extras.join(',')) {
-        heat.participants = extras.slice();
+      const pendingParts = heat.extras.slice(0, maxExtras);
+      if (heat.participants.join(',') !== pendingParts.join(',')) {
+        heat.participants = pendingParts;
         changed = true;
       }
       continue;
@@ -1051,10 +1173,11 @@ function compFillSourcesOnce() {
     for (const src of heat.sources) {
       const sh = compFindHeat(src.heatId);
       const res = sh && sh.results.find((r) => r.place === src.place);
-      if (res && !res.failed && compStudentExists(res.sid)) parts.push(res.sid);
+      if (res && !res.failed && compStudentExists(res.sid)
+        && parts.indexOf(res.sid) < 0 && parts.length < cap) parts.push(res.sid);
     }
-    for (const sid of extras) {
-      if (parts.indexOf(sid) < 0) parts.push(sid);
+    for (const sid of heat.extras) {
+      if (parts.indexOf(sid) < 0 && parts.length < cap) parts.push(sid);
     }
     if (parts.join(',') !== heat.participants.join(',')) {
       heat.participants = parts;
@@ -1288,11 +1411,17 @@ function compRebindStation(client) {
     client.compSid = n;
     client.compHeatId = heat.id;
     const live = heat.live && heat.live[n];
-    if (live && live.failed && !live.done) delete heat.live[n];
-    /* Переподключились — отменяем провизорный DNF и отложенную финализацию. */
+    /* Снимаем только провизорный DNF этого участника. Явно присланный
+       сход и финиш остаются терминальными. */
+    if (live && live.disconnected && !live.done) delete heat.live[n];
     if (heat.finishTimer) { clearTimeout(heat.finishTimer); heat.finishTimer = null; }
     heat.finishScheduled = false;
-    heat.rebindUntil = 0;
+    const remaining = compNextRebindDelay(heat);
+    const allDone = (heat.participants || []).every((sid) => {
+      const r = heat.live && heat.live[sid];
+      return !!(r && (r.done || r.failed));
+    });
+    if (allDone) compScheduleFinish(heat, 'rebind-all-done', Math.max(150, remaining));
     return;
   }
 }
@@ -1484,20 +1613,22 @@ function compHeatPublic(heat) {
     sources: heat.sources.map((s) => ({ heatId: s.heatId, place: s.place })),
     results: heat.results.map((r) => ({
       sid: r.sid, place: r.place, fin: r.fin, time: r.time,
-      prog: r.prog, done: r.done, failed: r.failed,
+      prog: r.prog, done: r.done, failed: r.failed, dns: !!r.dns,
     })),
     qualifiers: heat.qualifiers.slice(),
     assignments: Object.assign({}, heat.assignments || (preview ? preview.map : {})),
     assignmentsReady: preview ? preview.ready : heat.status !== 'pending',
     missingStations: preview ? preview.missing : [],
     startToken: heat.startToken,
+    startedAt: Number(heat.startedAt) || 0,
   };
 }
 function compPublic(opts) {
   if (!comp) return null;
-  /* Список школы (ФИО + id auth-web) нужен только доске и наблюдателям:
-     раньше он уходил в публичном снимке любому сокету (comp_sync). */
+  /* Список школы нужен доске и наблюдателям, секрет watch-ссылки — только
+     действующей доске организатора. */
   const withRoster = !!(opts && opts.withRoster);
+  const withAdmin = !!(opts && opts.withAdmin);
   const current = compFindHeat(comp.currentHeatId);
   const active = compFindHeat(comp.activeHeatId);
   const next = compFindHeat(comp.nextHeatId);
@@ -1507,9 +1638,11 @@ function compPublic(opts) {
     connected: s.connected,
     sid: compAssignmentForStation(s.id) || 0,
   }));
-  const startedOnce = compAllHeats().some((h) => h.status !== 'pending' || h.results.length > 0);
+  const startedOnce = compTournamentStarted();
+  const activeStartedAt = Number(active && active.startedAt) || 0;
   return {
     id: comp.id,
+    watchToken: withAdmin ? String(comp.watchToken || '') : '',
     title: comp.title,
     classId: comp.classId,
     className: comp.className,
@@ -1524,6 +1657,8 @@ function compPublic(opts) {
     heatSize: Number(comp.heatSize) || COMP_MAX,
     stationIds: (comp.stationIds || STATIONS).slice(),
     createdAt: comp.createdAt,
+    startedAt: comp.phase === 'running' ? activeStartedAt : 0,
+    raceElapsed: comp.phase === 'running' ? compRaceElapsed(active) : 0,
     startsInMs: comp.phase === 'countdown' ? Math.max(0, comp.startAt - Date.now()) : 0,
     pickMs: COMP_CAMERA_PICK_MS,
     countdownMs: COMP_COUNTDOWN_MS,
@@ -1542,11 +1677,13 @@ function compPublic(opts) {
       className: s.className || '',
       rating: results.ratingFor(s.id),
     })),
-    removedStudents: (comp.removedStudents || []).map((s) => ({
-      id: s.id,
-      name: s.name,
-      className: s.className || '',
-    })),
+    removedStudents: withRoster
+      ? (comp.removedStudents || []).map((s) => ({
+        id: s.id,
+        name: s.name,
+        className: s.className || '',
+      }))
+      : [],
     /* roster — только доске/наблюдателям (см. withRoster выше). */
     roster: withRoster
       ? (comp.roster || []).map((s) => ({
@@ -1634,8 +1771,13 @@ function compSelfFor(client) {
 function compSendState(client) {
   if (!client || !client.ws || client.ws.readyState !== 1) return;
   if (comp) {
-    const withRoster = (client.isAdmin && client.id === comp.adminId) || !!client.compViewer;
-    send(client.ws, { t: 'comp', comp: compPublic({ withRoster }), self: compSelfFor(client) });
+    const withAdmin = client.isAdmin && client.id === comp.adminId;
+    const withRoster = withAdmin || !!client.compViewer;
+    send(client.ws, {
+      t: 'comp',
+      comp: compPublic({ withRoster, withAdmin }),
+      self: compSelfFor(client),
+    });
   } else if (client.station || client.isAdmin) {
     send(client.ws, {
       t: 'comp',
@@ -1670,8 +1812,11 @@ function compBroadcast() {
   }));
   for (const c of targets) {
     if (!c.ws || c.ws.readyState !== 1) continue;
-    const withRoster = (c.isAdmin && c.id === comp.adminId) || !!c.compViewer;
-    const snap = withRoster ? Object.assign({}, base, { roster }) : base;
+    const withAdmin = !!(c.isAdmin && c.id === comp.adminId);
+    const withRoster = withAdmin || !!c.compViewer;
+    let snap = base;
+    if (withRoster) snap = Object.assign({}, snap, { roster });
+    if (withAdmin) snap = Object.assign({}, snap, { watchToken: String(comp.watchToken || '') });
     send(c.ws, { t: 'comp', comp: snap, self: compSelfFor(c) });
   }
 }
@@ -1683,30 +1828,39 @@ function compViewerCount(room) {
 }
 /* Подключить наблюдателя (только просмотр) к комнате соревнования. */
 function compJoinViewer(client, room, quiet, wantsControl) {
+  const already = client.roomId === room.id && room.members.has(client.id);
+  if (!already) {
+    if (compViewerCount(room) >= COMP_VIEWERS_MAX) {
+      /* Роль не назначаем: отклонённый сокет не должен получать roster и
+         эфир турнира, даже если останется подключён к релею. */
+      client.compViewer = false;
+      client.compWantsControl = false;
+      send(client.ws, {
+        t: 'error',
+        code: 'comp_viewers_full',
+        message: 'Достигнут предел наблюдателей (' + COMP_VIEWERS_MAX + ')',
+      });
+      return false;
+    }
+    if (room.members.size >= room.max) {
+      client.compViewer = false;
+      client.compWantsControl = false;
+      send(client.ws, { t: 'error', code: 'comp_full', message: 'Нет свободного места в соревновании' });
+      return false;
+    }
+    if (!joinRoom(client, room)) {
+      client.compViewer = false;
+      client.compWantsControl = false;
+      send(client.ws, { t: 'error', code: 'comp_full', message: 'Не удалось войти в соревнование' });
+      return false;
+    }
+  }
   client.compViewer = true;
   client.compWantsControl = !!wantsControl;
-  if (client.roomId === room.id && room.members.has(client.id)) {
-    if (!quiet) compSendState(client);
-    return true;
+  if (!already) {
+    welcome(client.ws, client, room);
+    pushRoom(room);
   }
-  if (compViewerCount(room) >= COMP_VIEWERS_MAX) {
-    send(client.ws, {
-      t: 'error',
-      code: 'comp_viewers_full',
-      message: 'Достигнут предел наблюдателей (' + COMP_VIEWERS_MAX + ')',
-    });
-    return false;
-  }
-  if (room.members.size >= room.max) {
-    send(client.ws, { t: 'error', code: 'comp_full', message: 'Нет свободного места в соревновании' });
-    return false;
-  }
-  if (!joinRoom(client, room)) {
-    send(client.ws, { t: 'error', code: 'comp_full', message: 'Не удалось войти в соревнование' });
-    return false;
-  }
-  welcome(client.ws, client, room);
-  pushRoom(room);
   compSendState(client);
   if (!quiet) compBroadcast();
   return true;
@@ -1810,8 +1964,18 @@ function compClose(reason, exceptId) {
   const old = comp;
   if (old.phaseTimer) { clearTimeout(old.phaseTimer); old.phaseTimer = null; }
   if (old.heatTimer) { clearTimeout(old.heatTimer); old.heatTimer = null; }
+  for (const h of compAllHeats()) {
+    if (h.finishTimer) { clearTimeout(h.finishTimer); h.finishTimer = null; }
+    h.finishScheduled = false;
+  }
   results.archiveAllDone(old);
   results.archiveInterrupted(old, 'closed');
+  /* Закрытие удаляет competition.json: результаты должны быть уже на
+     диске, иначе следующий запуск не сможет их восстановить. */
+  const flushed = results.flushAll();
+  if (!flushed.archive || !flushed.solo || !flushed.sync) {
+    console.error('[comp] flush failed while closing competition:', flushed);
+  }
   const room = rooms.get(old.roomId);
   if (room) {
     for (const c of room.members.values()) {
@@ -1941,6 +2105,7 @@ function compCreate(adminClient, msg) {
     format,
     roundCount,
     rated: !!msg.rated,
+    watchToken: newWatchToken(),
     adminId: adminClient.id,
     adminName: sanitizeName(msg.adminName, COMP_NAME_MAX) || adminClient.name,
     createdAt: Date.now(),
@@ -2049,6 +2214,7 @@ function compStartHeat(adminClient) {
   heat.results = [];
   heat.status = 'running';
   heat.startToken = heat.id + ':' + Date.now();
+  heat.startedAt = 0;
   heat.finishReason = '';
   heat.finishScheduled = false;
   heat.rebindUntil = 0;
@@ -2069,12 +2235,16 @@ function compStartHeat(adminClient) {
   room.params.mode = comp.mode;
   room.started = true;
 
+  const ownerComp = comp;
+  const startToken = heat.startToken;
   if (comp.phaseTimer) clearTimeout(comp.phaseTimer);
   comp.phaseTimer = setTimeout(() => {
-    if (!comp || comp.activeHeatId !== heat.id || comp.phase !== 'countdown') return;
+    if (comp !== ownerComp || comp.activeHeatId !== heat.id
+      || heat.startToken !== startToken || comp.phase !== 'countdown') return;
     comp.phase = 'running';
     comp.startAt = 0;
     comp.startsIn = 0;
+    heat.startedAt = Date.now();
     compSaveState();
     compBroadcast();
   }, prestartMs);
@@ -2082,7 +2252,8 @@ function compStartHeat(adminClient) {
   if (comp.heatTimer) clearTimeout(comp.heatTimer);
   const timeout = (COMP_TIMEOUT[heatTrack] || 150000) + prestartMs;
   comp.heatTimer = setTimeout(() => {
-    if (!comp || comp.activeHeatId !== heat.id) return;
+    if (comp !== ownerComp || comp.activeHeatId !== heat.id
+      || heat.startToken !== startToken) return;
     const h = compFindHeat(heat.id);
     if (h && h.status === 'running') compFinalizeHeat(h, 'timeout');
   }, timeout);
@@ -2164,10 +2335,23 @@ function compFinalizeHeat(heat, reason) {
   if (comp.phase === 'finished') comp.currentHeatId = 0;
 
   /* Сначала состояние заезда на диске, затем архив: kill между ними не
-     оставит heat «running» с уже записанным результатом (после рестарта
-     compRestoreState увидит done и досохранит событие через archiveAllDone). */
-  compSaveState();
-  results.archiveCompHeat(comp, heat, reason || heat.finishReason || 'admin');
+     оставит heat «running» с уже записанным результатом. Если сетку
+     сохранить не удалось, архив пока не трогаем — иначе после рестарта
+     событие будет относиться к другой попытке. */
+  const saved = compSaveState();
+  if (saved) {
+    results.archiveCompHeat(comp, heat, reason || heat.finishReason || 'admin');
+  } else {
+    console.error('[comp] heat finalized, but competition state was not saved');
+    const admin = [...clients.values()].find((c) => c.id === comp.adminId && c.ws);
+    if (admin) {
+      send(admin.ws, {
+        t: 'error',
+        code: 'comp_save_failed',
+        message: 'Заезд завершён, но состояние турнира не сохранилось на диск',
+      });
+    }
+  }
   compBroadcast();
   const room = rooms.get(comp.roomId);
   if (room) pushRoom(room);
@@ -2190,7 +2374,7 @@ function compNext(adminClient) {
 function compSetRated(adminClient, rated) {
   if (!comp) return;
   if (!adminClient.isAdmin || adminClient.id !== comp.adminId) return;
-  const started = compAllHeats().some((h) => h.status !== 'pending' || h.results.length > 0);
+  const started = compTournamentStarted();
   if (started) {
     send(adminClient.ws, {
       t: 'error',
@@ -2205,7 +2389,7 @@ function compSetRated(adminClient, rated) {
 function compSetTrack(adminClient, track) {
   if (!comp) return;
   if (!adminClient.isAdmin || adminClient.id !== comp.adminId) return;
-  const started = compAllHeats().some((h) => h.status !== 'pending' || h.results.length > 0);
+  const started = compTournamentStarted();
   if (started) {
     send(adminClient.ws, { t: 'error', message: 'Трассу нельзя менять после первого заезда' });
     return;
@@ -2251,7 +2435,7 @@ function compPendingHeatWithRoom(cap, withSources) {
   for (const heat of compAllHeats()) {
     if (heat.status !== 'pending') continue;
     if (!withSources && heat.sources.length) continue;
-    if ((heat.participants || []).length < cap) return heat;
+    if (compHeatHasRoom(heat, cap)) return heat;
   }
   return null;
 }
@@ -2259,7 +2443,7 @@ function compRoundPendingHeatWithRoom(round, cap) {
   if (!round) return null;
   for (const heat of round.heats) {
     if (heat.status !== 'pending' || heat.sources.length) continue;
-    if ((heat.participants || []).length < cap) return heat;
+    if (compHeatHasRoom(heat, cap)) return heat;
   }
   return null;
 }
@@ -2399,6 +2583,18 @@ function compAddStudent(adminClient, msg) {
     targets.push({ heat });
   }
 
+  const capForNew = compHeatCapacity();
+  for (const target of targets) {
+    if (target.heat && target.heat.sources.length
+      && !compHeatHasRoom(target.heat, capForNew)) {
+      send(adminClient.ws, {
+        t: 'error',
+        code: 'comp_students',
+        message: 'В следующем заезде места уже зарезервированы за проходящими участниками',
+      });
+      return;
+    }
+  }
   const sid = newStudent.id;
   comp.students.push(newStudent);
   /* Заезд может подрасти вместе с числом участников (в пределах числа ПК). */
@@ -2415,6 +2611,14 @@ function compAddStudent(adminClient, msg) {
     }
     if (heat.sources.length) {
       if (!Array.isArray(heat.extras)) heat.extras = [];
+      if (!compHeatHasRoom(heat, compHeatCapacity())) {
+        send(adminClient.ws, {
+          t: 'error',
+          code: 'comp_students',
+          message: 'В следующем заезде места уже зарезервированы за проходящими участниками',
+        });
+        continue;
+      }
       heat.extras.push(sid);
     } else {
       heat.participants.push(sid);
@@ -2524,11 +2728,15 @@ function compSetNextTrack(adminClient, msg) {
     return;
   }
   heat.track = r;
-  comp.track = r;
-  const room = rooms.get(comp.roomId);
-  if (room) {
-    room.params.race = r;
-    pushRoom(room);
+  /* Глобальную трассу комнаты меняем только для ближайшего заезда. Выбор
+     трассы далёкому будущему heat не должен менять текущую гонку. */
+  if (heat.id === comp.currentHeatId || heat.id === comp.nextHeatId) {
+    comp.track = r;
+    const room = rooms.get(comp.roomId);
+    if (room) {
+      room.params.race = r;
+      pushRoom(room);
+    }
   }
   compSaveState();
   compBroadcast();
@@ -2682,13 +2890,29 @@ function compAssignStation(adminClient, msg) {
 function compScheduleFinish(heat, reason, delay) {
   if (!comp || !heat) return;
   if (heat.finishTimer) clearTimeout(heat.finishTimer);
+  const ownerComp = comp;
+  const startToken = heat.startToken;
   heat.finishScheduled = true;
   heat.finishTimer = setTimeout(() => {
     heat.finishTimer = null;
-    if (!comp || comp.activeHeatId !== heat.id) return;
+    heat.finishScheduled = false;
+    if (comp !== ownerComp || comp.activeHeatId !== heat.id
+      || heat.startToken !== startToken || comp.phase !== 'running') return;
     const h = compFindHeat(heat.id);
     if (h && h.status === 'running') compFinalizeHeat(h, reason);
   }, Math.max(0, Number(delay) || 0));
+}
+function compNextRebindDelay(heat) {
+  if (!heat || !heat.live) return 0;
+  const now = Date.now();
+  let wait = 0;
+  for (const sid of heat.participants || []) {
+    const live = heat.live[sid];
+    if (!live || !live.disconnected) continue;
+    const until = Number(live.rebindUntil) || 0;
+    if (until > now) wait = Math.max(wait, until - now);
+  }
+  return wait;
 }
 function compHandleRace(client, msg) {
   if (!comp || comp.phase !== 'running') return;
@@ -2698,16 +2922,43 @@ function compHandleRace(client, msg) {
   const sid = Number(client.compSid);
   if (!heat.participants.includes(sid)) return;
   const prev = heat.live[sid];
-  /* Уже зафиксированный результат (финиш/сход) не переписываем: иначе
-     гонщик «улучшал» бы время после финиша остальных. */
-  if (prev && (prev.done || prev.failed)) return;
+  /* Финальный и явный DNF-результат не переписываем. Провизорный DNF от
+     обрыва связи снимается только через rebind, а не новым race-пакетом. */
+  if (prev && (prev.done || (prev.failed && !prev.disconnected))) return;
   const time = Math.max(0, Math.min(3600, Number(msg.time) || 0));
   const track = sanitizeRace(heat.track) || sanitizeRace(comp.track);
   let done = !!msg.done;
   let fin = null;
   if (done) {
-    /* Те же границы, что в solo и отчёте сайта: иначе станция присылает
-       0.1 с, забирает первое место, а результат уезжает в рейтинг/рекорды. */
+    const expectedTrack = sanitizeRace(heat.track) || sanitizeRace(comp.track);
+    const rowTrack = sanitizeRace(msg.track);
+    const rowMode = msg.mode === 'acro' ? 'acro' : 'angle';
+    if ((rowTrack && rowTrack !== expectedTrack)
+      || (msg.mode && rowMode !== sanitizeMode(comp.mode))) {
+      console.warn('[comp] finish from another track/mode ignored:', {
+        sid, rowTrack, expectedTrack, rowMode, expectedMode: comp.mode,
+      });
+      return;
+    }
+    const expectedGates = results.raceGateCount(expectedTrack);
+    const progClaim = Math.max(0, Math.min(1000, Number(msg.prog) || 0));
+    if (expectedGates > 0 && progClaim < expectedGates) {
+      console.warn('[comp] finish without all gates ignored:', {
+        sid, expectedTrack, expectedGates, prog: progClaim,
+      });
+      return;
+    }
+    /* Те же границы, что в solo и отчёте сайта, плюс серверное время:
+       «мгновенный реалистичный» финиш не должен проходить только потому,
+       что клиент прислал правдоподобные fin/time. */
+    const elapsed = compRaceElapsed(heat);
+    const minFin = results.raceMinTime(expectedTrack);
+    if (!(elapsed > 0) || elapsed + 1.0 < minFin
+      || time > elapsed + 2.0
+      || (msg.fin != null && Number(msg.fin) > elapsed + 2.0)) {
+      console.warn('[comp] finish exceeds server elapsed:', { sid, track, time, fin: msg.fin, elapsed });
+      return;
+    }
     fin = results.validateFinishTime(track, time, msg.fin);
     if (fin === null) {
       console.warn('[comp] invalid finish time ignored:', { sid, track, fin: msg.fin, time });
@@ -2716,10 +2967,13 @@ function compHandleRace(client, msg) {
   }
   const rec = {
     done,
-    failed: !!msg.failed,
+    failed: done ? false : !!msg.failed,
     fin: done ? fin : null,
     time,
     prog: Math.max(0, Math.min(1000, Number(msg.prog) || 0)),
+    disconnected: false,
+    rebindUntil: 0,
+    reportedAt: Date.now(),
   };
   heat.live[sid] = rec;
   const out = {
@@ -2736,7 +2990,7 @@ function compHandleRace(client, msg) {
   if (room) {
     for (const c of room.members.values()) {
       if (c.ws === client.ws) continue;
-      if (c.id === room.hostId || compClientActive(c, room)) send(c.ws, out);
+      if (c.id === room.hostId || compClientActive(c, room) || c.compViewer) send(c.ws, out);
     }
   }
   const allDone = heat.participants.every((s) => {
@@ -2744,10 +2998,8 @@ function compHandleRace(client, msg) {
     return !!(l && (l.done || l.failed));
   });
   if (allDone && !heat.finishScheduled) {
-    const wait = heat.rebindUntil && heat.rebindUntil > Date.now()
-      ? heat.rebindUntil - Date.now()
-      : 150;
-    compScheduleFinish(heat, 'all-done', wait);
+    const wait = Math.max(150, compNextRebindDelay(heat));
+    compScheduleFinish(heat, allDone ? 'all-done' : 'disconnect', wait);
   }
 }
 
@@ -2786,6 +3038,10 @@ function roomInfo(room) {
     host_user_id: room.hostId,
     host_name: host ? host.name : '',
     started: room.started,
+    startedAt: Number(room.startedAt) || 0,
+    raceElapsed: room.started && room.startedAt
+      ? Math.max(0, (Date.now() - Number(room.startedAt)) / 1000)
+      : 0,
     max: room.max,
   };
 }
@@ -2825,7 +3081,22 @@ function lobbyMessage(client, roomsSnap) {
 }
 
 function send(ws, obj) {
-  try { ws.send(typeof obj === 'string' ? obj : JSON.stringify(obj)); } catch (_) {}
+  try {
+    if (!ws || ws.readyState !== 1) return false;
+    /* Медленный клиент не должен бесконечно накапливать исходящую очередь.
+       Промежуточные st можно потерять (следующий кадр придёт снова), а при
+       систематическом переполнении сокет закрывается. */
+    const buffered = Number(ws.bufferedAmount) || 0;
+    if (buffered > 8 * 1024 * 1024) {
+      try { ws.terminate(); } catch (_) {}
+      return false;
+    }
+    if (buffered > 2 * 1024 * 1024 && obj && obj.t === 'st') return false;
+    ws.send(typeof obj === 'string' ? obj : JSON.stringify(obj));
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 let lobbyBroadcastTimer = null;
@@ -2880,6 +3151,10 @@ function assignSlot(room, exceptId) {
   return -1;
 }
 function joinRoom(client, room) {
+  /* Повторный join/quick в ту же комнату идемпотентен. Раньше leaveRoom()
+     удалял комнату, а join продолжал добавлять клиента в уже удалённый
+     объект — получалась «комната-призрак». */
+  if (client.roomId === room.id && room.members.has(client.id)) return true;
   if (room.members.size >= room.max) return false;
   if (client.roomId) leaveRoom(client);
   const slot = assignSlot(room, client.id);
@@ -2903,7 +3178,8 @@ function leaveRoom(client) {
      после F5 или обрыва Wi-Fi он мог вернуться в идущий заезд. */
   if (!isComp && !wasHost && room.started && (room.pair || room.director)) {
     if (!room.departed) room.departed = new Map();
-    room.departed.set(client.name, { at: Date.now() });
+    const key = client.resumeToken ? ('t:' + client.resumeToken) : ('n:' + client.name);
+    room.departed.set(key, { at: Date.now(), name: client.name });
   }
 
   /* Соревнование: уход администратора не уничтожает турнир (доска может
@@ -2938,17 +3214,30 @@ function leaveRoom(client) {
          не началась: F5 после настройки камеры не должен давать сход. */
       if (heat && heat.status === 'running' && comp.phase === 'running') {
         const sid = Number(client.compSid);
-        heat.live[sid] = { done: false, failed: true, fin: null, time: 0, prog: 0 };
-        /* DNF провизорный: перезагрузка страницы и обрыв Wi-Fi не должны
-           стоить места/очков, поэтому финализацию откладываем. */
-        heat.rebindUntil = Date.now() + COMP_REBIND_GRACE_MS;
+        const prev = heat.live[sid];
+        /* Финиш и явный сход — терминальны: закрытие вкладки после финиша
+           не должно превращать результат в DNF. */
+        if (!(prev && (prev.done || (prev.failed && !prev.disconnected)))) {
+          heat.live[sid] = {
+            done: false,
+            failed: true,
+            fin: null,
+            time: 0,
+            prog: 0,
+            disconnected: true,
+            disconnectedAt: Date.now(),
+            rebindUntil: Date.now() + COMP_REBIND_GRACE_MS,
+          };
+        }
         const allDone = heat.participants.every((s) => {
           const l = heat.live[s];
           return !!(l && (l.done || l.failed));
         });
-        /* Перезапускаем таймер, даже если он уже был: иначе финиш другого
-           гонщика за 150 мс до отключения финализировал бы заезд сразу. */
-        if (allDone) compScheduleFinish(heat, 'disconnect', COMP_REBIND_GRACE_MS);
+        /* Ждём максимум из индивидуальных grace period, не общий heat-таймер:
+           возврат одного не должен лишать остальных времени на reconnect. */
+        if (allDone) {
+          compScheduleFinish(heat, 'disconnect', Math.max(150, compNextRebindDelay(heat)));
+        }
       }
     }
     client.compHeatId = 0;
@@ -2988,12 +3277,110 @@ function applyControl(room, client, ctrl) {
     const r = sanitizeRace(ctrl.race);
     if (r) { room.params = room.params || {}; room.params.race = r; }
   }
-  if ('started' in ctrl) room.started = !!ctrl.started;
+  if ('started' in ctrl) {
+    const next = !!ctrl.started;
+    /* Начатый заезд нельзя «отменить» сменой started=false: иначе хост мог
+       вернуть комнату в лобби и повторно зафиксировать roster. */
+    if (next && !room.started) {
+      room.started = true;
+      room.startedAt = Date.now();
+      room.startRoster = [];
+    } else if (!next && room.started) {
+      room.started = true;
+    } else {
+      room.started = next;
+    }
+    /* Рестарт той же комнаты — новая попытка: серверное время и актуальный
+       стартовый состав. Иначе ушедший B навсегда оставался DNF, а новый C
+       отбрасывался из отчёта. */
+    const restarted = next && !!ctrl.startedAt && Number(room.startedAt) > 0;
+    if (restarted) room.startedAt = Date.now();
+    if (next && (restarted || !room.startRoster || !room.startRoster.length)) {
+      room.startRoster = [...room.members.values()].map((c) => ({
+        user_id: Number(c.id),
+        name: c.name,
+        role: (room.pair || room.director) && c.id === room.hostId ? 'spectator' : 'racer',
+      }));
+    }
+  }
   if ('title' in ctrl) { const t = sanitizeName(ctrl.title, 60); if (t) room.title = t; }
   if ('max' in ctrl && !room.pair && !room.director) {
     const m = sanitizeMax(ctrl.max, client.isAdmin);
     if (m >= room.members.size) room.max = m;
   }
+}
+/* Итог обычной LAN-гонки строим по замороженному roster, а не по строкам
+   клиента: неизвестные UID, дубли и пропавшие участники не должны попадать
+   в локальную историю/рекорды. */
+function netResultRows(room, msg) {
+  if (!room || !room.started || !Number(room.startedAt)) return [];
+  const roster = Array.isArray(room.startRoster) ? room.startRoster : [];
+  const racers = roster.filter((p) => p.role !== 'spectator' && Number(p.user_id) > 0);
+  if (racers.length < 2) return [];
+  const raw = new Map();
+  const elapsed = Math.max(0, (Date.now() - Number(room.startedAt)) / 1000);
+  for (const r of (Array.isArray(msg.rows) ? msg.rows : [])) {
+    const uid = Number(r && r.user_id) || 0;
+    if (!racers.some((p) => Number(p.user_id) === uid) || raw.has(uid)) continue;
+    const member = racers.find((p) => Number(p.user_id) === uid);
+    let done = !!(r && r.done);
+    let time = Math.max(0, Math.min(3600, Number(r && r.time) || 0));
+    let fin = r && r.fin != null ? Number(r.fin) : null;
+    if (!Number.isFinite(fin)) fin = null;
+    if (done) {
+      const roomTrack = sanitizeRace(room.params && room.params.race) || '';
+      const roomMode = sanitizeMode(room.params && room.params.mode);
+      const rowTrack = sanitizeRace(r && r.track) || '';
+      const rowMode = (r && r.mode === 'acro') ? 'acro' : 'angle';
+      const validated = results.validateFinishTime(roomTrack, time, fin);
+      const needGates = results.raceGateCount(roomTrack);
+      const progClaim = Math.max(0, Math.min(1000, Number(r && r.prog) || 0));
+      const minFin = results.raceMinTime(roomTrack);
+      if (validated === null || time > elapsed + 2.0
+        || (fin != null && fin > elapsed + 2.0)
+        || elapsed + 1.0 < minFin
+        || (needGates > 0 && progClaim < needGates)
+        || (roomTrack && rowTrack && rowTrack !== roomTrack)
+        || (r && r.mode && rowMode !== roomMode)) {
+        done = false;
+        fin = null;
+      } else {
+        fin = validated;
+      }
+    } else {
+      fin = null;
+    }
+    raw.set(uid, {
+      user_id: uid,
+      name: member.name,
+      place: 0,
+      fin: done ? fin : null,
+      time,
+      prog: Math.max(0, Math.min(1000, Number(r && r.prog) || 0)),
+      done,
+      failed: !done,
+    });
+  }
+  const rows = racers.map((p) => {
+    const uid = Number(p.user_id);
+    return raw.get(uid) || {
+      user_id: uid,
+      name: p.name,
+      place: 0,
+      fin: null,
+      time: 0,
+      prog: 0,
+      done: false,
+      failed: true,
+    };
+  });
+  rows.sort((a, b) => {
+    if (a.done !== b.done) return a.done ? -1 : 1;
+    if (a.done) return (a.fin || 0) - (b.fin || 0);
+    return b.prog - a.prog;
+  });
+  rows.forEach((r, i) => { r.place = i + 1; });
+  return rows;
 }
 function welcome(ws, client, room) {
   const isAdmin = !!client.isAdmin;
@@ -3028,7 +3415,19 @@ function welcome(ws, client, room) {
 /* ───────────────────────── WebSocket ───────────────────────── */
 /* 256 КБ: comp_create несёт справочник auth-web целиком (до COMP_ROSTER_MAX
    учеников; 64 КБ хватало примерно на 900 записей). */
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 });
+/* Большой roster (до 1500 учеников) не помещается в 256 KiB. Общий предел
+   поднят до 1 MiB, но все сообщения, кроме создания турнира, дополнительно
+   ограничены 64 KiB после JSON.parse. */
+const wss = new WebSocketServer({
+  server,
+  path: '/ws',
+  maxPayload: 1024 * 1024,
+  verifyClient(info) {
+    if (!ALLOWED_ORIGINS.length) return true;
+    const origin = String((info.req.headers && info.req.headers.origin) || '');
+    return !!origin && ALLOWED_ORIGINS.includes(origin);
+  },
+});
 
 /* ws переэмитит ошибки http-сервера (в т.ч. EADDRINUSE) на WebSocketServer,
    поэтому «занятый порт» ловим и здесь: иначе ошибка станет uncaught и
@@ -3047,6 +3446,7 @@ function makeClient(ws) {
     compViewer: false,
     compWantsControl: false,
     station: '',
+    resumeToken: '',
     ws,
     roomId: 0,
     slot: -1,
@@ -3070,20 +3470,36 @@ function allow(client, type) {
     client.stCount += 1;
     return client.stCount <= ST_RATE;
   }
-  client.ctrlCount += 1;
+  const cost = type === 'race_result' ? 10
+    : type === 'solo_result' ? 5
+      : type === 'comp_create' ? 4 : 1;
+  client.ctrlCount += cost;
   return client.ctrlCount <= CTRL_RATE;
 }
 function validVec(v, n) {
   return Array.isArray(v) && v.length === n && v.every((x) => typeof x === 'number' && isFinite(x));
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
   ws.isAlive = true;
+  const ip = String((req && req.socket && req.socket.remoteAddress) || '');
+  let fromIp = 0;
+  for (const c of clients.values()) {
+    if (c.ip === ip && c.ws && c.ws.readyState === 1) fromIp += 1;
+  }
+  if (clients.size >= MAX_CLIENTS || fromIp >= MAX_CLIENTS_PER_IP) {
+    try { ws.close(4008, 'too many connections'); } catch (_) {}
+    return;
+  }
   const client = makeClient(ws);
+  client.ip = ip;
   clients.set(ws, client);
   send(ws, lobbyMessage(client));
 
-  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('pong', () => {
+    ws.isAlive = true;
+    client.seenAt = Date.now();
+  });
   ws.on('error', () => {});
 
   ws.on('message', (raw) => {
@@ -3091,6 +3507,10 @@ wss.on('connection', (ws) => {
     try { msg = JSON.parse(raw); } catch (_) { return; }
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
     client.seenAt = Date.now();
+    /* Отдельные лимиты по типу: большой payload допустим только для
+       comp_create с полным списком школы. */
+    const rawLen = Buffer.isBuffer(raw) ? raw.length : Buffer.byteLength(String(raw));
+    if (msg.t !== 'comp_create' && rawLen > 64 * 1024) return;
     if (!allow(client, msg.t)) return;
 
     /* Одно сообщение не должно оставлять состояние полу-обновлённым:
@@ -3099,10 +3519,28 @@ wss.on('connection', (ws) => {
     switch (msg.t) {
       case 'hello': {
         client.name = sanitizeName(msg.name) || client.name;
+        client.resumeToken = sanitizeResumeToken(msg.resume);
+        /* F5/реконнект той же вкладки: атомарно вытесняем её полуоткрытый
+           старый сокет, не дожидаясь TCP-close. */
+        if (client.resumeToken) {
+          for (const other of clients.values()) {
+            if (other === client || other.resumeToken !== client.resumeToken) continue;
+            if (other.roomId) leaveRoom(other);
+            try { other.ws.close(4001, 'replaced by reconnect'); } catch (_) {}
+          }
+        }
         client.isAdmin = ADMIN_KEY !== '' && String(msg.admin || '') === ADMIN_KEY;
-        client.compViewer = !!msg.compview && client.isAdmin;
+        const watchByToken = !!msg.compview && watchTokenMatches(msg.watch);
+        client.compViewer = watchByToken || (!!msg.compview && client.isAdmin);
         client.compAdmin = !!msg.compadmin && client.isAdmin && !client.compViewer;
         client.compWantsControl = false;
+        if (msg.compview && !client.isAdmin && !watchByToken) {
+          send(ws, {
+            t: 'error',
+            code: 'comp_view_denied',
+            message: 'Ссылка наблюдателя недействительна или устарела',
+          });
+        }
         const station = sanitizeStation(msg.station);
         if (station && station !== client.station) {
           let conflict = null;
@@ -3114,15 +3552,21 @@ wss.on('connection', (ws) => {
                ?station=... выбивала настоящую машину из турнира и получала
                её состояние. Исключение — сокет, который «завис» без комнаты
                (закрытая вкладка, оборванный Wi-Fi): через 45 с молчания
-               метку можно занять. */
+               метку можно занять. Тот же resume-token означает F5/реконнект
+               этой же вкладки — старый полуоткрытый сокет заменяем сразу. */
             const idleFor = now - Number(other.seenAt || 0);
             const staleIdle = !other.roomId && idleFor > 45000;
-            if (alive && !staleIdle) {
+            const sameSession = !!(client.resumeToken
+              && other.resumeToken === client.resumeToken);
+            if (alive && !staleIdle && !sameSession) {
               conflict = other;
               break;
             }
             other.station = '';
             if (other.roomId) leaveRoom(other);
+            if (sameSession && alive) {
+              try { other.ws.close(4001, 'replaced by reconnect'); } catch (_) {}
+            }
             send(other.ws, {
               t: 'error',
               code: 'station_taken',
@@ -3191,7 +3635,10 @@ wss.on('connection', (ws) => {
         /* Вернуться в идущую пару/директорскую гонку можно только под тем
            же именем в течение минуты (F5/обрыв Wi-Fi). Новых участников не
            пускаем — иначе они влезали бы в чужой заезд. */
-        const departed = room.departed && room.departed.get(client.name);
+        const departedKey = client.resumeToken
+          ? ('t:' + client.resumeToken)
+          : ('n:' + client.name);
+        const departed = room.departed && room.departed.get(departedKey);
         const canRejoin = !!((room.pair || room.director) && room.started
           && departed && Date.now() - Number(departed.at || 0) < 60000);
         if (!roomComp && (room.pair || room.director) && room.started && !canRejoin) {
@@ -3199,7 +3646,7 @@ wss.on('connection', (ws) => {
           break;
         }
         if (room.members.size >= room.max) { send(ws, { t: 'error', message: 'Комната заполнена' }); break; }
-        if (canRejoin) room.departed.delete(client.name);
+        if (canRejoin) room.departed.delete(departedKey);
         joinRoom(client, room);
         welcome(ws, client, room);
         pushRoom(room);
@@ -3294,29 +3741,22 @@ wss.on('connection', (ws) => {
         const room = rooms.get(client.roomId);
         if (!room || room.hostId !== client.id) break;
         if (room.params && room.params.competition) break;
-        const rows = (Array.isArray(msg.rows) ? msg.rows : []).slice(0, 8).map((r) => {
-          const uid = Number(r && r.user_id) || 0;
-          const member = room.members.get(uid);
-          return {
-            user_id: uid,
-            name: member ? member.name : String((r && r.name) || '').slice(0, 60),
-            place: Number(r && r.place) || 0,
-            fin: r && r.fin != null ? Number(r.fin) : null,
-            time: Number(r && r.time) || 0,
-            prog: Number(r && r.prog) || 0,
-            done: !!(r && r.done),
-            failed: !!(r && r.failed),
-          };
-        });
-        const track = sanitizeRace(msg.track) || sanitizeRace(room.params && room.params.race);
-        results.archiveNetEvent({
-          roomId: room.id,
-          title: room.title,
-          track,
-          mode: (room.params && room.params.mode) || 'angle',
-          raceKey: msg.race_key,
-          rows,
-        });
+        if (!room.started) break;
+        /* Трасса — из настроек комнаты. «Лесная дорога» в лобби задаётся
+           map='forest' без params.race, поэтому для неё есть явный fallback. */
+        let track = sanitizeRace(room.params && room.params.race);
+        if (!track && room.map === 'forest') track = 'forest';
+        const rows = netResultRows(room, msg);
+        if (track && rows.length >= 2) {
+          results.archiveNetEvent({
+            roomId: room.id,
+            title: room.title,
+            track,
+            mode: (room.params && room.params.mode) || 'angle',
+            raceKey: msg.race_key,
+            rows,
+          });
+        }
         break;
       }
 
@@ -3353,6 +3793,9 @@ wss.on('connection', (ws) => {
           done: !!msg.done,
           failed: !!msg.failed,
           fin,
+          track: sanitizeRace(msg.track) || '',
+          mode: msg.mode === 'acro' ? 'acro' : 'angle',
+          epoch: typeof msg.epoch === 'string' ? msg.epoch.slice(0, 80) : '',
         };
         for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);
         break;
@@ -3369,6 +3812,7 @@ wss.on('connection', (ws) => {
         if ((msg.t === 'go' || msg.t === 'reset') && room.hostId !== client.id) break;
         /* Поля собираем по allow-list, а не пересылаем всё тело клиента. */
         const out = { t: msg.t, id: client.id };
+        if (typeof msg.epoch === 'string') out.epoch = msg.epoch.slice(0, 80);
         if (msg.t === 'go') {
           const sec = Number(msg.sec);
           if (Number.isFinite(sec) && sec >= 0 && sec <= 30) out.sec = sec;

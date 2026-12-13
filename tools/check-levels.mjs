@@ -151,6 +151,10 @@ for (const [i, obj] of levelObjs.entries()) {
     literalGates: /^\s*gates\s*:\s*\[/m.test(obj),
     gateTypes: [...obj.matchAll(/\btype\s*:\s*'(ring|hover|heading|altitude|land)'/g)].map((m) => m[1]),
   };
+  const briefGates = /(\d+)\s+ворот/.exec((lv.name || '') + ' ' + (lv.brief || ''));
+  lv.gateCount = lv.literalGates
+    ? lv.gateTypes.length
+    : (briefGates ? Number(briefGates[1]) : null);
   levels.push(lv);
 
   const at = `LEVELS[${i}]${lv.id ? ` (${lv.id})` : ''}`;
@@ -259,10 +263,11 @@ function compareLimits(label, parsed){
   for (const [track, lim] of parsed){
     const lv = byTrack.get(track);
     if (!lv) { fail(`${label}: лишняя трасса «${track}»`); continue; }
-    for (const k of ['star3', 'star2', 'timeLimit']){
-      if (lv[k] == null) { fail(`${label}/${track}: в LEVELS нет ${k}`); continue; }
-      if (Number(lim[k]) !== Number(lv[k])) {
-        fail(`${label}/${track}: ${k}=${lim[k]}, а в LEVELS ${lv[k]}`);
+    for (const k of ['star3', 'star2', 'timeLimit', 'gates']){
+      const want = k === 'gates' ? lv.gateCount : lv[k];
+      if (want == null) { fail(`${label}/${track}: в LEVELS нет ${k}`); continue; }
+      if (Number(lim[k]) !== Number(want)) {
+        fail(`${label}/${track}: ${k}=${lim[k]}, а в LEVELS ${want}`);
       }
     }
   }
@@ -273,8 +278,11 @@ function compareLimits(label, parsed){
 try {
   const block = limBlock(read('relay/results.js'), 'const RACE_LIMITS');
   const parsed = new Map();
-  for (const m of block.matchAll(/([a-z0-9]+)\s*:\s*\{\s*star3\s*:\s*([\d.]+)\s*,\s*star2\s*:\s*([\d.]+)\s*,\s*timeLimit\s*:\s*([\d.]+)\s*\}/g)){
-    parsed.set(m[1], { star3: Number(m[2]), star2: Number(m[3]), timeLimit: Number(m[4]) });
+  for (const m of block.matchAll(/([a-z0-9]+)\s*:\s*\{\s*star3\s*:\s*([\d.]+)\s*,\s*star2\s*:\s*([\d.]+)\s*,\s*timeLimit\s*:\s*([\d.]+)\s*,\s*gates\s*:\s*([\d.]+)\s*\}/g)){
+    parsed.set(m[1], {
+      star3: Number(m[2]), star2: Number(m[3]),
+      timeLimit: Number(m[4]), gates: Number(m[5]),
+    });
   }
   compareLimits('relay/results.js RACE_LIMITS', parsed);
   registries.push(`RACE_LIMITS (${parsed.size})`);
@@ -282,8 +290,11 @@ try {
 try {
   const block = limBlock(read('server/lib/http.php'), 'const FLY_RACE_LIMITS');
   const parsed = new Map();
-  for (const m of block.matchAll(/'([a-z0-9]+)'\s*=>\s*\[\s*'star3'\s*=>\s*([\d.]+)\s*,\s*'star2'\s*=>\s*([\d.]+)\s*,\s*'timeLimit'\s*=>\s*([\d.]+)\s*\]/g)){
-    parsed.set(m[1], { star3: Number(m[2]), star2: Number(m[3]), timeLimit: Number(m[4]) });
+  for (const m of block.matchAll(/'([a-z0-9]+)'\s*=>\s*\[\s*'star3'\s*=>\s*([\d.]+)\s*,\s*'star2'\s*=>\s*([\d.]+)\s*,\s*'timeLimit'\s*=>\s*([\d.]+)\s*,\s*'gates'\s*=>\s*([\d.]+)\s*\]/g)){
+    parsed.set(m[1], {
+      star3: Number(m[2]), star2: Number(m[3]),
+      timeLimit: Number(m[4]), gates: Number(m[5]),
+    });
   }
   compareLimits('server/lib/http.php FLY_RACE_LIMITS', parsed);
   registries.push(`FLY_RACE_LIMITS (${parsed.size})`);

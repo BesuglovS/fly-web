@@ -113,6 +113,13 @@ test('одиночный рекорд: время и звёзды проверя
   assert.equal(Number(row.stars), 2, 'звёзды считаются по времени, а не по запросу клиента');
 });
 
+test('число целей трассы известно серверу', () => {
+  assert.equal(results.raceGateCount('utt1'), 10);
+  assert.equal(results.raceGateCount('utt2'), 8);
+  assert.equal(results.raceGateCount('city17'), 40);
+  assert.equal(results.raceGateCount('unknown'), 0);
+});
+
 test('время финиша соревнования проверяется по нормативам трассы', () => {
   const v = results.validateFinishTime;
   assert.equal(v('utt1', 0.5, 0.5), null, '0.5 с — подделка');
@@ -174,4 +181,54 @@ test('прерванная запись архива подхватываетс�
   t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
 
   assert.equal(results.syncStatus().total, 1, 'архив должен читаться из .tmp');
+});
+
+test('пустой основной JSON не мешает восстановлению из .tmp', (t) => {
+  const dir = tmpDir();
+  const archive = {
+    version: 1,
+    updatedAt: Date.now(),
+    events: [makeEvent('k-empty-main')],
+  };
+  fs.writeFileSync(path.join(dir, 'results.json'), '');
+  fs.writeFileSync(path.join(dir, 'results.json.tmp'), JSON.stringify(archive));
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: '' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+
+  assert.equal(results.syncStatus().total, 1, 'валидный .tmp должен подхватиться');
+});
+
+test('сетевой итог сохраняет формат race и DNS-флаг', (t) => {
+  const dir = tmpDir();
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: '' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+
+  assert.equal(results.archiveNetEvent({
+    roomId: 7,
+    raceKey: 'epoch-1',
+    track: 'utt1',
+    mode: 'angle',
+    rows: [
+      { user_id: 1, name: 'A', done: true, fin: 45, time: 45, prog: 40 },
+      { user_id: 2, name: 'B', done: false, failed: true, dns: true, time: 0, prog: 0 },
+    ],
+  }), true);
+  const ev = results.history(1)[0];
+  assert.equal(ev.format, 'race');
+  assert.equal(ev.rows[1].dns, true);
+});
+
+test('некорректный 2xx sync не считается успешным', async (t) => {
+  const dir = initWith([makeEvent('comp:sync-bad')]);
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: 'test-token' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+
+  const realFetch = global.fetch;
+  global.fetch = async () => ({ ok: true, status: 200, text: async () => '{}' });
+  t.after(() => { global.fetch = realFetch; });
+  await results.trySync();
+  const st = results.syncStatus();
+  assert.equal(st.pending, 1, 'событие не должно исчезнуть из очереди');
+  assert.equal(st.lastSyncOk, false, 'malformed 2xx — ошибка');
+  assert.match(st.lastSyncError, /Некорректный ответ|не подтвердил/);
 });

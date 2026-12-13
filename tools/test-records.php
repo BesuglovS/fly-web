@@ -22,12 +22,12 @@ $now = time();
 
 /* --- одиночные рекорды --- */
 $solo = $db->prepare(
-    'INSERT INTO solo_records (user_id, name, class_name, track, mode, time, stars, attempts, best_at, last_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO solo_records (user_id, name, name_norm, class_name, track, mode, time, stars, attempts, best_at, last_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 );
-$solo->execute([1, 'A', '7 В', 'utt1', 'angle', 40.0, 3, 3, $now - 3000, $now - 3000]);
-$solo->execute([2, 'B', '', 'utt1', 'angle', 45.0, 2, 1, $now - 3000, $now - 3000]);
-$solo->execute([1, 'A', '7 В', 'utt1', 'acro', 30.0, 3, 1, $now - 3000, $now - 3000]);
+$solo->execute([1, 'A', flyResultsNameNorm('A'), '7 В', 'utt1', 'angle', 40.0, 3, 3, $now - 3000, $now - 3000]);
+$solo->execute([2, 'B', flyResultsNameNorm('B'), '', 'utt1', 'angle', 45.0, 2, 1, $now - 3000, $now - 3000]);
+$solo->execute([1, 'A', flyResultsNameNorm('A'), '7 В', 'utt1', 'acro', 30.0, 3, 1, $now - 3000, $now - 3000]);
 
 /* --- события --- */
 $insEvent = $db->prepare(
@@ -35,15 +35,15 @@ $insEvent = $db->prepare(
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 );
 $insRow = $db->prepare(
-    'INSERT INTO race_rows (event_id, user_id, name, class_name, place, fin, time, prog, done, failed)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO race_rows (event_id, user_id, name, name_norm, class_name, place, fin, time, prog, done, failed)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 );
 $event = static function (string $key, string $class, string $track, string $mode, int $rated, int $ts) use ($db, $insEvent): int {
     $insEvent->execute([$key, 'comp', 'Заезд', $class, $track, $mode, 'heats', $rated, $ts, $ts]);
     return (int) $db->lastInsertId();
 };
 $row = static function (int $eventId, int $uid, string $name, ?float $fin, int $done, int $failed, int $place) use ($insRow): void {
-    $insRow->execute([$eventId, $uid, $name, '', $place, $fin, $fin ?? 0, $done ? 100 : 0, $done, $failed]);
+    $insRow->execute([$eventId, $uid, $name, flyResultsNameNorm($name), '', $place, $fin, $fin ?? 0, $done ? 100 : 0, $done, $failed]);
 };
 
 $ratedAngle = $event('rated-angle', '8 А', 'utt1', 'angle', 1, $now - 1000);
@@ -146,6 +146,13 @@ $check('class filter groups', count($classFiltered['groups']), 2);
 $q = flyResultsRecords($db, ['per' => 10, 'q' => 'ван']);
 $check('q filter total', (int) $q['total'], 1);
 $check('q filter time', (float) $q['groups'][0]['rows'][0]['time'], 43.0);
+/* Unicode case-fold: SQLite LIKE не приводит регистр кириллицы, поэтому
+   поиск идёт по name_norm (BE-08). */
+$qUpper = flyResultsRecords($db, ['per' => 10, 'q' => 'ИВАН']);
+$check('q filter uppercase total', (int) $qUpper['total'], 1);
+$check('q filter uppercase time', (float) $qUpper['groups'][0]['rows'][0]['time'], 43.0);
+$qMixed = flyResultsRecords($db, ['per' => 10, 'q' => 'ИвАн']);
+$check('q filter mixed case total', (int) $qMixed['total'], 1);
 
 $paged = flyResultsRecords($db, ['per' => 2, 'track' => 'utt1', 'mode' => 'angle']);
 $check('per slice rows', count($paged['groups'][0]['rows']), 2);

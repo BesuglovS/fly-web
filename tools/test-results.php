@@ -64,8 +64,8 @@ function ingestEvent(int $finishedAt, float $fin): array
         'format' => 'race',
         'finishedAt' => $finishedAt,
         'rows' => [
-            ['user_id' => 1, 'name' => 'A', 'done' => 1, 'fin' => $fin, 'time' => $fin],
-            ['user_id' => 2, 'name' => 'B', 'done' => 1, 'fin' => 50, 'time' => 50],
+            ['user_id' => 1, 'name' => 'A', 'done' => 1, 'fin' => $fin, 'time' => $fin, 'prog' => 40],
+            ['user_id' => 2, 'name' => 'B', 'done' => 1, 'fin' => 50, 'time' => 50, 'prog' => 40],
         ],
     ];
 }
@@ -109,6 +109,30 @@ flyApplyControl($db, $roomId, 42, ['started' => true], $now + 3, false);
 $params = json_decode((string) $db->query("SELECT params FROM rooms WHERE id = {$roomId}")->fetchColumn(), true);
 $check('roster not re-captured', count($params['roster'] ?? []), 1);
 $check('hostAtStart kept', (int) ($params['hostAtStart'] ?? 0), 42);
+
+/* Новый заезд в той же комнате (startedAt) — новый актуальный roster. */
+$db->exec("INSERT INTO players (user_id, name, room_id, slot, seen_at, joined_at)
+           VALUES (3, 'C', {$roomId}, 2, {$now}, {$now})");
+flyApplyControl($db, $roomId, 42, ['started' => true, 'startedAt' => $now * 1000], $now + 4, false);
+$params = json_decode((string) $db->query("SELECT params FROM rooms WHERE id = {$roomId}")->fetchColumn(), true);
+$check('restart -> roster refreshed', count($params['roster'] ?? []), 3);
+$check('restart -> server startedAt', (int) ($params['startedAt'] ?? 0), ($now + 4) * 1000);
+
+/* ── 4. Pair/director: после F5 возвращается только стартовый состав ── */
+$pairId = flyCreateRoom($db, 42, 'Admin', 'Пара', $now, 3, true, false);
+$db->exec("DELETE FROM players WHERE user_id IN (2,3,4)");
+$db->prepare('INSERT INTO players (user_id, name, room_id, slot, seen_at, joined_at) VALUES (?, ?, ?, ?, ?, ?)')
+    ->execute([2, 'R1', $pairId, 0, $now, $now]);
+$db->prepare('INSERT INTO players (user_id, name, room_id, slot, seen_at, joined_at) VALUES (?, ?, ?, ?, ?, ?)')
+    ->execute([3, 'R2', $pairId, 1, $now, $now]);
+flyApplyControl($db, $pairId, 42, ['started' => true, 'startedAt' => ($now - 20) * 1000], $now, true);
+flyRemovePlayer($db, 2, $pairId, $now + 1);
+$intruder = flyJoinRoom($db, 4, 'New', $pairId, $now + 2);
+$rejoin = flyJoinRoom($db, 2, 'R1', $pairId, $now + 2);
+$pairParams = json_decode((string) $db->query("SELECT params FROM rooms WHERE id = {$pairId}")->fetchColumn(), true);
+$check('pair: участник стартового roster возвращается', (bool) $rejoin['ok'], true);
+$check('pair: чужой после старта отклонён', (int) ($intruder['code'] ?? 0), 409);
+$check('pair: startedAt взят по серверным часам', (int) ($pairParams['startedAt'] ?? 0), $now * 1000);
 
 if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");

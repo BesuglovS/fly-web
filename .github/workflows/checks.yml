@@ -25,17 +25,24 @@ jobs:
           node --check public/tracks.js
           node --check public/ui-format.js
           node --check relay/server.js
+          node --check relay/supervisor.js
           node --check relay/results.js
           node --check relay/purge-old-results.js
           node --check tools/check-levels.mjs
           node --check tools/check-encoding.mjs
+          node --check public/fpv-utils.js
+          node --check public/net-clock.js
+          node --check tools/check-relay-zip.mjs
           node --check tools/test-gates.mjs
+          node --check tools/test-client-logic.mjs
+          node --check tools/test-browser-smoke.mjs
 
       - name: Levels, encoding, gates
         run: |
           node tools/check-levels.mjs
           node tools/check-encoding.mjs
           node tools/test-gates.mjs
+          node tools/test-client-logic.mjs
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -55,9 +62,27 @@ jobs:
           php tools/test-signals.php
           php tools/test-results.php
           php tools/test-records.php
+          php tools/test-report.php
+          php tools/test-maintenance.php
+          php tools/test-migration.php
 
-      - name: Relay tests
+      - name: Relay install and audit
         working-directory: relay
         run: |
           npm ci
-          npm test
+          # SEC-01: high-severity DoS в ws 8.22.0; обновление до 8.23.x обязательно.
+          npm audit --omit=dev --audit-level=high
+
+      # Живые тесты сами создают временный FLY_DATA_DIR и отключают sync.
+      - name: Browser smoke (app boot + competition start)
+        run: node tools/test-browser-smoke.mjs
+
+      - name: Relay tests
+        working-directory: relay
+        run: npm test
+
+      # Архив раздаётся по /fly-relay.zip и обязан запускаться без npm install:
+      # проверяем полный манифест public/** и relay/**, включая bundled ws.
+      # Требует установленных relay/node_modules (шаг npm ci выше).
+      - name: Relay ZIP manifest
+        run: node tools/check-relay-zip.mjs

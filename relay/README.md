@@ -11,8 +11,9 @@
 
 ```bash
 cd fly-web/relay
-npm install          # один раз (нужен пакет ws)
-npm start            # или: PORT=8080 node server.js
+npm ci --omit=dev     # один раз (нужен пакет ws; или npm install)
+npm start            # supervisor: перезапускает server.js после сбоя
+# только сервер без supervisor: npm run start:server (PORT=8080)
 ```
 
 Затем узнайте IP хоста в локальной сети (`ipconfig` / `ip a`) и раздайте
@@ -27,6 +28,35 @@ http://<IP-хоста>:8080/?lan
 
 Проверка: `http://<IP-хоста>:8080/healthz` → `ok`.
 
+## Готовый архив (без npm install)
+
+Для раздачи по ссылке `/fly-relay.zip` в репозитории лежит
+`public/fly-relay.zip`: внутри `public/`, `relay/` и **bundled
+`relay/node_modules/ws`**, поэтому архив распаковывается и запускается без
+`npm install` (нужен только Node.js 18+):
+
+```powershell
+tar -xf fly-relay.zip
+cd relay
+npm start
+```
+
+После правок `public/` или `relay/` архив пересобирается из установленных
+зависимостей:
+
+```powershell
+cd relay
+npm ci --omit=dev          # lockfile: гарантирует ws 8.23+ в архиве
+cd ..
+.\tools\build-relay-zip.ps1          # сборка + проверка манифеста
+.\tools\build-relay-zip.ps1 -Check   # только проверить актуальность
+```
+
+`tools/check-relay-zip.mjs` (Node, кроссплатформенно) сверяет **полный
+манифест** `public/**` и `relay/**` по SHA256, обязательные файлы и версию
+bundled `ws` с `package-lock.json`. Проверка обязательна в CI и в
+`deploy.ps1`; устаревший архив блокирует деплой.
+
 ## Соревнование
 
 Турнир запускается с сайта `https://fly.nayanovaacademy.ru`:
@@ -35,12 +65,16 @@ http://<IP-хоста>:8080/?lan
 auth-web (либо из пункта «Без класса» — аккаунты без группы) и до 6 компьютеров из аудиторий 109, 110, 114. Сайт открывает доску
 турнира на релее; ученики логин не вводят.
 
+По умолчанию турнир **тренировочный** (Elo не меняется). «Рейтинговая гонка»
+включается в мастере создания или на доске администратора до первого заезда;
+подробнее — в разделе «Архив результатов и рейтинг».
+
 Порядок:
 
 1. На машине-релее:
    ```powershell
    cd fly-web/relay
-   npm install
+   npm ci --omit=dev
    $env:ADMIN_KEY="<ключ>"
    npm start
    ```
@@ -132,6 +166,7 @@ auth-web (либо из пункта «Без класса» — аккаунт�
 
 ```
 relay/
+  supervisor.js   # перезапуск server.js после неожиданного сбоя
   server.js       # HTTP-статика + WebSocket /ws, турнир класса
   results.js      # архив заездов, рейтинг Elo, очередь синхронизации
   data/           # competition.json, results.json, solo.json, sync-state.json (.gitignore)
@@ -258,6 +293,16 @@ relay/
   `http://<IP>:8080/?lan`.
 - Порт меняется переменной `PORT` (по умолчанию 8080); на хосте должен быть
   открыт в firewall.
+- Каталог состояния можно вынести через `FLY_DATA_DIR` (по умолчанию
+  `relay/data`). Все живые тесты сами создают временный каталог, отключают
+  sync и не трогают боевой архив.
+- `FLY_ALLOWED_ORIGINS` — необязательный allowlist Origin для `/ws` через
+  запятую. Пустое значение сохраняет приём любых Origin (обычный режим LAN).
+- `/api/results/export` защищён: нужен `X-Fly-Sync-Token`/`Authorization`
+  (sync-токен или `FLY_EXPORT_TOKEN`), а без токенов запрос разрешён только с
+  loopback.
+- Ссылка наблюдателя соревнования содержит отдельный read-only
+  `watch`-токен; `ADMIN_KEY` в неё не попадает.
 - Трафик локальный: интернет, auth-web и TURN не используются.
 - Для автономной работы без интернета страница не требует входа; имя — локальное
   (хранится в localStorage браузера).

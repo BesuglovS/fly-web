@@ -15,6 +15,7 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
   const elHistory = document.getElementById('resHistory');
   const elAdminLink = document.getElementById('resAdminLink');
   let localApi = null;   // есть ли локальный API релея (на сайте — нет)
+  let loadSeq = 0;
 
   function showError(text){
     elError.hidden = false;
@@ -37,9 +38,9 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
       err.auth = true;
       throw err;
     }
-    if(!res.ok){
+    if(!res.ok || data == null){
       const err = new Error((data && data.error) || ('HTTP ' + res.status));
-      err.status = res.status;
+      err.status = res.status || 502;
       throw err;
     }
     return data;
@@ -134,10 +135,12 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
   }
 
   async function load(){
+    const my = ++loadSeq;
     clearNotes();
     elRefresh.disabled = true;
     try{
       const lb = await loadPair('leaderboard', 'limit=100');
+      if(my !== loadSeq) return;
       const data = lb.data || {};
       renderLeaderboard(data.leaderboard || [], lb.local, data.me || null);
       if(elAdminLink) elAdminLink.hidden = !data.isAdmin;
@@ -151,15 +154,17 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
       elUpdated.textContent = data.updatedAt ? ('обновлено ' + fmtTime(data.updatedAt, true)) : '';
 
       const hist = await loadPair('history', 'limit=30');
+      if(my !== loadSeq) return;
       renderHistory((hist.data && hist.data.events) || []);
     }catch(err){
+      if(my !== loadSeq) return;
       if(err && err.auth){
         setAuthPrompt();
       }else{
         showError('Не удалось загрузить рейтинг: ' + (err && err.message ? err.message : 'ошибка сети'));
       }
     }finally{
-      elRefresh.disabled = false;
+      if(my === loadSeq) elRefresh.disabled = false;
     }
   }
 

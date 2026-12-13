@@ -8,6 +8,8 @@
 
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const WebSocket = require('ws');
@@ -16,13 +18,27 @@ const PORT = 18100 + Math.floor(Math.random() * 400);
 const READY_TIMEOUT = 5000;
 
 function startRelay(extraEnv) {
+  /* Каждый живой сервер получает собственный каталог состояния: npm test не
+     должен читать/писать рабочий relay/data и не должен включать sync. */
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-relay-test-'));
+  const env = Object.assign({}, process.env, {
+    PORT: String(PORT),
+    FLY_DATA_DIR: dataDir,
+    FLY_SYNC_TOKEN: '',
+    FLY_SYNC_URL: '',
+    FLY_EXPORT_TOKEN: '',
+  }, extraEnv || {});
   const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: Object.assign({}, process.env, { PORT: String(PORT) }, extraEnv || {}),
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  proc.testDataDir = dataDir;
   return new Promise((resolve, reject) => {
     let out = '';
-    const timer = setTimeout(() => reject(new Error('релей не запустился: ' + out)), READY_TIMEOUT);
+    const timer = setTimeout(() => {
+      try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (_) {}
+      reject(new Error('релей не запустился: ' + out));
+    }, READY_TIMEOUT);
     proc.stdout.on('data', (d) => {
       out += d;
       if (out.includes('fly LAN relay')) {
@@ -33,9 +49,22 @@ function startRelay(extraEnv) {
     proc.stderr.on('data', (d) => { out += d; });
     proc.on('exit', (code) => {
       clearTimeout(timer);
-      reject(new Error('релей завершился с кодом ' + code + ': ' + out));
+      if (code !== null && !proc.testStopped) {
+        reject(new Error('релей завершился с кодом ' + code + ': ' + out));
+      }
     });
   });
+}
+async function stopRelay(relay) {
+  if (!relay) return;
+  relay.testStopped = true;
+  try { relay.kill(); } catch (_) {}
+  await new Promise((resolve) => {
+    if (relay.exitCode !== null) return resolve();
+    const timer = setTimeout(resolve, 2000);
+    relay.once('exit', () => { clearTimeout(timer); resolve(); });
+  });
+  try { fs.rmSync(relay.testDataDir, { recursive: true, force: true }); } catch (_) {}
 }
 
 function client(port) {
@@ -80,7 +109,7 @@ function client(port) {
 
 test('старт и сброс принимаются только от хозяина комнаты', async (t) => {
   const relay = await startRelay();
-  t.after(() => { try { relay.kill(); } catch (_) {} });
+  t.after(() => stopRelay(relay));
 
   const host = client();
   const guest = client();
@@ -122,7 +151,7 @@ test('старт и сброс принимаются только от хозя
 test('в идущую парную гонку можно вернуться под тем же именем', async (t) => {
   const port = PORT + 500;
   const relay = await startRelay({ ADMIN_KEY: 'test-key', PORT: String(port) });
-  t.after(() => { try { relay.kill(); } catch (_) {} });
+  t.after(() => stopRelay(relay));
 
   const admin = client(port);
   const r1 = client(port);
@@ -139,7 +168,11 @@ test('в идущую парную гонку можно вернуться по
   const roomId = welcome.room.id;
 
   for (const c of [r1, r2]) {
-    c.send({ t: 'hello', name: c === r1 ? 'Racer1' : 'Racer2' });
+    c.send({
+      t: 'hello',
+      name: c === r1 ? 'Racer1' : 'Racer2',
+      resume: c === r2 ? 'racer2-resume-token' : 'racer1-resume-token',
+    });
     await c.wait((m) => m.t === 'hello');
     c.send({ t: 'join', roomId });
     await c.wait((m) => m.t === 'welcome');
@@ -148,19 +181,87 @@ test('в идущую парную гонку можно вернуться по
   admin.send({ t: 'control', started: true });
   await r1.wait((m) => m.t === 'room' && m.room && m.room.started);
 
-  /* Один гонщик «перезагрузил страницу» — возвращается с тем же именем. */
+  /* Один гонщик «перезагрузил страницу» — возвращается с тем же resume-token. */
   r2.close();
   await new Promise((resolve) => setTimeout(resolve, 150));
-  r2b.send({ t: 'hello', name: 'Racer2' });
+  r2b.send({ t: 'hello', name: 'Racer2', resume: 'racer2-resume-token' });
   await r2b.wait((m) => m.t === 'hello');
   r2b.send({ t: 'join', roomId });
   const back = await r2b.wait((m) => m.t === 'welcome');
   assert.equal(back.room.id, roomId);
 
   /* Чужой ученик в идущую пару не попадает. */
-  other.send({ t: 'hello', name: 'Other' });
+  other.send({ t: 'hello', name: 'Other', resume: 'other-resume-token' });
   await other.wait((m) => m.t === 'hello');
   other.send({ t: 'join', roomId });
   const err = await other.wait((m) => m.t === 'error');
   assert.equal(err.code, 'race_started');
+});
+
+test('повторный quick/join не создаёт комнату-призрак', async (t) => {
+  const relay = await startRelay();
+  t.after(() => stopRelay(relay));
+  const host = client();
+  const guest = client();
+  t.after(() => { host.close(); guest.close(); });
+
+  await Promise.all([host.open, guest.open]);
+  host.send({ t: 'hello', name: 'Хост', resume: 'host-token-1' });
+  guest.send({ t: 'hello', name: 'Гость', resume: 'guest-token-1' });
+  await host.wait((m) => m.t === 'hello');
+  await guest.wait((m) => m.t === 'hello');
+  host.send({ t: 'create', title: 'Без призраков', max: 4 });
+  const welcome = await host.wait((m) => m.t === 'welcome');
+  const roomId = welcome.room.id;
+
+  host.drain();
+  host.send({ t: 'quick' });
+  const again = await host.wait((m) => m.t === 'welcome');
+  assert.equal(again.room.id, roomId);
+
+  guest.drain();
+  guest.send({ t: 'lobby' });
+  const lobby = await guest.wait((m) => m.t === 'lobby');
+  const room = lobby.rooms.find((r) => r.id === roomId);
+  assert.ok(room, 'комната должна остаться в реестре');
+  assert.equal(room.count, 1, 'повторный вход не должен дублировать участника');
+});
+
+test('watch-ссылка использует отдельный токен, а не ADMIN_KEY', async (t) => {
+  const port = PORT + 900;
+  const relay = await startRelay({ ADMIN_KEY: 'admin-secret', PORT: String(port) });
+  t.after(() => stopRelay(relay));
+  const admin = client(port);
+  const viewer = client(port);
+  const intruder = client(port);
+  t.after(() => { for (const c of [admin, viewer, intruder]) c.close(); });
+
+  await Promise.all([admin.open, viewer.open, intruder.open]);
+  admin.send({ t: 'hello', name: 'Admin', admin: 'admin-secret', compadmin: 1 });
+  await admin.wait((m) => m.t === 'hello');
+  admin.send({
+    t: 'comp_create',
+    title: 'Тест наблюдателя',
+    className: '7 А',
+    track: 'utt1',
+    format: 'heats',
+    students: [{ id: 1, name: 'A' }, { id: 2, name: 'B' }],
+    stations: ['R109-01', 'R109-02'],
+    roster: [{ id: 1, name: 'A' }, { id: 2, name: 'B' }],
+  });
+  const state = await admin.wait((m) => m.t === 'comp' && m.comp);
+  const watch = state.comp.watchToken;
+  assert.match(String(watch), /^[a-f0-9]{48}$/);
+  assert.notEqual(watch, 'admin-secret');
+
+  viewer.send({ t: 'hello', name: 'Viewer', compview: 1, watch });
+  await viewer.wait((m) => m.t === 'hello');
+  const seen = await viewer.wait((m) => m.t === 'comp' && m.comp);
+  assert.equal(seen.self.observer, true);
+  assert.equal(seen.self.canControl, false);
+  assert.equal(seen.comp.watchToken, '', 'наблюдатель не получает секрет ссылки');
+
+  intruder.send({ t: 'hello', name: 'Intruder', compview: 1, watch: 'bad' });
+  const denied = await intruder.wait((m) => m.t === 'error');
+  assert.equal(denied.code, 'comp_view_denied');
 });

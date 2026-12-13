@@ -18,6 +18,7 @@ export function fmtTime(ts, shortYear) {
   const n = Number(ts) || 0;
   if (!n) return '';
   const d = new Date(n > 1e12 ? n : n * 1000);
+  if (!Number.isFinite(d.getTime())) return '';
   const opts = {
     day: '2-digit', month: '2-digit', year: shortYear ? '2-digit' : 'numeric',
     hour: '2-digit', minute: '2-digit',
@@ -34,6 +35,7 @@ export function fmtDate(ts) {
   const n = Number(ts) || 0;
   if (!n) return '';
   const d = new Date(n > 1e12 ? n : n * 1000);
+  if (!Number.isFinite(d.getTime())) return '';
   try {
     return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit' });
   } catch (_) {
@@ -43,8 +45,8 @@ export function fmtDate(ts) {
 
 /** Время круга: «12.34 с». */
 export function fmtSec(t) {
-  const n = Number(t) || 0;
-  return n.toFixed(2) + ' с';
+  const n = Number(t);
+  return (Number.isFinite(n) && n > 0 ? n : 0).toFixed(2) + ' с';
 }
 
 /** Результат строки заезда: сход / 12.34 с / финиш / 40% / —. */

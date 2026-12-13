@@ -46,9 +46,12 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
   }
   function setAuthPrompt(){
     elAuth.hidden = false;
-    elLogin.href = AUTH_BASE + '/index.php?page=login&redirect=' + encodeURIComponent(location.href);
+    const loginUrl = AUTH_BASE + '/index.php?page=login&redirect=' + encodeURIComponent(location.href);
+    elLogin.href = loginUrl;
     elSummary.textContent = '';
-    elBoard.innerHTML = '<div class="rec-empty">Войдите через портал, чтобы увидеть доску рекордов.</div>';
+    elBoard.innerHTML = '<div class="rec-empty">Войдите через ' +
+      '<a href="' + escapeHtml(loginUrl) + '" rel="noopener">портал</a>, ' +
+      'чтобы увидеть доску рекордов. После входа вы вернётесь на эту страницу.</div>';
   }
 
   async function fetchJson(url){
@@ -168,9 +171,10 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
 
   function renderSummary(data){
     const summary = data.summary || {};
+    const ranged = !!(elFrom.value || elTo.value);
     const parts = [
       'Рекордов: ' + Number(data.total || 0),
-      'засчитанных результатов: ' + Number(summary.runs || 0),
+      'попыток: ' + Number(summary.runs || 0) + (ranged ? ' (solo — за всё время)' : ''),
       'одиночных: ' + Number(summary.solo || 0),
       'тренировочных: ' + Number(summary.training || 0),
       'рейтинговых: ' + Number(summary.rated || 0),

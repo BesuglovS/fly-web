@@ -38,22 +38,26 @@ const ARCHIVE_SAVE_MS = 300;   // пакетная запись вместо п�
    приходить от клиента — иначе «рекорд» ставится правкой запроса.
    Значения сверяются с LEVELS в public/app.js через tools/check-levels.mjs. */
 const RACE_LIMITS = {
-  utt1:      { star3: 40,  star2: 50,  timeLimit: 75 },
-  utt2:      { star3: 27,  star2: 34,  timeLimit: 50 },
-  utt5:      { star3: 23,  star2: 29,  timeLimit: 45 },
-  utt4:      { star3: 36,  star2: 45,  timeLimit: 70 },
-  forest:    { star3: 126, star2: 158, timeLimit: 240 },
-  city:      { star3: 122, star2: 152, timeLimit: 235 },
-  village:   { star3: 118, star2: 147, timeLimit: 225 },
-  quarry:    { star3: 116, star2: 145, timeLimit: 220 },
-  port:      { star3: 115, star2: 144, timeLimit: 220 },
-  alpine:    { star3: 131, star2: 164, timeLimit: 250 },
-  metro:     { star3: 142, star2: 177, timeLimit: 270 },
-  skyport:   { star3: 134, star2: 167, timeLimit: 255 },
-  foundry:   { star3: 162, star2: 202, timeLimit: 310 },
-  city17:    { star3: 155, star2: 195, timeLimit: 270 },
-  ravenholm: { star3: 195, star2: 240, timeLimit: 360 },
+  utt1:      { star3: 40,  star2: 50,  timeLimit: 75,  gates: 10 },
+  utt2:      { star3: 27,  star2: 34,  timeLimit: 50,  gates: 8 },
+  utt5:      { star3: 23,  star2: 29,  timeLimit: 45,  gates: 9 },
+  utt4:      { star3: 36,  star2: 45,  timeLimit: 70,  gates: 9 },
+  forest:    { star3: 126, star2: 158, timeLimit: 240, gates: 40 },
+  city:      { star3: 122, star2: 152, timeLimit: 235, gates: 40 },
+  village:   { star3: 118, star2: 147, timeLimit: 225, gates: 40 },
+  quarry:    { star3: 116, star2: 145, timeLimit: 220, gates: 40 },
+  port:      { star3: 115, star2: 144, timeLimit: 220, gates: 40 },
+  alpine:    { star3: 131, star2: 164, timeLimit: 250, gates: 40 },
+  metro:     { star3: 142, star2: 177, timeLimit: 270, gates: 40 },
+  skyport:   { star3: 134, star2: 167, timeLimit: 255, gates: 40 },
+  foundry:   { star3: 162, star2: 202, timeLimit: 310, gates: 40 },
+  city17:    { star3: 155, star2: 195, timeLimit: 270, gates: 40 },
+  ravenholm: { star3: 195, star2: 240, timeLimit: 360, gates: 40 },
 };
+function raceGateCount(track) {
+  const lim = RACE_LIMITS[track];
+  return lim ? Number(lim.gates) || 0 : 0;
+}
 /* Половина норматива трёх звёзд — заведомо недостижимое время, но грубые
    подделки (3 с на «Равенхольме») отсекает. */
 function raceMinTime(track) {
@@ -102,6 +106,7 @@ const state = {
   dead: new Set(),
   ratings: new Map(),
   solo: new Map(),
+  soloUpdatedAt: 0,
   minTs: 0,
   syncBusy: false,
   syncTimer: null,
@@ -119,7 +124,7 @@ function filePath(name) {
 function readJson(file, fallback) {
   const parse = (f) => {
     const text = fs.readFileSync(f, 'utf8');
-    if (!text.trim()) return fallback;
+    if (!text.trim()) throw new Error('empty file');
     return JSON.parse(text);
   };
   /* Сначала основной файл, затем .tmp: прерванная запись могла оставить
@@ -129,7 +134,9 @@ function readJson(file, fallback) {
       if (!fs.existsSync(candidate)) continue;
       return parse(candidate);
     } catch (err) {
-      console.warn('[results] read failed:', candidate, err && err.message ? err.message : err);
+      if (String(err && err.message || '') !== 'empty file') {
+        console.warn('[results] read failed:', candidate, err && err.message ? err.message : err);
+      }
     }
   }
   return fallback;
@@ -174,8 +181,9 @@ function normalizeEvent(e) {
     className: String(e.className || '').slice(0, 60),
     track: String(e.track || '').slice(0, 20),
     mode: e.mode === 'acro' ? 'acro' : 'angle',
-    format: ['heats', 'olympic', 'points'].includes(e.format) ? e.format : 'heats',
+    format: ['heats', 'olympic', 'points', 'race'].includes(e.format) ? e.format : 'heats',
     rated: !!e.rated,
+    unverified: !!e.unverified,
     heatId: Number(e.heatId) || 0,
     round: Number(e.round) || 0,
     label: String(e.label || '').slice(0, 40),
@@ -191,6 +199,7 @@ function normalizeEvent(e) {
       prog: Math.max(0, Math.min(1000, Number(r && r.prog) || 0)),
       done: !!(r && r.done),
       failed: !!(r && r.failed),
+      dns: !!(r && r.dns),
       points: Number(r && r.points) || 0,
     })),
   };
@@ -220,7 +229,7 @@ function flushArchive() {
 }
 
 function saveSyncState() {
-  writeJsonAtomic(filePath('sync-state.json'), {
+  return writeJsonAtomic(filePath('sync-state.json'), {
     version: 1,
     pending: [...state.pending],
     dead: [...state.dead],
@@ -244,11 +253,28 @@ function soloKey(name, track, mode) {
 }
 
 function saveSolo() {
-  writeJsonAtomic(filePath('solo.json'), {
+  const updatedAt = Date.now();
+  const ok = writeJsonAtomic(filePath('solo.json'), {
     version: 1,
-    updatedAt: Date.now(),
+    updatedAt,
     records: [...state.solo.values()],
   });
+  if (ok) state.soloUpdatedAt = updatedAt;
+  return ok;
+}
+function flushSolo() {
+  if (state.soloSaveTimer) {
+    clearTimeout(state.soloSaveTimer);
+    state.soloSaveTimer = null;
+  }
+  return saveSolo();
+}
+function flushAll() {
+  return {
+    archive: flushArchive(),
+    solo: flushSolo(),
+    sync: saveSyncState(),
+  };
 }
 
 /* Личный рекорд одиночного полёта на LAN-рееле. Ученик не авторизован,
@@ -296,6 +322,7 @@ function archiveSoloResult(data) {
     rec.best_at = now;
   }
   state.solo.set(key, rec);
+  state.soloUpdatedAt = now;
   scheduleSoloSave();
   return true;
 }
@@ -427,9 +454,15 @@ function pointsForPlace(place) {
 }
 
 function studentOf(comp, sid) {
-  return comp && Array.isArray(comp.students)
-    ? comp.students.find((s) => Number(s.id) === Number(sid)) || null
-    : null;
+  if (!comp) return null;
+  const id = Number(sid);
+  return (Array.isArray(comp.students)
+    ? comp.students.find((s) => Number(s.id) === id)
+    : null)
+    || (Array.isArray(comp.removedStudents)
+      ? comp.removedStudents.find((s) => Number(s.id) === id)
+      : null)
+    || null;
 }
 
 function makeEvent(comp, heat, opts) {
@@ -446,6 +479,7 @@ function makeEvent(comp, heat, opts) {
       prog: Number(r.prog) || 0,
       done: !!r.done,
       failed: !!r.failed,
+      dns: !!r.dns,
       points: r.failed ? 0 : pointsForPlace(r.place),
     };
   });
@@ -479,12 +513,31 @@ function addEvent(event, localOnly) {
   state.eventKeys.add(event.key);
   state.archive.events.push(event);
   if (state.archive.events.length > ARCHIVE_MAX_EVENTS) {
-    const extra = state.archive.events.length - ARCHIVE_MAX_EVENTS;
-    const dropped = state.archive.events.splice(0, extra);
-    console.warn('[results] archive cap reached: dropped', dropped.length, 'old events');
-    state.eventKeys = new Set(state.archive.events.map((e) => e.key));
-    for (const key of [...state.pending]) {
-      if (!state.eventKeys.has(key)) state.pending.delete(key);
+    /* Сначала вытесняем только уже синхронизированные события. Потерять
+       pending-очередь из-за retention нельзя: после долгого offline она
+       никогда не доедет до центрального архива. */
+    let extra = state.archive.events.length - ARCHIVE_MAX_EVENTS;
+    const dropped = [];
+    for (let i = 0; i < state.archive.events.length && extra > 0;) {
+      const candidate = state.archive.events[i];
+      if (state.pending.has(candidate.key)) {
+        i += 1;
+        continue;
+      }
+      dropped.push(candidate);
+      state.archive.events.splice(i, 1);
+      extra -= 1;
+    }
+    if (dropped.length) {
+      console.warn('[results] archive cap reached: dropped', dropped.length, 'synced events');
+      state.eventKeys = new Set(state.archive.events.map((e) => e.key));
+      for (const key of [...state.dead]) {
+        if (!state.eventKeys.has(key)) state.dead.delete(key);
+      }
+    }
+    if (state.archive.events.length > ARCHIVE_MAX_EVENTS) {
+      console.warn('[results] archive cap exceeded by unsynced events:',
+        state.archive.events.length - ARCHIVE_MAX_EVENTS);
     }
   }
   if (!local && !state.dead.has(event.key)) state.pending.add(event.key);
@@ -567,6 +620,7 @@ function archiveNetEvent(data) {
     prog: Number(r && r.prog) || 0,
     done: !!(r && r.done),
     failed: !!(r && r.failed),
+    dns: !!(r && r.dns),
     points: 0,
   })).filter((r) => r.name || r.user_id);
   /* Время финиша проверяем теми же нормативами, что и solo: иначе хост
@@ -576,7 +630,7 @@ function archiveNetEvent(data) {
       if (!row.done) continue;
       const fin = validateFinishTime(track, row.time, row.fin);
       row.fin = fin;
-      if (fin === null) {
+      if (fin === null || (Number(lim.gates) > 0 && Number(row.prog) < Number(lim.gates))) {
         row.done = false;
         row.failed = true;
       }
@@ -591,6 +645,7 @@ function archiveNetEvent(data) {
     track,
     mode: data.mode === 'acro' ? 'acro' : 'angle',
     format: 'race',
+    unverified: true,
     rated: false,
     label: 'Сетевая гонка',
     finishedAt: Date.now(),
@@ -726,8 +781,23 @@ async function trySync() {
     if (!res.ok) {
       throw new Error('HTTP ' + res.status + (data && data.error ? ': ' + data.error : ''));
     }
-    const accepted = Array.isArray(data && data.accepted) ? data.accepted : [];
-    const duplicates = Array.isArray(data && data.duplicates) ? data.duplicates : [];
+    if (!data || typeof data !== 'object'
+      || !Array.isArray(data.accepted) || !Array.isArray(data.duplicates)
+      || !Array.isArray(data.errors)) {
+      throw new Error('Некорректный ответ sync: ожидались accepted/duplicates/errors');
+    }
+    const sentKeys = new Set(events.map((e) => String(e.key)));
+    const listedKeys = new Set();
+    for (const key of data.accepted.concat(data.duplicates)) listedKeys.add(String(key));
+    for (const item of data.errors) {
+      if (item && item.key) listedKeys.add(String(item.key));
+    }
+    const unaccounted = [...sentKeys].filter((key) => !listedKeys.has(key));
+    if (unaccounted.length) {
+      throw new Error('Sync не подтвердил ' + unaccounted.length + ' событий');
+    }
+    const accepted = data.accepted;
+    const duplicates = data.duplicates;
     for (const key of accepted.concat(duplicates)) {
       const k = String(key);
       state.pending.delete(k);
@@ -751,6 +821,8 @@ async function trySync() {
       ? ('отклонено ' + rejected.length + ' — ' + rejected.slice(0, 3).join('; '))
       : '';
     saveSyncState();
+    /* Не ждём 30-секундный интервал, если в очереди остался следующий батч. */
+    if (state.pending.size) scheduleSync(700);
   } catch (err) {
     state.lastSyncAt = Date.now();
     state.lastSyncOk = false;
@@ -790,6 +862,7 @@ function initResults(opts) {
 
   const soloRaw = readJson(filePath('solo.json'), null);
   state.solo = new Map();
+  state.soloUpdatedAt = Number(soloRaw && soloRaw.updatedAt) || 0;
   for (const rec of (soloRaw && Array.isArray(soloRaw.records) ? soloRaw.records : [])) {
     if (!rec || !rec.name || !RECORD_TRACKS.includes(rec.track)) continue;
     const mode = rec.mode === 'acro' ? 'acro' : 'angle';
@@ -995,7 +1068,7 @@ function records(urlObj) {
 
   return {
     source: 'local',
-    updatedAt: state.archive.updatedAt,
+    updatedAt: Math.max(Number(state.archive.updatedAt) || 0, Number(state.soloUpdatedAt) || 0),
     groups,
     total: best.size,
     summary,
@@ -1013,6 +1086,9 @@ function writeJson(res, code, data) {
     res.writeHead(code, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
     });
     res.end(JSON.stringify(data));
   } catch (_) {}
@@ -1026,18 +1102,20 @@ function handleHttp(req, res, urlObj) {
     return true;
   }
   if (pathname === '/api/results/leaderboard') {
+    const limit = Math.max(1, Math.min(200, Number(urlObj.searchParams.get('limit')) || 50));
     writeJson(res, 200, {
       source: 'local',
       updatedAt: state.archive.updatedAt,
-      leaderboard: leaderboard(Number(urlObj.searchParams.get('limit')) || 50),
+      leaderboard: leaderboard(limit),
     });
     return true;
   }
   if (pathname === '/api/results/history') {
+    const limit = Math.max(1, Math.min(200, Number(urlObj.searchParams.get('limit')) || 30));
     writeJson(res, 200, {
       source: 'local',
       updatedAt: state.archive.updatedAt,
-      events: history(Number(urlObj.searchParams.get('limit')) || 30),
+      events: history(limit),
     });
     return true;
   }
@@ -1063,6 +1141,18 @@ function handleHttp(req, res, urlObj) {
     return true;
   }
   if (pathname === '/api/results/export') {
+    /* Полный архив не должен быть публичным на открытой LAN. Разрешаем
+       sync-токен (или FLY_EXPORT_TOKEN), а без токенов — только loopback. */
+    const expected = String(process.env.FLY_EXPORT_TOKEN || state.syncToken || '');
+    const given = String(
+      (req.headers && (req.headers['x-fly-sync-token'] || req.headers.authorization || '')) || '',
+    ).replace(/^Bearer\s+/i, '');
+    const remote = String((req.socket && req.socket.remoteAddress) || '');
+    const loopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+    if (expected ? given !== expected : !loopback) {
+      writeJson(res, 403, { error: 'Forbidden' });
+      return true;
+    }
     writeJson(res, 200, state.archive);
     return true;
   }
@@ -1087,6 +1177,8 @@ module.exports = {
   archiveSoloResult,
   purgeBefore,
   flushArchive,
+  flushSolo,
+  flushAll,
   leaderboard,
   history,
   records,
@@ -1099,5 +1191,6 @@ module.exports = {
   RATING_PROV_RACES,
   RACE_LIMITS,
   raceMinTime,
+  raceGateCount,
   validateFinishTime,
 };

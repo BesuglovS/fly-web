@@ -4,11 +4,12 @@
   "description": "LAN-релей для сетевой игры fly-web: отдаёт статику и раздаёт состояние игроков по WebSocket",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node supervisor.js",
+    "start:server": "node server.js",
     "test": "node --test"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.2"
   },
   "engines": {
     "node": ">=18"

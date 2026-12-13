@@ -40,21 +40,21 @@ const FLY_RACES         = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'vi
    Нужны, чтобы сервер сам проверял время и считал звёзды: клиентские время,
    звёзды и места доверять нельзя. Сверяется tools/check-levels.mjs. */
 const FLY_RACE_LIMITS = [
-    'utt1'      => ['star3' => 40,  'star2' => 50,  'timeLimit' => 75],
-    'utt2'      => ['star3' => 27,  'star2' => 34,  'timeLimit' => 50],
-    'utt5'      => ['star3' => 23,  'star2' => 29,  'timeLimit' => 45],
-    'utt4'      => ['star3' => 36,  'star2' => 45,  'timeLimit' => 70],
-    'forest'    => ['star3' => 126, 'star2' => 158, 'timeLimit' => 240],
-    'city'      => ['star3' => 122, 'star2' => 152, 'timeLimit' => 235],
-    'village'   => ['star3' => 118, 'star2' => 147, 'timeLimit' => 225],
-    'quarry'    => ['star3' => 116, 'star2' => 145, 'timeLimit' => 220],
-    'port'      => ['star3' => 115, 'star2' => 144, 'timeLimit' => 220],
-    'alpine'    => ['star3' => 131, 'star2' => 164, 'timeLimit' => 250],
-    'metro'     => ['star3' => 142, 'star2' => 177, 'timeLimit' => 270],
-    'skyport'   => ['star3' => 134, 'star2' => 167, 'timeLimit' => 255],
-    'foundry'   => ['star3' => 162, 'star2' => 202, 'timeLimit' => 310],
-    'city17'    => ['star3' => 155, 'star2' => 195, 'timeLimit' => 270],
-    'ravenholm' => ['star3' => 195, 'star2' => 240, 'timeLimit' => 360],
+    'utt1'      => ['star3' => 40,  'star2' => 50,  'timeLimit' => 75,  'gates' => 10],
+    'utt2'      => ['star3' => 27,  'star2' => 34,  'timeLimit' => 50,  'gates' => 8],
+    'utt5'      => ['star3' => 23,  'star2' => 29,  'timeLimit' => 45,  'gates' => 9],
+    'utt4'      => ['star3' => 36,  'star2' => 45,  'timeLimit' => 70,  'gates' => 9],
+    'forest'    => ['star3' => 126, 'star2' => 158, 'timeLimit' => 240, 'gates' => 40],
+    'city'      => ['star3' => 122, 'star2' => 152, 'timeLimit' => 235, 'gates' => 40],
+    'village'   => ['star3' => 118, 'star2' => 147, 'timeLimit' => 225, 'gates' => 40],
+    'quarry'    => ['star3' => 116, 'star2' => 145, 'timeLimit' => 220, 'gates' => 40],
+    'port'      => ['star3' => 115, 'star2' => 144, 'timeLimit' => 220, 'gates' => 40],
+    'alpine'    => ['star3' => 131, 'star2' => 164, 'timeLimit' => 250, 'gates' => 40],
+    'metro'     => ['star3' => 142, 'star2' => 177, 'timeLimit' => 270, 'gates' => 40],
+    'skyport'   => ['star3' => 134, 'star2' => 167, 'timeLimit' => 255, 'gates' => 40],
+    'foundry'   => ['star3' => 162, 'star2' => 202, 'timeLimit' => 310, 'gates' => 40],
+    'city17'    => ['star3' => 155, 'star2' => 195, 'timeLimit' => 270, 'gates' => 40],
+    'ravenholm' => ['star3' => 195, 'star2' => 240, 'timeLimit' => 360, 'gates' => 40],
 ];
 /** Половина норматива трёх звёзд — недостижимое время, отсекает подделки. */
 function flyRaceMinTime(string $track): float
@@ -67,6 +67,12 @@ function flyRaceMaxTime(string $track): float
 {
     $lim = FLY_RACE_LIMITS[$track] ?? null;
     return $lim ? (float) $lim['timeLimit'] + 5.0 : 7200.0;
+}
+/** Число целей трассы: финиш без полного progress не принимается. */
+function flyRaceGateCount(string $track): int
+{
+    $lim = FLY_RACE_LIMITS[$track] ?? null;
+    return $lim ? max(1, (int) ($lim['gates'] ?? 0)) : 0;
 }
 /** Звёзды считает сервер по времени, а не клиент. */
 function flyRaceStarsForTime(string $track, float $time): int
@@ -106,6 +112,33 @@ function flyJson($data, int $code = 200): void
 function flyFail(string $message, int $code = 400): void
 {
     flyJson(['error' => $message], $code);
+}
+
+/**
+ * Ошибка запроса, которую можно бросить изнутри транзакции: flyFail() делает
+ * exit и не даёт откатить BEGIN IMMEDIATE, поэтому проверки внутри транзакции
+ * бросают это исключение, а контроллер превращает его в JSON-ответ.
+ */
+class FlyHttpError extends RuntimeException
+{
+    private int $statusCode;
+
+    public function __construct(string $message, int $statusCode = 400)
+    {
+        parent::__construct($message);
+        $this->statusCode = $statusCode;
+    }
+
+    public function statusCode(): int
+    {
+        return $this->statusCode;
+    }
+}
+
+/** Бросить FlyHttpError (ответ отдаст контроллер после отката транзакции). */
+function flyAbort(string $message, int $code = 400): void
+{
+    throw new FlyHttpError($message, $code);
 }
 
 /** Разрешить только POST с JSON (и короткий ответ на preflight OPTIONS). */
@@ -396,6 +429,13 @@ function flyTournamentApplyHeat(PDO $db, int $roomId, array $tournament, int $ro
     if (isset($state['heats'][(string) $round])) {
         return $state;
     }
+    /* Отчёт принимаем только для текущего racing-заезда: иначе запоздавший
+       отчёт прошлого раунда перезаписывал state активной гонки. */
+    $curPhase = (string) ($state['phase'] ?? 'prep');
+    $curRound = (int) ($state['round'] ?? 0);
+    if ($curPhase !== 'racing' || $curRound !== $round) {
+        return $state;
+    }
 
     $byUser = [];
     foreach ($state['standings'] as $row) {
@@ -416,7 +456,10 @@ function flyTournamentApplyHeat(PDO $db, int $roomId, array $tournament, int $ro
             $place = $index + 1;
         }
         $done = !empty($row['done']);
-        $failed = !empty($row['failed']) || !$done;
+        /* Инвариант: доехал ⇒ не сход, не доехал ⇒ сход. Противоречивая
+           строка (done=1, failed=1) давала первое место по done и поражение
+           в Elo по failed. */
+        $failed = $done ? 0 : 1;
         $points = $done ? (int) ($pointsTable[$place - 1] ?? 0) : 0;
         $entry = $byUser[$uid] ?? [
             'user_id' => $uid,
@@ -571,16 +614,32 @@ function flyRoomInfo(PDO $db, int $roomId): ?array
     $hn = $db->prepare('SELECT name FROM players WHERE user_id = ?');
     $hn->execute([$hostId]);
     $params = json_decode((string) $room['params'], true);
+    if (!is_array($params)) {
+        $params = ['mode' => 'angle'];
+    }
+    $started = (int) $room['started'] === 1;
+    $startedAtMs = (int) ($params['startedAt'] ?? 0);
+    $tState = is_array($params['tournamentState'] ?? null) ? $params['tournamentState'] : null;
+    if ($tState && (string) ($tState['phase'] ?? '') === 'racing') {
+        $roundStart = (int) ($tState['startedAt'] ?? 0);
+        if ($roundStart > 0) {
+            $startedAtMs = $roundStart < 1000000000000 ? $roundStart * 1000 : $roundStart;
+        }
+    }
+    $raceElapsed = ($started && $startedAtMs > 0)
+        ? max(0.0, (microtime(true) * 1000 - $startedAtMs) / 1000) : 0.0;
     return [
         'id' => (int) $room['id'],
         'title' => (string) $room['title'],
         'map' => (string) $room['map'],
-        'params' => is_array($params) ? $params : ['mode' => 'angle'],
-        'pair' => is_array($params) && !empty($params['pair']),
-        'director' => is_array($params) && !empty($params['director']),
+        'params' => $params,
+        'pair' => !empty($params['pair']),
+        'director' => !empty($params['director']),
         'host_user_id' => $hostId,
         'host_name' => (string) ($hn->fetchColumn() ?: ''),
-        'started' => (int) $room['started'] === 1,
+        'started' => $started,
+        'startedAt' => $startedAtMs,
+        'raceElapsed' => $raceElapsed,
         'max' => (int) $room['max'],
     ];
 }
@@ -699,12 +758,21 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
             $round = (int) ($control['tournamentRound'] ?? 0);
             $curRound = (int) ($state['round'] ?? 0);
             $curPhase = (string) ($state['phase'] ?? 'prep');
-            if ($round >= 1 && $round <= $maxRound
-                && ($round === $curRound + 1 || ($curPhase === 'racing' && $round === $curRound))) {
+            /* Переходы строго по фазе: первый заезд — только из prep (раунд 1),
+               следующий — только из between (ровно +1), повтор текущего
+               racing — идемпотентен и НЕ сбрасывает startedAt. Иначе хост мог
+               начать раунд 2 до отчёта раунда 1 и откатить зачёт. */
+            $repeat = $round >= 1 && $curPhase === 'racing' && $round === $curRound;
+            $first = $round === 1 && $curPhase === 'prep' && $curRound === 0;
+            $next = $curPhase === 'between' && $round === $curRound + 1;
+            if ($round >= 1 && $round <= $maxRound && ($repeat || $first || $next)) {
+                if (!$repeat) {
+                    /* Только серверные часы: клиентский startedAt не источник. */
+                    $state['startedAt'] = $now;
+                }
                 $state['phase'] = 'racing';
                 $state['round'] = $round;
                 $state['track'] = (string) ($params['race'] ?? $state['track'] ?? '');
-                $state['startedAt'] = $now;
                 $state['updatedAt'] = $now;
                 $params['tournamentState'] = $state;
             }
@@ -742,7 +810,16 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
 
     // На старте фиксируем состав комнаты: результаты можно прислать даже
     // после выхода участников (для отчёта хоста).
-    if ($started && !(int) $room['started']) {
+    $firstStart = $started && !(int) $room['started'];
+    $restarted = $started && (int) $room['started'] === 1
+        && array_key_exists('startedAt', $control);
+    if ($started && ($restarted || empty($params['startedAt'])
+        || array_key_exists('startedAt', $control))) {
+        /* Абсолютный старт попытки нужен для reconnect, но берём только
+           серверные часы: Date.now() школьного ПК может быть сдвинут. */
+        $params['startedAt'] = $now * 1000;
+    }
+    if ($started && ($firstStart || ($restarted && !$isTournament))) {
         $rosterStmt = $db->prepare(
             'SELECT user_id, name, slot FROM players WHERE room_id = ? ORDER BY joined_at ASC, user_id ASC'
         );
@@ -757,13 +834,17 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
                     ? 'spectator' : 'racer',
             ];
         }
-        /* Состав фиксируем один раз: повторный старт не должен подмешивать
-           участников, вошедших позже (иначе хост мог добавить соучастника). */
-        if (empty($params['roster'])) {
+        /* Первый старт — заморозка состава. Рестарт той же комнаты — новый
+           заезд с актуальными участниками (B ушёл, C подключился). Турнир
+           сохраняет исходный roster на всю серию. */
+        if ($firstStart) {
+            if (empty($params['roster'])) {
+                $params['roster'] = $roster;
+            }
+        } else {
             $params['roster'] = $roster;
+            $params['hostAtStart'] = (int) $room['host_user_id'];
         }
-        /* Кто начинал гонку: хостом может стать другой участник, если
-           создатель комнаты выйдет, а отчёт должен прислать именно стартовавший. */
         if (empty($params['hostAtStart'])) {
             $params['hostAtStart'] = (int) $room['host_user_id'];
         }
@@ -878,10 +959,21 @@ function flyJoinRoom(PDO $db, int $userId, string $name, int $roomId, int $now):
         return ['ok' => true, 'room_id' => $roomId];
     }
 
-    // В парную гонку/гонку с наблюдателем нельзя войти после старта — это ломает честный заезд.
+    // В pair/director после старта пускаем только стартовый состав: это
+    // возврат после F5/обрыва, а не вход нового гонщика в чужой заезд.
     $params = json_decode((string) $room['params'], true);
-    if ((!empty($params['pair']) || !empty($params['director'])) && (int) $room['started'] === 1) {
-        return ['ok' => false, 'error' => 'Гонка уже идёт', 'code' => 409];
+    if ((!empty($params['pair']) || !empty($params['director']))
+        && (int) $room['started'] === 1) {
+        $allowed = false;
+        foreach ((array) ($params['roster'] ?? []) as $p) {
+            if (is_array($p) && (int) ($p['user_id'] ?? $p['id'] ?? 0) === $userId) {
+                $allowed = true;
+                break;
+            }
+        }
+        if (!$allowed) {
+            return ['ok' => false, 'error' => 'Гонка уже идёт', 'code' => 409];
+        }
     }
     /* Турнир на сайте: после старта пускаем только тех, кто был в стартовом
        составе (переподключение/обновление страницы). Новых участников — нет. */
@@ -909,6 +1001,12 @@ function flyJoinRoom(PDO $db, int $userId, string $name, int $roomId, int $now):
     }
     flyUpsertPlayer($db, $userId, $name, $roomId, $now);
     flyEnsureHost($db, $roomId);
+    /* Админ-наблюдатель pair/director возвращается после F5 и снова получает
+       роль хоста; иначе комната осталась бы без наблюдателя. */
+    if ((!empty($params['pair']) || !empty($params['director']))
+        && (int) ($params['hostAtStart'] ?? 0) === $userId) {
+        $db->prepare('UPDATE rooms SET host_user_id = ? WHERE id = ?')->execute([$userId, $roomId]);
+    }
     return ['ok' => true, 'room_id' => $roomId];
 }
 

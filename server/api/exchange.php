@@ -43,7 +43,16 @@ if (count($send) > FLY_MAX_PLAYERS) {
 $control = isset($body['control']) && is_array($body['control']) ? $body['control'] : null;
 $ack = isset($body['ack']) && is_array($body['ack']) ? array_slice($body['ack'], 0, 64) : [];
 
-$signals = FlyDb::immediateTxn($db, function (PDO $db) use ($send, $roomId, $userId, $now, $control, $isAdmin, $ack): array {
+$signals = FlyDb::immediateTxn($db, function (PDO $db) use ($send, $roomId, $userId, $now, $control, $isAdmin, $ack): ?array {
+    /* Членство проверяем ПЕРВЫМ действием уже внутри транзакции: между
+       предварительной проверкой выше и записью участник мог перейти в другую
+       комнату, и запись/ack в старой комнате были бы приняты (BE-08). */
+    $member = $db->prepare('SELECT 1 FROM players WHERE user_id = ? AND room_id = ?');
+    $member->execute([$userId, $roomId]);
+    if (!$member->fetchColumn()) {
+        return null;
+    }
+
     // ─── управление игрой хостом ───
     if ($control !== null) {
         flyApplyControl($db, $roomId, $userId, $control, $now, $isAdmin);
@@ -101,6 +110,11 @@ $signals = FlyDb::immediateTxn($db, function (PDO $db) use ($send, $roomId, $use
         'sdp' => (string) $r['sdp'],
     ], $rows);
 });
+
+if ($signals === null) {
+    /* Вышли из комнаты, пока запрос был в пути: транзакция откачена. */
+    flyFail('Not in room', 403);
+}
 
 /* Уборку делаем ПОСЛЕ обновления seen_at (оно внутри транзакции выше):
    иначе клиент, пропустивший опрос (фоновая вкладка, обрыв Wi-Fi), удалялся

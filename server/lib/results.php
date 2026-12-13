@@ -43,23 +43,131 @@ function flyResultsRequireToken(): void
 /**
  * Нижняя граница времени события: результаты старше неё получены на старой
  * физике и не принимаются из синхронизации. 0 — ограничения нет.
- * Значение можно задать через FLY_RESULTS_MIN_TS или файл data/results_min_ts.
+ *
+ * Источник истины — таблица settings (обновляется в транзакции purge).
+ * FLY_RESULTS_MIN_TS и legacy-файл data/results_min_ts поддерживаются как
+ * ДОПОЛНИТЕЛЬНЫЕ минимумы: берётся максимум, поэтому более низкая env-граница
+ * не может «откатить» уже сохранённую (BE-02).
  */
-function flyResultsMinFinishedAt(): int
+function flyResultsMinFinishedAt(?PDO $db = null): int
 {
-    $env = getenv('FLY_RESULTS_MIN_TS');
-    if (is_string($env) && (int) $env > 0) {
-        return (int) $env;
+    $stored = 0;
+    try {
+        $conn = $db ?? FlyDb::getInstance();
+        $stored = (int) flySettingsGet($conn, 'results_min_ts', '0');
+    } catch (Throwable $e) {
+        $stored = 0;
     }
+    $env = getenv('FLY_RESULTS_MIN_TS');
+    $envTs = is_string($env) ? (int) trim($env) : 0;
+    $fileTs = 0;
     $file = FlyDb::dataDir() . DIRECTORY_SEPARATOR . 'results_min_ts';
     if (is_file($file)) {
         $text = @file_get_contents($file);
-        $n = (int) trim((string) $text);
-        if ($n > 0) {
-            return $n;
-        }
+        $fileTs = (int) trim((string) $text);
     }
-    return 0;
+    return max($stored, $envTs > 0 ? $envTs : 0, $fileTs > 0 ? $fileTs : 0);
+}
+
+/** Сохранить границу (монотонно, внутри транзакции purge). */
+function flyResultsSetMinFinishedAt(PDO $db, int $ts): int
+{
+    if ($ts <= 0) {
+        return (int) flySettingsGet($db, 'results_min_ts', '0');
+    }
+    $stored = (int) flySettingsGet($db, 'results_min_ts', '0');
+    if ($ts > $stored) {
+        flySettingsSet($db, 'results_min_ts', (string) $ts);
+        return $ts;
+    }
+    return $stored;
+}
+
+/** Значение из таблицы settings (пустая строка/0, если ключа нет). */
+function flySettingsGet(PDO $db, string $key, string $default = ''): string
+{
+    $stmt = $db->prepare('SELECT value FROM settings WHERE key = ?');
+    $stmt->execute([$key]);
+    $value = $stmt->fetchColumn();
+    return $value === false ? $default : (string) $value;
+}
+
+/** Записать значение в settings (UPSERT). */
+function flySettingsSet(PDO $db, string $key, string $value, ?int $now = null): void
+{
+    $db->prepare(
+        'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    )->execute([$key, $value, $now ?? time()]);
+}
+
+/**
+ * Одноразовый «замок» в settings: true — ключ заняли мы (только что вставили),
+ * false — он уже занят. Вызывать внутри BEGIN IMMEDIATE: вставка и приём
+ * результата должны быть в одной транзакции (BE-01).
+ */
+function flySettingsClaim(PDO $db, string $key, string $value = '1', ?int $now = null): bool
+{
+    $stmt = $db->prepare('INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)');
+    $stmt->execute([$key, $value, $now ?? time()]);
+    return $stmt->rowCount() > 0;
+}
+
+/** Нормализованное имя для поиска: схлопнутые пробелы + нижний регистр. */
+function flyResultsNameNorm(string $name): string
+{
+    $name = preg_replace('/\s+/u', ' ', trim($name)) ?? trim($name);
+    return mb_strtolower($name, 'UTF-8');
+}
+
+/**
+ * Строгий разбор календарной даты/времени (purge, фильтры): проверяем
+ * компоненты (checkdate + диапазоны), а не только форму строки. Иначе
+ * 2026-02-31 через strtotime() превращался в март и «confirm: PURGE» с
+ * опечаткой удалял лишние дни (BE-07).
+ *
+ * Принимает Y-m-d, Y-m-dTH:i[:s][Z|±hh:mm], Y-m-d H:i[:s].
+ * Без зоны — локальный пояс (FLY_TZ). null — некорректная дата.
+ */
+function flyResultsParseTimestamp(string $raw): ?int
+{
+    $raw = trim($raw);
+    if ($raw === '') {
+        return null;
+    }
+    $re = '/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:\d{2})?)?$/';
+    if (!preg_match($re, $raw, $m)) {
+        return null;
+    }
+    $year = (int) $m[1];
+    $month = (int) $m[2];
+    $day = (int) $m[3];
+    if (!checkdate($month, $day, $year)) {
+        return null;
+    }
+    $hour = isset($m[4]) && $m[4] !== '' ? (int) $m[4] : 0;
+    $minute = isset($m[5]) && $m[5] !== '' ? (int) $m[5] : 0;
+    $second = isset($m[6]) && $m[6] !== '' ? (int) $m[6] : 0;
+    if ($hour > 23 || $minute > 59 || $second > 59) {
+        return null;
+    }
+    $zone = isset($m[7]) ? (string) $m[7] : '';
+    $stamp = sprintf('%04d-%02d-%02dT%02d:%02d:%02d', $year, $month, $day, $hour, $minute, $second);
+    if ($zone !== '') {
+        $stamp .= strtoupper($zone) === 'Z' ? 'Z' : $zone;
+    }
+    try {
+        $dt = new DateTimeImmutable($stamp);
+    } catch (Throwable $e) {
+        return null;
+    }
+    /* Round-trip: DateTime молча переносит несуществующее время, поэтому
+       сверяем компоненты ещё раз. */
+    if ($dt->format('Y-m-d') !== sprintf('%04d-%02d-%02d', $year, $month, $day)
+        || $dt->format('H:i:s') !== sprintf('%02d:%02d:%02d', $hour, $minute, $second)) {
+        return null;
+    }
+    return $dt->getTimestamp();
 }
 
 function flyResultsBool($v): bool
@@ -159,8 +267,10 @@ function flyResultsNormalizeEvent(array $raw): array
         return ['event' => null, 'error' => 'bad track'];
     }
     $mode = (string) ($raw['mode'] ?? 'angle') === 'acro' ? 'acro' : 'angle';
-    $format = in_array((string) ($raw['format'] ?? 'heats'), ['heats', 'olympic', 'points'], true)
-        ? (string) $raw['format'] : 'heats';
+    /* format читаем один раз с ?? — раньше при отсутствующем поле ветка
+       «in_array(default)» обращалась к $raw['format'] и давала warning. */
+    $formatRaw = (string) ($raw['format'] ?? 'heats');
+    $format = in_array($formatRaw, ['heats', 'olympic', 'points', 'race'], true) ? $formatRaw : 'heats';
     /* Время финиша проверяем по нормативам трассы и здесь: ingest принимает
        события с релея (sync-токен), но релей — обычная машина в классе, и
        подделанный fin не должен попадать в рейтинг/доску рекордов. */
@@ -178,21 +288,32 @@ function flyResultsNormalizeEvent(array $raw): array
         }
         $seen[$uid] = true;
         $done = flyResultsBool($r['done'] ?? false) ? 1 : 0;
-        $failed = flyResultsBool($r['failed'] ?? false) ? 1 : 0;
-        $time = max(0.0, (float) ($r['time'] ?? 0));
+        /* is_finite + разумный максимум: (float)"INF"/1e300 ломали проверку
+           fin > time + 1, а в SQLite огромное время читалось как 0. */
+        $time = flyResultsFloat($r['time'] ?? null, 0.0) ?? 0.0;
+        if ($time < 0) {
+            $time = 0.0;
+        }
+        if ($time > $maxFin + 60) {
+            $time = $maxFin + 60;
+        }
         $fin = flyResultsFloat($r['fin'] ?? null, null);
+        $prog = flyResultsInt($r['prog'] ?? 0, 0, 1000, 0);
         if ($done) {
             if ($fin === null) {
                 $fin = $time;
             }
-            if ($fin < $minFin || $fin > $maxFin || $fin > $time + 1.0) {
+            $needGates = flyRaceGateCount($track);
+            if ($fin < $minFin || $fin > $maxFin || $fin > $time + 1.0
+                || ($needGates > 0 && $prog < $needGates)) {
                 $done = 0;
-                $failed = 1;
                 $fin = null;
             }
         } else {
             $fin = null;
         }
+        /* Инвариант: done=1 ⇒ failed=0, done=0 ⇒ failed=1. */
+        $failed = $done ? 0 : 1;
         $rows[] = [
             'user_id' => $uid,
             'name' => mb_substr(trim((string) ($r['name'] ?? '')), 0, FLY_NAME_MAX),
@@ -200,7 +321,7 @@ function flyResultsNormalizeEvent(array $raw): array
             'place' => flyResultsInt($r['place'] ?? 0, 1, 64, 0),
             'fin' => $fin,
             'time' => $time,
-            'prog' => flyResultsInt($r['prog'] ?? 0, 0, 1000, 0),
+            'prog' => $prog,
             'done' => $done,
             'failed' => $failed,
             'points' => flyResultsInt($r['points'] ?? 0, 0, 100, 0),
@@ -269,22 +390,27 @@ function flyResultsInsertEvent(PDO $db, array $event): array
     ]);
     $eventId = (int) $db->lastInsertId();
     $ins = $db->prepare(
-        'INSERT OR IGNORE INTO race_rows (event_id, user_id, name, class_name, place,
+        'INSERT OR IGNORE INTO race_rows (event_id, user_id, name, name_norm, class_name, place,
             fin, time, prog, done, failed, points)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     foreach ($event['rows'] as $row) {
+        $done = !empty($row['done']) ? 1 : 0;
+        /* Инвариант держим и здесь: ingest/report уже нормализуют, но это
+           последняя точка записи строк результата (BE-06). */
+        $failed = $done ? 0 : 1;
         $ins->execute([
             $eventId,
             (int) $row['user_id'],
             (string) $row['name'],
+            flyResultsNameNorm((string) $row['name']),
             (string) $row['class_name'],
             (int) $row['place'],
             $row['fin'] === null ? null : (float) $row['fin'],
             (float) $row['time'],
             (int) $row['prog'],
-            (int) $row['done'],
-            (int) $row['failed'],
+            $done,
+            $failed,
             (int) $row['points'],
         ]);
     }
@@ -368,8 +494,12 @@ function flyResultsAdminQuery(PDO $db, array $filters): array
     }
     $q = trim((string) ($filters['q'] ?? ''));
     if ($q !== '') {
-        $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q) . '%';
-        $where[] = 'EXISTS (SELECT 1 FROM race_rows rq WHERE rq.event_id = e.id AND rq.name LIKE :q ESCAPE \'\\\')';
+        /* Поиск по нормализованному имени: SQLite LIKE не делает Unicode
+           case-fold, поэтому «иван» не находил «Иван» (BE-08). */
+        $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], flyResultsNameNorm($q)) . '%';
+        $where[] = "EXISTS (SELECT 1 FROM race_rows rq
+                              WHERE rq.event_id = e.id
+                                AND COALESCE(NULLIF(rq.name_norm, ''), rq.name) LIKE :q ESCAPE '\\')";
         $params[':q'] = $like;
     }
 
@@ -534,7 +664,13 @@ function flyResultsClassNames(array $userIds): array
 
 /**
  * Записать личный рекорд одиночного полёта. Новое время становится лучшим
- * только если оно меньше; число попыток увеличивается всегда.
+ * только если оно строго меньше; число попыток увеличивается всегда.
+ *
+ * Условие улучшения ОДНО и используется и в PHP, и в SQL: раньше PHP считал
+ * улучшением time < previous - 0.005, а SQL обновлял при любом уменьшении.
+ * На 40.004 → 39.999 сохранялось новое время, но старые звёзды и
+ * improved=false (BE-04). Допуск 0.005 остался только на доске рекордов
+ * (приоритет типа при равном времени), а не в факте рекорда.
  * @return array{best:float,previous:?float,improved:bool,attempts:int,stars:int}
  */
 function flyResultsSoloUpsert(
@@ -554,31 +690,45 @@ function flyResultsSoloUpsert(
     $stmt->execute([$userId, $track, $mode]);
     $row = $stmt->fetch();
     $previous = $row ? (float) $row['time'] : null;
-    $attempts = ($row ? (int) $row['attempts'] : 0) + 1;
-    $improved = $previous === null || $time < $previous - 0.005;
+    $improved = $previous === null || $time < $previous;
     $bestStars = $row ? (int) $row['stars'] : 0;
     if ($improved) {
         $bestStars = $stars;
     }
+    /* Все поля нового результата обновляются по одному и тому же условию
+       excluded.time < solo_records.time: SQLite вычисляет SET-выражения по
+       исходной строке, поэтому time/stars/best_at остаются согласованы. */
     $db->prepare(
         'INSERT INTO solo_records
-            (user_id, name, class_name, track, mode, time, stars, attempts, best_at, last_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            (user_id, name, name_norm, class_name, track, mode, time, stars, attempts, best_at, last_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
          ON CONFLICT(user_id, track, mode) DO UPDATE SET
             name = CASE WHEN excluded.name <> \'\' THEN excluded.name ELSE solo_records.name END,
+            name_norm = CASE WHEN excluded.name <> \'\' THEN excluded.name_norm ELSE solo_records.name_norm END,
             class_name = CASE WHEN excluded.class_name <> \'\' THEN excluded.class_name ELSE solo_records.class_name END,
-            time = MIN(solo_records.time, excluded.time),
+            time = CASE WHEN excluded.time < solo_records.time THEN excluded.time ELSE solo_records.time END,
             stars = CASE WHEN excluded.time < solo_records.time THEN excluded.stars ELSE solo_records.stars END,
             best_at = CASE WHEN excluded.time < solo_records.time THEN excluded.best_at ELSE solo_records.best_at END,
             attempts = solo_records.attempts + 1,
             last_at = excluded.last_at'
-    )->execute([$userId, $name, $className, $track, $mode, $time, $bestStars, $now, $now]);
+    )->execute([
+        $userId,
+        $name,
+        flyResultsNameNorm($name),
+        $className,
+        $track,
+        $mode,
+        $time,
+        $bestStars,
+        $now,
+        $now,
+    ]);
 
     $chk = $db->prepare(
         'SELECT time, stars, attempts FROM solo_records WHERE user_id = ? AND track = ? AND mode = ?'
     );
     $chk->execute([$userId, $track, $mode]);
-    $saved = $chk->fetch() ?: ['time' => $time, 'stars' => $bestStars, 'attempts' => $attempts];
+    $saved = $chk->fetch() ?: ['time' => $time, 'stars' => $bestStars, 'attempts' => ($row ? (int) $row['attempts'] : 0) + 1];
     return [
         'best' => (float) $saved['time'],
         'previous' => $previous,
@@ -651,9 +801,11 @@ function flyResultsRecords(PDO $db, array $filters): array
         }
     }
     if ($q !== '') {
-        $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q) . '%';
-        $soloWhere[] = "name LIKE :s_q ESCAPE '\\'";
-        $compWhere[] = "r.name LIKE :c_q ESCAPE '\\'";
+        /* Unicode-поиск: по нормализованному имени (BE-08). COALESCE —
+           совместимость со строками, у которых name_norm пуст. */
+        $like = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], flyResultsNameNorm($q)) . '%';
+        $soloWhere[] = "COALESCE(NULLIF(name_norm, ''), name) LIKE :s_q ESCAPE '\\'";
+        $compWhere[] = "COALESCE(NULLIF(r.name_norm, ''), r.name) LIKE :c_q ESCAPE '\\'";
         $params[':s_q'] = $like;
         $params[':c_q'] = $like;
     }
@@ -790,7 +942,7 @@ function flyResultsRecords(PDO $db, array $filters): array
     foreach ($candidates as $candidate) {
         $uid = (int) $candidate['user_id'];
         $name = $candidate['name'];
-        $who = $uid > 0 ? ('u' . $uid) : ('n' . mb_strtolower($name));
+        $who = $uid > 0 ? ('u' . $uid) : ('n' . flyResultsNameNorm($name));
         $groupKey = $candidate['track'] . '|' . $candidate['mode'];
         $entryKey = $groupKey . '|' . $who;
         if ($name === '') {

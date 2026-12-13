@@ -1,5 +1,7 @@
 import * as THREE from './three.module.min.js';
 import { TRACKS } from './tracks.js';
+import { compassTicks, activeRaceTime } from './fpv-utils.js';
+import { elapsedFromServer, countdownFromDeadline } from './net-clock.js';
 
 /* ============================================================
    Константы симуляции
@@ -35,7 +37,8 @@ const ANGLE_CUSHION  = 1.2;     // м — высота, ниже которой 
 /* ============================================================
    Мобильные устройства: определения и оптимизации рендера
    ============================================================ */
-const isMobile = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+const isMobile = matchMedia('(pointer: coarse)').matches;
+let appInputReady = false;   // до конца module-init UI-функции не трогают поздние let
 let renderScale = isMobile ? 1.25 : 1.5;
 /* статистика кадров для адаптивного качества */
 let qFrames = 0, qTime = 0;
@@ -271,6 +274,8 @@ function makeTree(x,z,s=1){
     cone.position.y = 1.9*s + i*1.1*s; cone.castShadow=true; g.add(cone);
   }
   g.position.set(x,0,z);
+  /* Ствол — физическое препятствие и на картах свободного полёта. */
+  addSolid(x, 2.0*s, z, 0.55*s, 4.0*s, 0.55*s);
   return g;
 }
 
@@ -285,6 +290,7 @@ function rnd(){ seed = (seed*1664525 + 1013904223) % 4294967296; return seed/429
 const levelRoot = new THREE.Group();
 scene.add(levelRoot);
 let levelDyn = null;   // анимации движущихся объектов текущей трассы
+let levelTime = 0;     // время сцены: сбрасывается на уровне и стоит на паузе
 
 /* ============================================================
    Модель БПЛА — с чёткой ориентацией
@@ -1034,6 +1040,20 @@ function syncStickVisuals(lx, ly, rx, ry){
   });
 }
 
+/* Сетевой заезд фиксирует трассу, режим, модель и общий таймер: локальные
+   сервисные команды не должны менять попытку в обход хоста. */
+function netRaceControlsLocked(){
+  return !!(netRoom.active && netRoom.info && netRoom.info.started);
+}
+function gameModalOpen(){
+  return !!(gpCalOpen || cfgOpen || netModalEl.classList.contains('show'));
+}
+function oneShotKeyAllowed(code){
+  if(code === 'KeyC') return true;
+  if(netRaceControlsLocked()) return false;
+  if(code === 'KeyR' || code === 'KeyN' || code === 'KeyM' || code === 'KeyF') return false;
+  return !/^Digit/.test(code);
+}
 addEventListener('keydown', e=>{
   const tag = e.target && e.target.tagName;
   /* В полях ввода не перехватываем буквы/пробел/стрелки — иначе нельзя
@@ -1041,9 +1061,10 @@ addEventListener('keydown', e=>{
   if(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
   /* пока открыт стартовый экран — игровые клавиши не работают (кроме Esc) */
   if(stStep !== 0 && e.code !== 'Escape') return;
-  /* пауза и окна результатов блокируют игровые горячие клавиши */
+  /* пауза, результаты и модальные окна блокируют игровые горячие клавиши */
   if(pauseOverlay && e.code !== 'Escape') return;
   if(overlayEl.classList.contains('show') && !pauseOverlay && e.code !== 'Escape') return;
+  if(gameModalOpen() && e.code !== 'Escape') return;
   if(e.code === 'Escape'){
     if(pauseOverlay){ closePause(); return; }
     if(levelmenuEl.classList.contains('open')){ closeLevelMenu(); return; }
@@ -1051,19 +1072,23 @@ addEventListener('keydown', e=>{
     closeLevelMenu();
     return;
   }
-  /* В соревновании уровни/модель/режим задаёт турнир, а не ученик. */
-  if(NET_AUTO_COMP && (e.code === 'KeyR' || e.code === 'KeyN' || e.code === 'KeyM' || e.code === 'KeyF' || /^Digit/.test(e.code))) return;
+  const oneShot = e.code === 'KeyC' || e.code === 'KeyR' || e.code === 'KeyN'
+    || e.code === 'KeyF' || e.code === 'KeyM' || /^Digit/.test(e.code);
+  /* В сетевом заезде уровни/модель/режим задаёт комната, а не игрок. */
+  if(oneShot && !oneShotKeyAllowed(e.code)) return;
   keys[e.code] = true;
-  if(e.code === 'KeyC') cycleCamera();
-  if(e.code === 'KeyR') resetDrone();
-  if(e.code === 'KeyN') nextLevel();
-  if(e.code === 'KeyF') toggleFlightMode();
-  if(e.code === 'KeyM') openCfgModal();
-  if(e.code.startsWith('Digit')){
-    const n = parseInt(e.code.slice(5),10);
-    /* 1…9 — уровни 1–9, 0 — уровень 10; далее — клавиша N или меню */
-    const idx = (n === 0) ? 9 : n - 1;
-    if(idx >= 0 && idx < LEVELS.length) loadLevel(idx);
+  if(oneShot && !e.repeat){
+    if(e.code === 'KeyC') cycleCamera();
+    if(e.code === 'KeyR') resetDrone();
+    if(e.code === 'KeyN') nextLevel();
+    if(e.code === 'KeyF') toggleFlightMode();
+    if(e.code === 'KeyM') openCfgModal();
+    if(e.code.startsWith('Digit')){
+      const n = parseInt(e.code.slice(5),10);
+      /* 1…9 — уровни 1–9, 0 — уровень 10; далее — клавиша N или меню */
+      const idx = (n === 0) ? 9 : n - 1;
+      if(idx >= 0 && idx < LEVELS.length) loadLevel(idx);
+    }
   }
   if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
 });
@@ -1078,7 +1103,14 @@ document.addEventListener('visibilitychange', ()=>{
   for(const k in keys) keys[k] = false;
   if(canPauseGame()) openPause();
 });
-addEventListener('blur', ()=>{ for(const k in keys) keys[k]=false; saveCamTilt(); });
+addEventListener('blur', ()=>{
+  if(!appInputReady) return;
+  for(const k in keys) keys[k]=false;
+  saveCamTilt();
+  /* Некоторые браузеры при переключении окна не выставляют document.hidden.
+     Одиночный полёт не должен продолжаться за спиной у пользователя. */
+  if(canPauseGame()) openPause();
+});
 
 const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
 const deadzone = (v, dz)=>Math.abs(v) < dz ? 0 : (v - Math.sign(v)*dz) / (1 - dz);
@@ -1508,10 +1540,16 @@ function gpServiceButtons(){
   const pressed = gamepad.buttons.map(v => v > 0.5);
   const hit = i => pressed[i] && !gpPrevButtons[i];
   const b = gamepad.config;
-  if(hit(b.btnCamera)) cycleCamera();
-  if(!NET_AUTO_COMP){
-    if(hit(b.btnReset))  resetDrone();
-    if(hit(b.btnNext))   nextLevel();
+  if(!appInputReady){ gpPrevButtons = pressed; return; }
+  const uiBlocked = paused || pauseOverlay || stStep !== 0
+    || (overlayEl && overlayEl.classList.contains('show'))
+    || gameModalOpen();
+  if(!uiBlocked){
+    if(hit(b.btnCamera)) cycleCamera();
+    if(!netRaceControlsLocked()){
+      if(hit(b.btnReset))  resetDrone();
+      if(hit(b.btnNext))   nextLevel();
+    }
   }
   gpPrevButtons = pressed;
 }
@@ -1835,7 +1873,12 @@ webhidInit();
 
 /* Кнопка и клавиша переключения режима полёта (Angle/Acro). */
 document.getElementById('modeBtn').addEventListener('click', e=>{
-  e.stopPropagation(); toggleFlightMode();
+  e.stopPropagation();
+  if(netRaceControlsLocked()){
+    netSetStatus('Режим заезда задаёт комната', false);
+    return;
+  }
+  toggleFlightMode();
 });
 updateFlightModeUI();
 /* Кнопка камеры в легенде; текст кнопки обновляется при переключении. */
@@ -1899,6 +1942,7 @@ function updateCfgStats(){
   ].join(' · ');
 }
 function openCfgModal(){
+  if(typeof netRaceControlsLocked === 'function' && netRaceControlsLocked()) return;
   cfgOpen = true;
   cfgModalEl.classList.add('show');
   cfgModalEl.setAttribute('aria-hidden','false');
@@ -2120,6 +2164,10 @@ if(isMobile) menuBtnTop.textContent = '☰';
 menuBtnTop.addEventListener('click', e=>{
   e.stopPropagation();
   if(gpCalOpen || cfgOpen) { closeLevelMenu(); return; }
+  if(netRaceControlsLocked()){
+    openNetModal();
+    return;
+  }
   /* на тач-устройствах всё меню — в старт-экране */
   showStart(isMobile ? 1 : 2, 'lessons');
 });
@@ -2183,6 +2231,7 @@ function netSpawn(slot){
 const NET_QS = new URLSearchParams(location.search);
 const NET_RELAY = NET_QS.has('lan') || NET_QS.has('relay') || location.protocol === 'http:';
 const NET_ADMIN_KEY = NET_QS.get('admin') || '';
+const NET_WATCH_TOKEN = NET_QS.get('watch') || '';
 /* Наблюдатель за соревнованием: тот же ADMIN_KEY, но без управления. */
 const COMP_VIEWER = NET_QS.has('compwatch') || NET_QS.has('compview');
 const NET_AUTO_PAIR = NET_QS.has('pair') || NET_QS.get('join') === 'pair';
@@ -2334,6 +2383,68 @@ function lanName(){
   if(!n){ n = 'Пилот-' + Math.floor(Math.random()*900 + 100); try{ localStorage.setItem(LAN_NAME_KEY, n); }catch(_){} }
   return n;
 }
+/* Случайный маркер вкладки: переживает F5 и позволяет релею заменить
+   полуоткрытый старый сокет, не отбирая метку ПК у другой вкладки. */
+const RELAY_RESUME_KEY = 'fly-relay-resume';
+let relayResumeCurrent = '';
+let relayResumeFinalized = false;
+let relayResumeChannel = null;
+let relayPageAlive = true;
+function relayNewResumeToken(){
+  const bytes = new Uint8Array(24);
+  try{
+    if(window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for(let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }catch(_){
+    for(let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+function relayResumeToken(){
+  if(relayResumeCurrent) return relayResumeCurrent;
+  let token = '';
+  try{ token = sessionStorage.getItem(RELAY_RESUME_KEY) || ''; }catch(_){}
+  relayResumeCurrent = /^[A-Za-z0-9_-]{20,80}$/.test(token)
+    ? token : relayNewResumeToken();
+  try{ sessionStorage.setItem(RELAY_RESUME_KEY, relayResumeCurrent); }catch(_){}
+  return relayResumeCurrent;
+}
+/* Duplicate tab копирует sessionStorage (включая resume-token). Такой tab не
+   должен вытеснять живую вкладку: обмениваемся probe/alive через
+   BroadcastChannel и при копии генерируем новый токен. F5 видит мёртвую
+   старую страницу (pagehide) и сохраняет токен. */
+function relayInitResumeToken(){
+  relayResumeToken();
+  const finish = (token) => {
+    relayResumeCurrent = token;
+    try{ sessionStorage.setItem(RELAY_RESUME_KEY, token); }catch(_){}
+    relayResumeFinalized = true;
+  };
+  if(typeof BroadcastChannel === 'undefined'){ finish(relayResumeCurrent); return; }
+  try{
+    relayResumeChannel = new BroadcastChannel('fly-relay-resume');
+    const original = relayResumeCurrent;
+    let duplicate = false;
+    relayResumeChannel.onmessage = (ev) => {
+      const d = ev && ev.data;
+      if(!d || String(d.token || '') !== relayResumeCurrent) return;
+      if(d.type === 'probe' && relayPageAlive){
+        try{ relayResumeChannel.postMessage({ type:'alive', token:relayResumeCurrent }); }catch(_){}
+      } else if(d.type === 'alive' && d.token === original){
+        duplicate = true;
+      }
+    };
+    relayResumeChannel.postMessage({ type:'probe', token:original });
+    setTimeout(() => {
+      finish(duplicate ? relayNewResumeToken() : original);
+    }, 90);
+  }catch(_){
+    finish(relayResumeCurrent);
+  }
+}
+relayInitResumeToken();
+addEventListener('pagehide', () => { relayPageAlive = false; });
+addEventListener('pageshow', () => { relayPageAlive = true; });
 function netReady(){ return NET_RELAY || !!authUser; }
 
 /* ---------- LAN-релей: транспорт по WebSocket ---------- */
@@ -2344,6 +2455,9 @@ let relayAutoPairDone = false;
 /* Автопереподключение: обрыв Wi-Fi на секунду не должен заканчивать урок. */
 let relayRetryTimer = null;
 let relayRetryDelay = 1500;
+let relayRejoinRoomId = 0;
+let relayRejoinAttempts = 0;
+let relayRejoinPending = false;
 function scheduleRelayReconnect(){
   if(relayRetryTimer) return;
   const shown = Math.max(1, Math.round(relayRetryDelay/1000));
@@ -2360,6 +2474,21 @@ function relaySend(obj){
 }
 /* Автовход в открытую комнату с наблюдателем при переходе с сайта
    (?lan&pair=1 или ?lan&director=1). */
+function relayRejoinTry(){
+  if(!relayHelloSeen || netRoom.active || !relayReady || !relayRejoinRoomId) return false;
+  if(NET_AUTO_COMP) return false;   // у станции/доски свой comp lifecycle
+  if(relayRejoinPending) return true;
+  if(relayRejoinAttempts >= 3){
+    relayRejoinRoomId = 0;
+    netSetStatus('⚠ Не удалось вернуться в комнату — возможно, она закрыта', false);
+    return false;
+  }
+  relayRejoinAttempts += 1;
+  relayRejoinPending = true;
+  netSetStatus('⟳ Восстанавливаем сетевую игру…', true);
+  relaySend({ t:'join', roomId: relayRejoinRoomId });
+  return true;
+}
 function relayAutoPairTry(){
   if((!NET_AUTO_PAIR && !NET_AUTO_DIRECTOR) || !relayHelloSeen || netRoom.active || !relayReady || relayAutoPairDone) return false;
   const room = netRoom.lobbyRooms.find(r => {
@@ -2378,7 +2507,15 @@ function relayAutoPairTry(){
   relaySend({ t:'join', roomId: room.id });
   return true;
 }
-function relayHello(name){ relaySend({ t:'hello', name: name, admin: NET_ADMIN_KEY, station: NET_STATION, compadmin: (COMP_ADMIN_PAGE && !COMP_VIEWER) ? 1 : 0, compview: COMP_VIEWER ? 1 : 0 }); }
+function relayHello(name){
+  relaySend({
+    t:'hello', name, admin: NET_ADMIN_KEY, station: NET_STATION,
+    compadmin: (COMP_ADMIN_PAGE && !COMP_VIEWER) ? 1 : 0,
+    compview: COMP_VIEWER ? 1 : 0,
+    watch: COMP_VIEWER ? NET_WATCH_TOKEN : '',
+    resume: relayResumeToken(),
+  });
+}
 let compSyncSent = false;
 /* Автозапуск соревнования: админ создаёт турнир из пакета в hash, ученик
    просит текущее состояние. Вызывается после hello (ключ администратора уже
@@ -2409,14 +2546,30 @@ function compMaybeAuto(){
     relaySend({ t:'comp_sync' });
   }
 }
+let relayResumeConnectQueued = false;
 function relayConnect(addr){
   const target = (addr === undefined || addr === null || String(addr).trim() === '')
     ? relayTarget : String(addr).trim();
+  if(!relayResumeFinalized){
+    if(!relayResumeConnectQueued){
+      relayResumeConnectQueued = true;
+      setTimeout(() => {
+        relayResumeConnectQueued = false;
+        relayConnect(target);
+      }, 100);
+    }
+    return;
+  }
   const url = relayWsUrlFromAddr(target);
   if(relayWs && url === relayUrl && (relayWs.readyState === 0 || relayWs.readyState === 1)) return;
 
   // Переключение на другой релей: уходим из комнаты, закрываем старое соединение.
   if(netRoom.active){
+    if(target !== relayTarget){
+      relayRejoinRoomId = 0;
+      relayRejoinAttempts = 0;
+      relayRejoinPending = false;
+    }
     try{ relaySend({ t:'leave' }); }catch(_){}
     for(const id of Array.from(netRoom.peers.keys())) removePeer(id);
     netRoom.active = false;
@@ -2452,7 +2605,9 @@ function relayConnect(addr){
     if(ws !== relayWs) return;   // закрылось старое соединение — игнорируем
     relayReady = false;
     relayWs = null;
+    relayRejoinPending = false;
     if(netRoom.active){
+      relayRejoinRoomId = NET_AUTO_COMP ? 0 : Number(netRoom.id) || 0;
       for(const id of Array.from(netRoom.peers.keys())) removePeer(id);
       netRoom.active = false;
       netRoom.info = null;
@@ -2479,7 +2634,7 @@ function relayOnMessage(data){
     if(m.self) netRoom.isAdmin = !!m.self.isAdmin;
     relayHelloSeen = true;
     if(NET_AUTO_COMP) compMaybeAuto();
-    else relayAutoPairTry();
+    else if(!relayRejoinTry()) relayAutoPairTry();
     return;
   }
   if(m.t === 'lobby'){
@@ -2489,7 +2644,7 @@ function relayOnMessage(data){
     syncNetMeta(m);
     if(NET_AUTO_COMP){ compMaybeAuto(); return; }
     if(!netRoom.active){
-      if(!relayAutoPairTry()) renderNetBody();
+      if(!relayRejoinTry() && !relayAutoPairTry()) renderNetBody();
     }
     return;
   }
@@ -2506,6 +2661,7 @@ function relayOnMessage(data){
   }
   if(m.t === 'ready' || m.t === 'go' || m.t === 'reset' || m.t === 'race' || m.t === 'tournament'){ netRaceHandle(m.id, m); return; }
   if(m.t === 'error'){
+    relayRejoinPending = false;
     if(m.code === 'comp_closed'){
       compHandleClosed(m.message || 'Соревнование закрыто');
       return;
@@ -2517,8 +2673,13 @@ function relayOnMessage(data){
       compAdminBoot();
       return;
     }
-    if(m.code === 'station_taken'){
+    if(m.code === 'station_taken' || m.code === 'station_in_use'){
       compStationNotice('Этот компьютер уже открыт в другой вкладке. Закройте лишнюю вкладку.', true);
+      return;
+    }
+    if(m.code === 'comp_view_denied'){
+      stopNet(true);
+      compStationNotice(m.message || 'Ссылка наблюдателя недействительна.', true);
       return;
     }
     if(m.code === 'comp_full'){
@@ -2536,6 +2697,8 @@ function relayOnMessage(data){
     }
     if(m.code === 'room_closed'){
       const wasRace = netRace.active;
+      relayRejoinRoomId = 0;
+      relayRejoinAttempts = 0;
       stopNet();
       netSetStatus('⚠ ' + (m.message || 'Игра закрыта'), false);
       renderNetBody();
@@ -2571,6 +2734,9 @@ function syncNetMeta(m){
 }
 function relayEnter(m){
   netRoom.active = true;
+  relayRejoinRoomId = 0;
+  relayRejoinAttempts = 0;
+  relayRejoinPending = false;
   netRoom.id = m.room ? Number(m.room.id) : 0;
   netRoom.selfId = Number(m.self.id);
   netRoom.selfSlot = Number(m.self.slot) || 0;
@@ -2578,12 +2744,15 @@ function relayEnter(m){
   netRoom.selfRole = (m.self && m.self.role) || 'racer';
   netRoom.isAdmin = !!(m.isAdmin || (m.self && m.self.isAdmin));
   netRoom.info = m.room || null;
+  netRoom.infoAt = performance.now();
   netRoom.max = (m.room && m.room.max) || netRoom.max;
   syncNetMeta(m);
   netRoom.control = {};
   netRoom.appliedMap = '';
   netRoom.appliedMode = '';
   netRoom.startedSeen = false;
+  netRoom.rejoinStarted = !!(m.room && m.room.started);
+  netRoom.rejoinAt = Date.now();
   applyParticipants(m.participants || []);
   applyNetGame(true);
   netUpdateSpectator();
@@ -2592,12 +2761,41 @@ function relayEnter(m){
 }
 function relayRoomUpdate(m){
   if(!netRoom.active) return;
-  if(m.room){ netRoom.info = m.room; netRoom.max = m.room.max || netRoom.max; }
+  const prevHost = netRoom.info && netRoom.info.host_user_id;
+  if(m.room){ netRoom.info = m.room; netRoom.infoAt = performance.now(); netRoom.max = m.room.max || netRoom.max; }
   applyParticipants(m.participants || []);
   applyNetGame(false);
+  netSyncWaitingEpoch();
+  netTournamentHostMaybeChanged(prevHost);
   netUpdateSpectator();
   updateNetStatusText();
   renderNetBody();
+}
+/* Смена хоста не должна оставить нового организатора без watchdog и кнопок. */
+function netTournamentHostMaybeChanged(prevHost){
+  if(!netIsTournament() || !netRoom.info) return;
+  const host = netRoom.info.host_user_id;
+  if(Number(prevHost) === Number(host)) return;
+  const st = netTournamentState() || {};
+  if(host === netRoom.selfId){
+    if(st.phase === 'racing'){
+      tournamentArmTimeout();
+      /* Если этот клиент уже финишировал и ждал организатора, перерисовываем
+         ожидание с кнопками нового хоста. */
+      if(overlayEl.classList.contains('show') && netRoom.tournamentSelfDone){
+        showTournamentWait(false);
+      }
+    }
+    if(st.phase === 'between' || st.phase === 'finished'){
+      netRoom.tournamentShownKey = '';
+      tournamentApplyState(st);
+    }
+    const btn = overlayEl.querySelector('[data-action="tour-next"]');
+    if(st.phase === 'between' && !btn){
+      netRoom.tournamentShownKey = '';
+      tournamentApplyState(st || {});
+    }
+  }
 }
 
 const netRoom = {
@@ -2616,6 +2814,7 @@ const netRoom = {
   control: {},                 // неотправленное управление хоста: { map?, mode?, started? }
   peers: new Map(),            // userId -> peer
   info: null,                  // данные комнаты с сервера
+  infoAt: 0,                   // performance.now() при получении info
   comp: null,                  // текущее состояние соревнования класса
   compId: 0,
   compSelf: null,              // представление этого клиента в турнире
@@ -2631,6 +2830,8 @@ const netRoom = {
   appliedMap: '',
   appliedMode: '',
   startedSeen: false,
+  rejoinStarted: false,
+  rejoinAt: 0,
   iceServers: [
     { urls:['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
     { urls:'stun:stun.cloudflare.com:3478' },
@@ -4104,17 +4305,18 @@ async function enterRoom(data){
   if(data.maxHard) netRoom.maxHard = Number(data.maxHard) || netRoom.maxHard;
   if(Array.isArray(data.maps) && data.maps.length) netRoom.maps = data.maps;
   netRoom.info = data.room || null;
+  netRoom.infoAt = performance.now();
   netRoom.control = {};
   netRoom.appliedMap = '';
   netRoom.appliedMode = '';
-  /* В уже идущий турнир входят только из стартового состава: не запускаем
-     текущий заезд заново, ждём следующий. */
-  netRoom.startedSeen = !!(data.room && data.room.started
-    && data.room.params && data.room.params.tournament);
+  netRoom.startedSeen = false;
+  netRoom.rejoinStarted = !!(data.room && data.room.started);
+  netRoom.rejoinAt = Date.now();
   await netLoadIce();            // STUN/TURN до создания соединений
   if(!netRoom.active) return;    // пока ждали — могли выйти
   applyParticipants(data.participants || []);
   applyNetGame(true);
+  netSyncWaitingEpoch();
   netUpdateSpectator();
   startNetPolling();
   updateNetStatusText();
@@ -4133,6 +4335,9 @@ async function netLoadIce(){
 
 async function netLeave(){
   stopLobbyPolling();
+  relayRejoinRoomId = 0;
+  relayRejoinAttempts = 0;
+  relayRejoinPending = false;
   stopNet();
   updateNetStatusText();
   renderNetBody();
@@ -4235,13 +4440,16 @@ async function netPollOnce(){
     }
     if(send.length) netRoom.pending = netRoom.pending.filter(x => send.indexOf(x) === -1);
     if(control) netRoom.control = {};
-    if(data.room) netRoom.info = data.room;
+    const prevHost = netRoom.info && netRoom.info.host_user_id;
+    if(data.room){ netRoom.info = data.room; netRoom.infoAt = performance.now(); }
     if(data.max) netRoom.max = Number(data.max);
     if(data.isAdmin != null) netRoom.isAdmin = !!data.isAdmin;
     if(data.self && data.self.role) netRoom.selfRole = data.self.role;
     if(Array.isArray(data.maxOptions) && data.maxOptions.length) netRoom.maxOptions = data.maxOptions;
     applyParticipants(data.participants || []);
     applyNetGame(false);
+    netSyncWaitingEpoch();
+    netTournamentHostMaybeChanged(prevHost);
     for(const sig of (data.signals || [])){
       /* Подтверждаем только успешно обработанные: иначе сигнал потеряется
          (сервер удаляет его по ack). */
@@ -4282,10 +4490,20 @@ function hostControl(patch){
   if('rated' in patch){ info.params = info.params || {}; info.params.rated = !!patch.rated; }
   if('tournament' in patch){ info.params = info.params || {}; info.params.tournament = patch.tournament; }
   if('max' in patch){ info.max = patch.max; netRoom.max = patch.max; }
-  if('started' in patch) info.started = !!patch.started;
+  if('started' in patch){
+    info.started = !!patch.started;
+    if(info.started && !info.startedAt){
+      info.startedAt = Date.now();
+      patch.startedAt = info.startedAt;
+    }
+  }
   if('tournamentPhase' in patch || 'tournamentRound' in patch){
     info.params = info.params || {};
     info.params.tournamentState = info.params.tournamentState || {};
+    if(patch.tournamentPhase === 'racing' && !patch.startedAt){
+      patch.startedAt = Date.now();
+      info.params.startedAt = patch.startedAt;
+    }
     if('tournamentPhase' in patch) info.params.tournamentState.phase = patch.tournamentPhase;
     if('tournamentRound' in patch) info.params.tournamentState.round = Number(patch.tournamentRound) || 0;
     if('race' in patch) info.params.tournamentState.track = patch.race;
@@ -4337,8 +4555,19 @@ function netRestartRace(){
   if(netIsComp() || netIsTournament()) return;
   if(!netRoom.active || !netRoom.info || !netRoom.info.started) return;
   if(!netRaceIsHost()) return;
-  netRaceReset();
-  netBroadcastOnce({ t:'reset' }, 3);
+  const startedAt = Date.now();
+  if(netRoom.info){
+    netRoom.info.startedAt = startedAt;
+    netRoom.info.params = netRoom.info.params || {};
+    netRoom.info.params.startedAt = startedAt;
+  }
+  if(NET_RELAY) relaySend({ t:'control', started:true, startedAt });
+  else {
+    netRoom.control = Object.assign(netRoom.control || {}, { started:true, startedAt });
+    netKick();
+  }
+  netRaceReset(null, netRoomRaceEpoch(netRoom.info));
+  netBroadcastOnce({ t:'reset', epoch: netRace.epoch }, 3);
 }
 
 /* Страховка от рассинхрона: если игра уже идёт, а локально загружен не тот
@@ -4413,11 +4642,21 @@ function applyNetGame(force){
     netUpdateSpectator();
     if(netIsTournament()){
       const st = netTournamentState() || {};
-      if(st.phase === 'racing') netRaceBegin();
-      else tournamentApplyState(st);
-    } else {
+      if(st.phase === 'racing'){
+        /* room.raceElapsed на сайте учитывает startedAt текущего раунда. */
+        const resumed = netRoom.rejoinStarted && netRaceResume(info);
+        if(!resumed){
+          netRace.active = false;
+          netRace.phase = 'idle';
+          showOverlay('<div class="card"><h2>Заезд уже идёт</h2>' +
+            '<p>Вы переподключились во время текущего заезда. Дождитесь его завершения — ' +
+            'следующий раунд запустит организатор.</p></div>');
+        }
+      } else tournamentApplyState(st);
+    } else if(!(netRoom.rejoinStarted && netRaceResume(info))){
       netRaceBegin();
     }
+    netRoom.rejoinStarted = false;
   }
   netEnsureTrack(info);
   netUpdateSpectator();
@@ -4454,19 +4693,49 @@ const netRace = {
   active: false,
   phase: 'idle',       // idle | waiting | countdown | running | done
   countdown: 0,
+  countdownEndsAt: 0,  // абсолютный дедлайн: скрытая вкладка не растягивает старт
   cdSec: 0,            // длительность короткого отсчёта (после выбора камеры)
   camSec: 0,           // длительность окна выбора камеры в начале countdown
   pickRace: false,     // гарантированное окно выбора камеры (только для трасс)
   waitUntil: 0,
   ready: new Set(),    // id участников, подтвердивших готовность (для хоста)
   results: new Map(),  // id -> { name, prog, time, done, failed, fin }
+  roster: new Map(),   // id -> { name, role } на старте попытки
   lastSent: 0,
   startedAt: 0,
+  epoch: '',
+  lastResetEpoch: '',
+  retryTimers: [],
   selfFailed: false,
   spectatorResultShown: false,
   reportedKey: '',
   reportTimer: null,
 };
+function netNewRaceEpoch(){
+  return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+function netRoomRaceEpoch(info){
+  const startedAt = Number(info && (info.startedAt || (info.params && info.params.startedAt))) || 0;
+  const roomId = Number(info && info.id) || 0;
+  return startedAt > 0 ? ('room-' + roomId + '-' + startedAt) : '';
+}
+/* Относительное серверное время не зависит от Date.now() на школьном ПК. */
+function netInfoElapsedNow(info, receivedAt){
+  if(!info) return 0;
+  const base = Number(info.raceElapsed) || 0;
+  if(!(base > 0) && !(Number(info.startedAt) > 0)) return 0;
+  const at = Number(receivedAt) || Number(netRoom.infoAt) || performance.now();
+  return elapsedFromServer(base, at, performance.now());
+}
+function netSyncWaitingEpoch(){
+  if(!netRace.active || netRace.phase !== 'waiting') return;
+  const epoch = netRoomRaceEpoch(netRoom.info);
+  if(epoch) netRace.epoch = epoch;
+}
+function netClearRaceTimers(){
+  for(const id of netRace.retryTimers) clearTimeout(id);
+  netRace.retryTimers = [];
+}
 const countdownEl = document.getElementById('countdown');
 const raceBoardEl = document.getElementById('raceBoard');
 
@@ -4485,29 +4754,132 @@ function netBroadcast(obj){
 function netBroadcastOnce(obj, times){
   netBroadcast(obj);
   const n = Math.max(1, times || 1);
-  for(let i = 1; i < n; i++) setTimeout(()=>netBroadcast(obj), 150 * i);
+  for(let i = 1; i < n; i++){
+    const id = setTimeout(()=>{
+      netRace.retryTimers = netRace.retryTimers.filter((x) => x !== id);
+      netBroadcast(obj);
+    }, 150 * i);
+    netRace.retryTimers.push(id);
+  }
 }
 function netRaceIsHost(){ return !!(netRoom.info && netRoom.selfId === netRoom.info.host_user_id); }
 function netRaceTotal(){ return levelGates.length || ((LEVELS[currentLevelIndex] || {}).gates || []).length; }
 function netRaceStop(){
+  netClearRaceTimers();
   if(netRace.spectatorResultShown && overlayEl && overlayEl.classList.contains('show')) hideOverlay();
   if(netRace.reportTimer){ clearTimeout(netRace.reportTimer); netRace.reportTimer = null; }
   netRace.active = false; netRace.phase = 'idle';
-  netRace.countdown = 0; netRace.cdSec = 0; netRace.camSec = 0; netRace.pickRace = false;
-  netRace.ready.clear(); netRace.results.clear();
+  netRace.epoch = '';
+  netRace.lastResetEpoch = '';
+  netRace.countdown = 0; netRace.countdownEndsAt = 0;
+  netRace.cdSec = 0; netRace.camSec = 0; netRace.pickRace = false;
+  netRace.ready.clear(); netRace.results.clear(); netRace.roster.clear();
   netRace.startedAt = 0;
   netRace.spectatorResultShown = false;
   netRace.reportedKey = '';
   if(raceBoardEl) raceBoardEl.classList.remove('show');
   if(countdownEl) countdownEl.classList.remove('show', 'wait', 'pick');
 }
+/* Возврат в уже идущую сетевую попытку: не начинаем новый нулевой отсчёт,
+   а восстанавливаем фазу от серверного startedAt. */
+function netRaceResume(info){
+  if(!netRoom.active || !info || !info.started) return false;
+  /* raceElapsed посчитан сервером; абсолютный startedAt оставляем только
+     для совместимости со старым релеем (часы ПК могут быть сдвинуты). */
+  let elapsed = netInfoElapsedNow(info);
+  if(!(elapsed > 0)){
+    const startedAt = Number(info.startedAt || (info.params && info.params.startedAt)) || 0;
+    if(!(startedAt > 0)) return false;
+    elapsed = Math.max(0, (Date.now() - startedAt) / 1000);
+  }
+  const raceId = netInfoRaceId(info);
+  const prestart = raceId ? 14.2 : 9.2;
+  /* Комната после финиша остаётся started=true до явного рестарта хоста.
+     Поздний участник не должен «войти в старый заезд» и мгновенно получить
+     «Время вышло»: показываем ожидание следующего запуска. */
+  const lvInfo = LEVELS[netLevelIndex(info)] || {};
+  const limit = Number(lvInfo.timeLimit) || 180;
+  if(elapsed > limit + 20){
+    netRace.active = false;
+    netRace.phase = 'done';
+    netRace.startedAt = 0;
+    showOverlay('<div class="card"><h2>Заезд завершён</h2>' +
+      '<p>Вы подключились после финиша. Дождитесь, пока организатор запустит следующий заезд.</p>' +
+      '<div class="btns"><button data-action="close">Продолжить</button></div></div>');
+    return true;
+  }
+  netClearRaceTimers();
+  netRace.active = true;
+  netRace.results.clear();
+  netRace.ready.clear();
+  netRace.roster = new Map();
+  if(!netSelfIsSpectator()){
+    netRace.roster.set(Number(netRoom.selfId), {
+      name: netRoom.selfName || 'Я',
+      role: 'racer',
+    });
+  }
+  for(const p of netRoom.peers.values()){
+    netRace.roster.set(Number(p.userId), { name: p.name || 'Пилот', role: p.role || 'racer' });
+  }
+  netRace.selfFailed = false;
+  netRace.epoch = netRoomRaceEpoch(info) || netNewRaceEpoch();
+  netRace.lastResetEpoch = netRace.epoch;
+  netRace.reportedKey = '';
+  netRace.spectatorResultShown = false;
+  if(elapsed >= prestart){
+    netRace.phase = 'running';
+    netRace.countdown = 0;
+    netRace.countdownEndsAt = 0;
+    netRace.startedAt = performance.now() - elapsed * 1000;
+    if(levelState) levelState.wallElapsed = elapsed;
+    if(raceBoardEl) raceBoardEl.classList.add('show');
+    if(countdownEl) countdownEl.classList.remove('show', 'wait', 'pick');
+  } else {
+    netRace.phase = 'countdown';
+    netRace.countdown = Math.max(0.6, prestart - elapsed);
+    netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
+    netRace.cdSec = netRace.countdown;
+    netRace.camSec = 0;
+    netRace.startedAt = 0;
+    renderCountdown();
+  }
+  netRaceSendState(true);
+  if(netRaceIsHost() && !netIsComp()){
+    if(netRace.reportTimer) clearTimeout(netRace.reportTimer);
+    const limit = (LEVELS[currentLevelIndex] && LEVELS[currentLevelIndex].timeLimit) || 180;
+    const elapsedNow = raceElapsedTime();
+    netRace.reportTimer = setTimeout(
+      () => netTryReportRace(true),
+      Math.max(1000, (limit + 15 - elapsedNow) * 1000),
+    );
+  }
+  return true;
+}
+
 /* Уровень загружен, все на старте — начинаем общий отсчёт. */
-function netRaceBegin(){
+function netRaceBegin(opts){
   if(!netRoom.active || !netRoom.info || !netRoom.info.started || netIsComp()) return;
+  netClearRaceTimers();
+  if(netRace.reportTimer){ clearTimeout(netRace.reportTimer); netRace.reportTimer = null; }
   netRace.active = true;
   netRace.results.clear(); netRace.ready.clear();
+  netRace.roster = new Map();
+  if(!netSelfIsSpectator()){
+    netRace.roster.set(Number(netRoom.selfId), {
+      name: netRoom.selfName || 'Я',
+      role: 'racer',
+    });
+  }
+  for(const p of netRoom.peers.values()){
+    netRace.roster.set(Number(p.userId), { name: p.name || 'Пилот', role: p.role || 'racer' });
+  }
   netRace.selfFailed = false;
   netRace.startedAt = 0;
+  netRace.countdown = 0;
+  netRace.countdownEndsAt = 0;
+  netRace.epoch = (opts && opts.epoch) || netRoomRaceEpoch(netRoom.info) || netNewRaceEpoch();
+  netRace.reportedKey = '';
   netRace.spectatorResultShown = false;
   netRace.phase = 'waiting';
   netRace.cdSec = 0;
@@ -4522,7 +4894,7 @@ function netRaceBegin(){
   const guestWait = isRace ? 11000 : 9000;
   netRace.waitUntil = performance.now() + (netRaceIsHost() ? hostWait : guestWait);
   netRaceSendState(true);
-  netBroadcast({ t:'ready', name: netRoom.selfName });
+  netBroadcast({ t:'ready', name: netRoom.selfName, epoch: netRace.epoch });
   netRaceMaybeGo();
 }
 function netRaceMaybeGo(){
@@ -4536,17 +4908,20 @@ function netRaceGo(){
   if(netRace.phase === 'countdown' || netRace.phase === 'running') return;
   netRace.phase = 'countdown';
   netRace.countdown = 3.2;
+  netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
   netRace.cdSec = 3.2;
   netRace.camSec = 0;
-  if(netRaceIsHost()) netBroadcastOnce({ t:'go', sec: netRace.countdown }, 3);
+  if(netRaceIsHost()) netBroadcastOnce({ t:'go', sec: netRace.countdown, epoch: netRace.epoch }, 3);
   renderCountdown();
 }
 /* Полный перезапуск гонки (по кнопке хоста). raceId — трасса следующего
    заезда турнира; без него остаёмся на текущем уровне. */
-function netRaceReset(raceId){
+function netRaceReset(raceId, epoch){
+  netClearRaceTimers();
   netRace.results.clear(); netRace.ready.clear();
   netRace.selfFailed = false;
   netRace.startedAt = 0;
+  netRace.epoch = epoch || netNewRaceEpoch();
   netRace.spectatorResultShown = false;
   if(overlayEl && overlayEl.classList.contains('show')) hideOverlay();
   let li = currentLevelIndex;
@@ -4558,7 +4933,7 @@ function netRaceReset(raceId){
   loadLevel(li);
   netPlaceLocalAtSpawn();
   netUpdateSpectator();
-  netRaceBegin();
+  netRaceBegin({ epoch: netRace.epoch });
 }
 /* Управляющие сообщения заезда принимаем только от хоста комнаты: в
    WebRTC-mesh пакет приходит от любого участника (в релее это фильтрует
@@ -4582,21 +4957,32 @@ function netRaceHandle(fromId, m){
         done: !!m.done,
         failed: !!m.failed,
         fin: m.fin != null ? Number(m.fin) : null,
+        track: String(m.track || ''),
+        mode: String(m.mode || ''),
       });
       updateRaceBoard();
     }
     return;
   }
   if(m.t === 'ready'){
-    if(netRaceIsHost()){ netRace.ready.add(Number(fromId)); netRaceMaybeGo(); }
+    if(netRaceIsHost()){
+      if(m.epoch && netRace.epoch && String(m.epoch) !== netRace.epoch
+        && netRace.lastResetEpoch === netRace.epoch) return;
+      netRace.ready.add(Number(fromId));
+      netRaceMaybeGo();
+    }
     return;
   }
   if(m.t === 'go'){
     if(!netRaceFromHost(fromId)) return;
+    if(m.epoch && netRace.lastResetEpoch === netRace.epoch
+      && String(m.epoch) !== netRace.epoch) return;
     if(netRace.phase === 'waiting' || netRace.phase === 'idle'){
       netRace.active = true;
+      if(m.epoch) netRace.epoch = String(m.epoch);
       netRace.phase = 'countdown';
       netRace.countdown = Number(m.sec) || 3.2;
+      netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
       netRace.cdSec = netRace.countdown;
       netRace.camSec = 0;
       renderCountdown();
@@ -4605,13 +4991,15 @@ function netRaceHandle(fromId, m){
   }
   if(m.t === 'reset'){
     if(!netRaceFromHost(fromId)) return;
-    /* Повторная доставка того же reset: заезд уже сброшен и ждёт старта —
-       не перезагружаем трассу второй раз. */
-    if(netRace.phase === 'waiting' && !netRace.results.size && !netRace.selfFailed) return;
-    netRaceReset(m.race);
+    const epoch = String(m.epoch || '');
+    /* Одну и ту же команду reset отправляем трижды для ненадёжного канала. */
+    if(epoch && epoch === netRace.lastResetEpoch) return;
+    if(epoch) netRace.lastResetEpoch = epoch;
+    netRaceReset(m.race, epoch || undefined);
     return;
   }
   if(m.t === 'race'){
+    if(m.epoch && netRace.epoch && String(m.epoch) !== netRace.epoch) return;
     netRace.results.set(Number(fromId), {
       name: String(m.name || 'Пилот').slice(0, 24),
       prog: Number(m.prog) || 0,
@@ -4619,6 +5007,8 @@ function netRaceHandle(fromId, m){
       done: !!m.done,
       failed: !!m.failed,
       fin: m.fin != null ? Number(m.fin) : null,
+      track: String(m.track || ''),
+      mode: String(m.mode || ''),
     });
     updateRaceBoard();
     if(netRace.phase === 'done') renderRaceResult();
@@ -4637,9 +5027,19 @@ function netRaceSendState(force){
   const ended = !!(levelState && levelState.done);
   const failed = !!netRace.selfFailed;
   const done = ended && !failed;
-  const time = levelState ? levelState.elapsed : 0;
-  const rec = { name: netRoom.selfName, prog: levelState ? levelState.progress : 0, time,
-                done, failed, fin: done ? time : null };
+  const time = levelState ? raceElapsedTime() : 0;
+  const lv = LEVELS[currentLevelIndex] || {};
+  const rec = {
+    name: netRoom.selfName,
+    prog: levelState ? levelState.progress : 0,
+    time,
+    done,
+    failed,
+    fin: done ? time : null,
+    epoch: netRace.epoch,
+    track: lv.raceId || '',
+    mode: flightMode,
+  };
   netRace.results.set(netRoom.selfId, rec);
   netBroadcast(Object.assign({ t:'race' }, rec));
   updateRaceBoard();
@@ -4658,9 +5058,18 @@ function netRaceSortRows(){
 }
 function netRaceReportRacers(){
   const out = [];
-  if(!netSelfIsSpectator()) out.push({ id: Number(netRoom.selfId), name: netRoom.selfName });
-  for(const p of netRoom.peers.values()){
-    if((p.role || 'racer') === 'racer') out.push({ id: Number(p.userId), name: p.name });
+  const seen = new Set();
+  for(const [id, r] of netRace.roster){
+    if(!id || (r.role || 'racer') !== 'racer' || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id: Number(id), name: r.name || ('Участник ' + id) });
+  }
+  /* Fallback для очень старой/восстановленной сессии без roster. */
+  if(!out.length){
+    if(!netSelfIsSpectator()) out.push({ id: Number(netRoom.selfId), name: netRoom.selfName });
+    for(const p of netRoom.peers.values()){
+      if((p.role || 'racer') === 'racer') out.push({ id: Number(p.userId), name: p.name });
+    }
   }
   return out;
 }
@@ -4675,7 +5084,7 @@ function netTryReportRace(force){
   if(!race) return;
   if(netRace.phase !== 'running' && netRace.phase !== 'done') return;
   if(!netRace.startedAt) return;
-  const key = 'r' + Number(netRoom.info.id) + ':' + Math.round(netRace.startedAt);
+  const key = 'r' + Number(netRoom.info.id) + ':' + String(netRace.epoch || Math.round(netRace.startedAt));
   if(netRace.reportedKey === key) return;
   const racers = netRaceReportRacers();
   if(racers.length < 2) return;
@@ -4695,6 +5104,8 @@ function netTryReportRace(force){
       prog: Number(r.prog) || 0,
       done: !!r.done,
       failed: !!r.failed,
+      track: String(r.track || ''),
+      mode: String(r.mode || ''),
     });
   }
   rows.sort((a, b) => {
@@ -4754,7 +5165,7 @@ function tournamentCurrentRows(force){
     const r = netRace.results.get(p.id);
     if(!r){
       return { user_id: p.id, name: p.name, place: 0, fin: null, time: 0, prog: 0,
-        done: false, failed: !!force };
+        done: false, failed: !!force, track: '', mode: '' };
     }
     return {
       user_id: p.id,
@@ -4765,6 +5176,8 @@ function tournamentCurrentRows(force){
       prog: Number(r.prog) || 0,
       done: !!r.done,
       failed: !!r.failed || (!!force && !r.done),
+      track: String(r.track || ''),
+      mode: String(r.mode || ''),
     };
   });
   rows.sort((a, b) => {
@@ -5110,10 +5523,12 @@ function renderRaceResult(){
 function netSpectatorMaybeResult(){
   if(netIsComp()) return;
   if(!netSelfIsSpectator() || !netRace.active || netRace.spectatorResultShown) return;
-  const racers = [...netRoom.peers.values()].filter(p => (p.role || 'racer') === 'racer');
-  if(!racers.length) return;
-  const allDone = racers.every(p => {
-    const r = netRace.results.get(p.userId);
+  const racerIds = [...netRace.roster.entries()]
+    .filter(([id, p]) => id && (p.role || 'racer') === 'racer')
+    .map(([id]) => id);
+  if(!racerIds.length) return;
+  const allDone = racerIds.every((id) => {
+    const r = netRace.results.get(id);
     return !!(r && (r.done || r.failed));
   });
   if(!allDone) return;
@@ -5391,7 +5806,19 @@ function removePeer(userId){
   try{ if(p.pc) p.pc.close(); }catch(_){}
   netRoom.peers.delete(userId);
   netRace.ready.delete(userId);
-  netRace.results.delete(userId);
+  if(netRace.active && netRace.roster.has(userId)){
+    /* Участник стартового roster не исчезает из итогов: обрыв связи — DNF,
+       а не повод пересобрать гонку только из оставшихся. */
+    const prev = netRace.results.get(userId) || {};
+    netRace.results.set(userId, Object.assign({}, prev, {
+      name: (netRace.roster.get(userId) || {}).name || prev.name || 'Пилот',
+      done: false,
+      failed: true,
+      fin: null,
+    }));
+  } else {
+    netRace.results.delete(userId);
+  }
   if(netRace.active) updateRaceBoard();
   netSpectatorMaybeResult();
   updateNetStatusText();
@@ -6593,8 +7020,10 @@ function compWatchUrl(){
   try{ base = relayHttpUrlFromAddr(relayTarget || location.host); }
   catch(_){ base = 'http://' + (relayTarget || location.host) + '/?lan'; }
   base = base.replace(/\/?\?lan$/, '');
-  const key = NET_ADMIN_KEY || '';
-  return base + '/?lan' + (key ? '&admin=' + encodeURIComponent(key) : '') + '&compwatch=1';
+  /* Отдельный read-only token из состояния турнира; ADMIN_KEY в ссылку
+     наблюдателя не попадает. */
+  const token = String((netRoom.comp && netRoom.comp.watchToken) || '');
+  return token ? base + '/?lan&compwatch=1&watch=' + encodeURIComponent(token) : '';
 }
 function compIsPicking(c){
   if(!c || c.phase !== 'countdown') return false;
@@ -6755,9 +7184,9 @@ function compAdminRender(c, self){
     '<details class="cp-details"><summary>Ссылки для компьютеров 109/110/114 и наблюдателей</summary>' +
       '<div class="cp-links">' + compStationLinks(c.stationIds).map(x =>
         '<div><b>' + escapeHtml(x.id) + '</b> <code>' + escapeHtml(x.url) + '</code></div>').join('') +
-        '<div><b>Наблюдатель</b> <code>' + escapeHtml(compWatchUrl()) + '</code></div></div>' +
+        '<div><b>Наблюдатель</b> <code>' + escapeHtml(compWatchUrl() || 'ссылка появится после создания турнира') + '</code></div></div>' +
       '<button type="button" data-comp="copy-links">Скопировать все ссылки</button> ' +
-      '<button type="button" data-comp="copy-watch">Ссылка наблюдателя</button>' +
+      '<button type="button" data-comp="copy-watch"' + (compWatchUrl() ? '' : ' disabled') + '>Ссылка наблюдателя</button>' +
       '<p class="cp-hint">Ссылка наблюдателя открывает турнир без управления — её можно открыть на нескольких компьютерах.</p></details>' +
     '</div>';
 }
@@ -6776,17 +7205,59 @@ function compBeginHeat(c, self){
   drone.visible = camMode !== 3;
   shadowBlob.visible = true;
   netRace.active = true;
-  netRace.phase = 'countdown';
-  netRace.countdown = Math.max(0.6, (Number(c.startsInMs) || 15000) / 1000);
-  netRace.cdSec = Math.max(0.1, (Number(c.countdownMs) || 5000) / 1000);
-  netRace.camSec = Math.max(0, (Number(c.pickMs) || 10000) / 1000);
-  netRace.startedAt = 0;
+  const heatMeta = c.currentHeat || c.activeHeat || {};
+  netRace.epoch = String(heatMeta.startToken || c.startToken || '');
+  const serverElapsed = compServerElapsed(c);
+  if(c.phase === 'running' && serverElapsed > 0){
+    /* Возврат в уже идущий заезд: никакого нового 15-секундного отсчёта.
+       Локальное гоночное время продолжаем от серверного elapsed. */
+    const elapsed = serverElapsed;
+    netRace.phase = 'running';
+    netRace.countdown = 0;
+    netRace.countdownEndsAt = 0;
+    netRace.cdSec = 0;
+    netRace.camSec = 0;
+    netRace.startedAt = performance.now() - elapsed * 1000;
+    if(levelState) levelState.wallElapsed = elapsed;
+    if(countdownEl) countdownEl.classList.remove('show', 'wait', 'pick');
+  } else {
+    netRace.phase = 'countdown';
+    const startsIn = c.startsInMs != null ? Number(c.startsInMs) : 15000;
+    netRace.countdown = Math.max(0.6, startsIn / 1000);
+    netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
+    netRace.cdSec = Math.max(0.1, Number(c.countdownMs || 5000) / 1000);
+    netRace.camSec = Math.max(0, Number(c.pickMs || 10000) / 1000);
+    netRace.startedAt = 0;
+    renderCountdown();
+  }
   netRace.selfFailed = false;
   netRace.spectatorResultShown = true;
   netRace.results.clear();
   netRace.ready.clear();
-  renderCountdown();
   compStationLive(c, self);
+}
+function compServerElapsed(c){
+  if(!c) return 0;
+  const base = Number(c.raceElapsed) || 0;
+  const at = Number(netRoom.compAt) || performance.now();
+  return elapsedFromServer(base, at, performance.now());
+}
+function compSyncRunningClock(c){
+  if(!c || c.phase !== 'running' || !(compServerElapsed(c) > 0) || !netRace.active) return;
+  const elapsed = compServerElapsed(c);
+  const local = netRace.startedAt
+    ? Math.max(0, (performance.now() - netRace.startedAt) / 1000)
+    : -1;
+  /* Серверный startedAt — источник истины. Небольшой дрейф не дёргаем,
+     заметное расхождение (вкладка была в фоне, reconnect) исправляем. */
+  if(netRace.phase !== 'running' || Math.abs(local - elapsed) > 1.0){
+    netRace.phase = 'running';
+    netRace.countdown = 0;
+    netRace.countdownEndsAt = 0;
+    netRace.startedAt = performance.now() - elapsed * 1000;
+    if(levelState) levelState.wallElapsed = elapsed;
+    if(countdownEl) countdownEl.classList.remove('show', 'pick', 'wait');
+  }
 }
 function compLocalFinish(failed){
   netRaceSendState(true);
@@ -6974,6 +7445,7 @@ function compStudentOnState(c, self){
          был no-op, и станция не летела вовсе — запускаем заезд сейчас. */
       compBeginHeat(c, self);
     }
+    compSyncRunningClock(c);
     compStationEl.classList.remove('show');
     compStationLive(c, self);
     return;
@@ -7011,6 +7483,7 @@ function compOnState(m){
   if(!NET_STATION && !COMP_ADMIN_PAGE) return;
   const c = m.comp || null;
   const self = m.self || null;
+  netRoom.compAt = performance.now();
   if(!c){
     netRoom.compId = 0;
     netRoom.compToken = '';
@@ -7064,6 +7537,7 @@ function compAdminOnState(c, self){
     netRace.phase = 'countdown';
     netRace.spectatorResultShown = true;
     netRace.countdown = Math.max(0.6, (Number(c.startsInMs) || 15000) / 1000);
+    netRace.countdownEndsAt = performance.now() + netRace.countdown * 1000;
     netRace.cdSec = Math.max(0.1, (Number(c.countdownMs) || 5000) / 1000);
     netRace.camSec = Math.max(0, (Number(c.pickMs) || 10000) / 1000);
     renderCountdown();
@@ -7071,7 +7545,8 @@ function compAdminOnState(c, self){
     netRace.active = true;
     netRace.phase = 'running';
     netRace.spectatorResultShown = true;
-    if(!netRace.startedAt) netRace.startedAt = performance.now();
+    const elapsed = compServerElapsed(c);
+    if(!netRace.startedAt) netRace.startedAt = performance.now() - elapsed * 1000;
     if(countdownEl) countdownEl.classList.remove('show', 'pick', 'wait');
   } else {
     netRace.phase = 'done';
@@ -7154,7 +7629,7 @@ function compAdminClick(e){
   else if(action === 'board'){ compBoardOpen = !compBoardOpen; compAdminRender(netRoom.comp, netRoom.compSelf); }
   else if(action === 'copy-links'){
     const text = compStationLinks(netRoom.comp && netRoom.comp.stationIds).map(x => x.url)
-      .concat([compWatchUrl()]).join('\n');
+      .concat([compWatchUrl()]).filter(Boolean).join('\n');
     if(navigator.clipboard && navigator.clipboard.writeText){
       navigator.clipboard.writeText(text).then(()=> compAdminNotice('Ссылки скопированы', true)).catch(()=> window.prompt('Ссылки для компьютеров', text));
     } else {
@@ -7163,6 +7638,7 @@ function compAdminClick(e){
   }
   else if(action === 'copy-watch'){
     const text = compWatchUrl();
+    if(!text){ compAdminNotice('Ссылка наблюдателя ещё не готова', false); return; }
     if(navigator.clipboard && navigator.clipboard.writeText){
       navigator.clipboard.writeText(text).then(()=> compAdminNotice('Ссылка наблюдателя скопирована', true)).catch(()=> window.prompt('Ссылка наблюдателя', text));
     } else {
@@ -7322,9 +7798,10 @@ function updateCamera(dt){
 
 /* Плавный FOV: FPV — 105°, остальные — 62°. */
 let camFovCurrent = 62;
-function updateCameraFov(){
+function updateCameraFov(dt){
   const target = (camMode === 3) ? 105 : 62;
-  camFovCurrent += (target - camFovCurrent) * 0.18;
+  const k = 1 - Math.exp(-Math.max(0.001, Number(dt) || 0.016) / 0.08);
+  camFovCurrent += (target - camFovCurrent) * k;
   if(Math.abs(camFovCurrent - target) > 0.01){
     camera.fov = camFovCurrent;
     camera.updateProjectionMatrix();
@@ -7744,7 +8221,9 @@ function resolveCollisions(){
   resolveForestTrees();                                /* стволы деревьев трасс */
   if(!lv.free){
     for(const g of levelGates){
-      if(g.done || g.type !== 'ring') continue;
+      /* Пройденная рама остаётся видимой и физически твёрдой: зачёт и
+         столкновение — независимые состояния. */
+      if(g.type !== 'ring') continue;
       resolveGate(g);
     }
   }
@@ -7769,8 +8248,20 @@ function integrateDrone(dt){
   }
   state.pos.x = clamp(state.pos.x, -WORLD_LIMIT, WORLD_LIMIT);
   state.pos.z = clamp(state.pos.z, -WORLD_LIMIT, WORLD_LIMIT);
+  if(state.pos.x <= -WORLD_LIMIT && state.vel.x < 0) state.vel.x = 0;
+  if(state.pos.x >=  WORLD_LIMIT && state.vel.x > 0) state.vel.x = 0;
+  if(state.pos.z <= -WORLD_LIMIT && state.vel.z < 0) state.vel.z = 0;
+  if(state.pos.z >=  WORLD_LIMIT && state.vel.z > 0) state.vel.z = 0;
 
   resolveCollisions();   /* отскок от препятствий и рамок ворот */
+  /* Выталкивание из препятствия могло вернуть борт под землю или за границу. */
+  const gY2 = GROUND_REST + groundHeightAt(state.pos.x, state.pos.z);
+  if(state.pos.y < gY2){
+    state.pos.y = gY2;
+    if(state.vel.y < 0) state.vel.y = 0;
+  }
+  state.pos.x = clamp(state.pos.x, -WORLD_LIMIT, WORLD_LIMIT);
+  state.pos.z = clamp(state.pos.z, -WORLD_LIMIT, WORLD_LIMIT);
 
   /* в acro ограничения уровня по крену не действуют (см. updateLevel) */
   drone.position.copy(state.pos);
@@ -7991,10 +8482,12 @@ function drawFpvHud(){
   const tapeHalf = Math.min(W*0.22, 210);
   const pxPerDeg = tapeHalf / 60;
   fpvCtx.strokeStyle = G; fpvCtx.lineWidth = 1.4;
-  for(let a=-60; a<=60; a+=5){
-    const deg = ((hd + a) % 360 + 360) % 360;
-    const x = a * pxPerDeg;
-    const major = (deg % 30 === 0);
+  /* Итерируем целые мировые отметки, а не «курс+смещение»: при дробном
+     курсе точное deg%30===0 почти никогда не выполнялось. */
+  for(const item of compassTicks(hd)){
+    const deg = item.deg;
+    const x = item.offset * 60 * pxPerDeg;
+    const major = item.major;
     fpvCtx.globalAlpha = major ? 0.95 : 0.4;
     fpvCtx.beginPath();
     fpvCtx.moveTo(x, 0); fpvCtx.lineTo(x, major ? 9 : 5);
@@ -8522,7 +9015,7 @@ function buildForest(){
   addLoopHazard(forestPath, forestTerrain, .5875, { kind:'drone', speed:.75, phase:.8, body:0xcfd8e2, led:0x39d353, travel:5.0, bob:true }, dyn, dynSolids);
   addLoopHazard(forestPath, forestTerrain, .7375, { kind:'log', len:8, body:0x7a5534, motion:'shuttle', speed:.5, phase:1.2, travel:4.2 }, dyn, dynSolids);
   addLoopHazard(forestPath, forestTerrain, .8875, { kind:'shutter', w:7.6, h:2.8, d:1.0, body:0x5a4028, cycle:5.4, phase:.9 }, dyn, dynSolids);
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -8621,7 +9114,9 @@ function buildLoopGates(pathFn, n, terrainFn){
     gates.push({ type:'ring', pos:[p.x, GROUND_REST + base + clr, p.z], r:3.0,
                  faceYaw: Math.atan2(tg.x, tg.z) });
   }
-  buildLoopProps(pathFn, terrainFn);
+  /* LEVELS — только данные. Декор добавляется при сборке конкретной сцены,
+     иначе первый clearLevelRoot() удаляет его, а на пяти трассах он больше
+     не создаётся. */
   return gates;
 }
 /* Высота полётной линии между воротами: интерполируем клиренс соседних
@@ -9061,7 +9556,7 @@ function buildCity(){
   addLoopHazard(cityPath, null, .5875, { kind:'drone', speed:.8, phase:.9, body:0xb9c6d2, led:0x00d4ff, travel:5.2, bob:true }, dyn, dynSolids);
   addLoopHazard(cityPath, null, .7375, { kind:'hook', len:3.4, body:0x8a5a2b, speed:.5, phase:2.0, amp:.9 }, dyn, dynSolids);
   addLoopHazard(cityPath, null, .8875, { kind:'cargo', w:3.4, h:1.4, d:2.2, body:0xd9a62e, speed:.5, phase:3.1, travel:4.4 }, dyn, dynSolids);
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* --- двускатная крыша: призма с коньком вдоль Z --- */
@@ -9278,7 +9773,7 @@ function buildVillage(){
   addLoopHazard(villagePath, null, .5875, { kind:'drone', speed:.7, phase:.5, body:0xd6e0ea, led:0xffb03a, travel:4.8, bob:true }, dyn, dynSolids);
   addLoopHazard(villagePath, null, .7375, { kind:'hook', len:3.2, body:0x6b4a2f, speed:.44, phase:1.8, amp:.95 }, dyn, dynSolids);
   addLoopHazard(villagePath, null, .8875, { kind:'platform', w:3.4, h:1.2, d:2.2, body:0xc9a227, speed:.38, phase:2.7, travel:4.2 }, dyn, dynSolids);
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -9519,7 +10014,7 @@ function buildQuarry(){
   addLoopHazard(quarryPath, quarryTerrain, .5875, { kind:'train', len:7, h:2.4, d:2.4, body:0x5a4a3a, win:0xffb03a, cycle:7, duty:.32, phase:2.2 }, dyn, dynSolids);
   addLoopHazard(quarryPath, quarryTerrain, .7375, { kind:'hook', len:3.4, body:0x8c8c8c, speed:.46, phase:1.1, amp:.95 }, dyn, dynSolids);
   addLoopHazard(quarryPath, quarryTerrain, .8875, { kind:'cargo', w:3.2, h:1.6, d:2.4, body:0x8a7a5a, speed:.48, phase:3.0, travel:4.2 }, dyn, dynSolids);
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ---------- ПОРТ ---------- */
@@ -9725,7 +10220,7 @@ function buildPort(){
   addLoopHazard(portPath, null, .5875, { kind:'shutter', w:7.6, h:2.8, d:1.0, body:0x4a5560, cycle:5.2, phase:.8 }, dyn, dynSolids);
   addLoopHazard(portPath, null, .7375, { kind:'cargo', w:3.4, h:2.2, d:2.6, body:0xa83a3a, speed:.5, phase:3.2, travel:4.4 }, dyn, dynSolids);
   addLoopHazard(portPath, null, .8875, { kind:'drone', speed:.8, phase:.6, body:0xcfd8e2, led:0xffb03a, travel:5.0, bob:true }, dyn, dynSolids);
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ---------- ЗИМНИЙ ПЕРЕВАЛ ---------- */
@@ -9862,7 +10357,7 @@ function buildAlpine(){
   addLoopHazard(alpinePath, alpineTerrain, .5875, { kind:'drone', speed:.7, phase:.4, body:0xd6e0ea, led:0x00d4ff, travel:4.8, bob:true }, dyn, dynSolids);
   addLoopHazard(alpinePath, alpineTerrain, .7375, { kind:'hook', len:3.4, body:0x8a5a2b, speed:.45, phase:2.1, amp:.95 }, dyn, dynSolids);
   addLoopHazard(alpinePath, alpineTerrain, .8875, { kind:'cargo', w:3.2, h:1.4, d:2.2, body:0xc9d6e0, speed:.45, phase:3.0, travel:4.2 }, dyn, dynSolids);
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -11571,7 +12066,7 @@ function buildMetro(){
     neonMat.emissive.copy(neonMat.color);
     lampMat.emissiveIntensity = 1.1 + .45 * Math.sin(t * 2.1) + .12 * Math.sin(t * 9.1);
   });
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -11761,7 +12256,7 @@ function buildSkyport(){
     }
     hangarBeaconMesh.instanceColor.needsUpdate = true;
   });
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -11948,7 +12443,7 @@ function buildFoundry(){
     }
     sparks.instanceMatrix.needsUpdate = true;
   });
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -13285,7 +13780,7 @@ function buildCity17(){
   dyn.push((t)=>{
     plazaNum.material.opacity = .4 + .2 * Math.sin(t * 1.9);
   });
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* ============================================================
@@ -13408,7 +13903,7 @@ function buildRavenholm(){
     windowMat.color.setRGB(1, .60 + .10 * Math.sin(t * 2.3), .25 + .08 * Math.sin(t * 5.1));
     moonGlow.scale.setScalar(1 + .05 * Math.sin(t * .9));
   });
-  levelDyn = { solids:dynSolids, update(dt){ const t = performance.now() * .001; for(const fn of dyn) fn(t, dt); } };
+  levelDyn = { solids:dynSolids, update(dt, t){ for(const fn of dyn) fn(t, dt); } };
 }
 
 /* --- описания уровней (возрастающая сложность) ---
@@ -14038,6 +14533,9 @@ function maybeReportLevelValidation(){
   window.flyLoadLevel = loadLevel;
   window.flyLevelProgress = () => JSON.parse(JSON.stringify(levelProgress));
   window.flyNoteLevelResult = noteLevelResult;
+  /* Дымовой прогон старта соревнования без реальной комнаты/WS. */
+  window.flyDebugCompBegin = compBeginHeat;
+  window.flyDebugRace = netRace;
   reportLevelValidation();
 }
 
@@ -14100,6 +14598,7 @@ function makeBuildingRow(x, z, w, h, d, color){
   box.position.set(x, h/2, z);
   box.castShadow = true; box.receiveShadow = true;
   levelRoot.add(box);
+  addSolid(x, h/2, z, w, h, d);
 }
 function makeRock(x, z, s=1){
   const h = (7 + rnd()*14) * s;
@@ -14112,6 +14611,9 @@ function makeRock(x, z, s=1){
   rock.rotation.y = rnd()*Math.PI*2;
   rock.castShadow = true; rock.receiveShadow = true;
   levelRoot.add(rock);
+  /* Приближённый габарит скалы: важнее не пролетать сквозь неё, чем
+     повторить форму конуса пиксель-в-пиксель. */
+  addSolid(x, h/2, z, r*1.5, h, r*1.5);
 }
 
 /* Квадрат расстояния от точки (ax,az) до отрезка (px,pz)-(qx,qz). */
@@ -14583,6 +15085,10 @@ function buildLevelScene(lv, gates){
   else if(lv.race) buildStadium(lv);
   else if(lv.free) buildMapDecor(cfg.map);
   else if(lv.map) buildMapDecor(lv.map, sceneGates);
+  if(['city', 'village', 'quarry', 'port', 'alpine'].includes(lv.terrain)){
+    const loop = TRACK_LOOPS[lv.terrain];
+    if(loop) buildLoopProps(loop.path, loop.terrain || null);
+  }
   if(lv.race && !customTrack) buildRaceProps(lv);
   addAcademyLogos(lv);
 }
@@ -14615,6 +15121,7 @@ function loadLevel(sel){
   currentLevelIndex = index;
   const lv = LEVELS[index];
   levelSpec = lv;
+  levelTime = 0;
   /* Сцена меняет ворота (done/mat/visual) — только копии, спека заморожена. */
   levelGates = lv.gates.map(g => Object.assign({}, g));
   buildLevelScene(lv, levelGates);
@@ -14630,7 +15137,11 @@ function loadLevel(sel){
   appliedThrottle = 0.5;
   /* сброс модификаторов управления (отказ мотора и т.п.) */
   ctrl.pitch=1; ctrl.roll=1; ctrl.yaw=1; ctrl.climb=1; ctrl.biasYaw=0; ctrl.emergency=false;
-  levelState = { progress:0, hoverTime:0, headingTime:0, violationTime:0, done:false, elapsed:0, warn:false, aligned:false, emergencyAt:null };
+  levelState = {
+    progress:0, hoverTime:0, headingTime:0, violationTime:0, done:false,
+    elapsed:0, wallElapsed:0, warn:false, aligned:false, emergencyAt:null,
+    raceStartedAt:0,
+  };
   if(!NET_AUTO_COMP){
     try{ localStorage.setItem(LEVEL_KEY, lv.id); }catch(_){}
   }
@@ -14765,11 +15276,21 @@ function checkGate(g, dt){
   }
 }
 
+/* Единое время заезда: в сети — от общего старта, одиночно — активное
+   wall-clock без пауз. Не зависит от числа физических подшагов. */
+function raceElapsedTime(){
+  if(netRace.active && netRace.startedAt){
+    return Math.max(0, (performance.now() - netRace.startedAt) / 1000);
+  }
+  return activeRaceTime(levelState && levelState.wallElapsed);
+}
+
 /* --- обновление уровня каждый кадр --- */
 function updateLevel(dt){
   if(!levelState || levelState.done) return;
   const lv = LEVELS[currentLevelIndex];
   levelState.elapsed += dt;
+  const raceTime = raceElapsedTime();
   levelState.warn = false;
   levelState.aligned = false;
 
@@ -14792,8 +15313,8 @@ function updateLevel(dt){
   }
 
   /* отказ мотора: через emergency.delay секунд ослабляем управление */
-  if(lv.emergency && levelState.emergencyAt == null && levelState.elapsed >= lv.emergency.delay){
-    levelState.emergencyAt = levelState.elapsed;
+  if(lv.emergency && levelState.emergencyAt == null && raceTime >= lv.emergency.delay){
+    levelState.emergencyAt = raceTime;
     const e = lv.emergency;
     ctrl.emergency = true;
     ctrl.yaw   = 0.35;
@@ -14804,7 +15325,7 @@ function updateLevel(dt){
   }
 
   /* гонка на время: выйти за лимит = провал */
-  if(lv.timeLimit && levelState.elapsed > lv.timeLimit){
+  if(lv.timeLimit && raceTime > lv.timeLimit){
     failLevel('Время вышло'); return;
   }
 
@@ -14866,7 +15387,7 @@ function openPause(){
   showOverlay(`
     <div class="card">
       <h2>Пауза</h2>
-      <p><b>${lv.name}</b><br>Время: ${levelState.elapsed.toFixed(1)} с · Цели: ${levelState.progress} / ${levelGates.length}</p>
+      <p><b>${lv.name}</b><br>Время: ${raceElapsedTime().toFixed(1)} с · Цели: ${levelState.progress} / ${levelGates.length}</p>
       <div class="btns">
         <button class="primary" data-action="resume">Продолжить</button>
         <button data-action="retry">Заново</button>
@@ -14958,7 +15479,7 @@ function completeLevel(){
     showRaceResult(); return;
   }
   const lv = LEVELS[currentLevelIndex];
-  const t = levelState.elapsed;
+  const t = raceElapsedTime();
   const s3 = lv.star3 != null ? lv.star3 : (lv.timeLimit ? lv.timeLimit*0.42 : 22);
   const s2 = lv.star2 != null ? lv.star2 : (lv.timeLimit ? lv.timeLimit*0.65 : 50);
   const stars = t < s3 ? 3 : t < s2 ? 2 : 1;
@@ -15005,8 +15526,14 @@ overlayEl.addEventListener('click', e=>{
   else if(a === 'tour-next'){ tournamentHostNext(); }
   else if(a === 'tour-finish'){ tournamentFinalizeHeat(true); }
   else if(a === 'tour-leave'){ hideOverlay(); netLeave(); }
-  else if(a === 'levels'){ hideOverlay(); showStart(isMobile ? 1 : 2, 'lessons'); }
-  else if(a === 'menu'){ hideOverlay(); openLevelMenu(); }
+  else if(a === 'levels'){
+    if(netRaceControlsLocked()){ openNetModal(); return; }
+    hideOverlay(); showStart(isMobile ? 1 : 2, 'lessons');
+  }
+  else if(a === 'menu'){
+    if(netRaceControlsLocked()){ openNetModal(); return; }
+    hideOverlay(); openLevelMenu();
+  }
 });
 
 /* --- строка уровня (HUD) --- */
@@ -15035,13 +15562,14 @@ function updateLevelBar(force){
   const catIdx = LEVELS.slice(0, currentLevelIndex+1).filter(l => !!l.race === !!lv.race).length;
   lvNameEl.textContent = `${lv.race ? 'Трасса' : 'Уровень'} ${catIdx}/${lv.race ? RACE_TOTAL : LESSON_TOTAL} — ${lv.name}`;
   let obj = objectiveText(lv);
+  const raceTime = raceElapsedTime();
   if(lv.emergency){
     obj = levelState.emergencyAt == null
-      ? `Мотор цел. Отказ через ${(lv.emergency.delay - levelState.elapsed).toFixed(1)} с. ` + obj
+      ? `Мотор цел. Отказ через ${Math.max(0, lv.emergency.delay - raceTime).toFixed(1)} с. ` + obj
       : `⚠ ОТКАЗ МОТОРА — дрон вращается! ` + obj;
   }
   if(lv.timeLimit){
-    const left = Math.max(0, lv.timeLimit - levelState.elapsed);
+    const left = Math.max(0, lv.timeLimit - raceTime);
     obj = `⏱ Лимит: ${left.toFixed(1)} с. ` + obj;
   }
   if(lv.star3 != null || lv.star2 != null){
@@ -15054,7 +15582,7 @@ function updateLevelBar(force){
   lvObjEl.textContent  = obj;
   lvObjEl.classList.toggle('ok', !!levelState.aligned);
   lvProgEl.textContent = `Цели: ${levelState.progress} / ${levelGates.length}`;
-  lvTimeEl.textContent = levelState.elapsed.toFixed(1) + ' с';
+  lvTimeEl.textContent = raceTime.toFixed(1) + ' с';
   const g = activeGate();
   if(g && g.type !== 'heading' && g.pos){
     lvDistEl.textContent = 'До цели: ' + Math.hypot(state.pos.x-g.pos[0], state.pos.z-g.pos[2]).toFixed(0) + ' м';
@@ -15095,33 +15623,52 @@ document.addEventListener('click', e=>{
    Цикл
    ============================================================ */
 const clock = new THREE.Clock();
-/* Физика — фиксированным шагом 120 Гц: при просадке fps симуляция и
-   levelState.elapsed больше не идут в slow-motion (иначе слабый ПК получал
-   преимущество в зачёте), а быстрый дрон не проскакивает тонкие коллайдеры. */
+/* Физика — фиксированным шагом 120 Гц: быстрый дрон не проскакивает тонкие
+   коллайдеры. Гоночный таймер считается отдельно по активному wall-clock,
+   поэтому просадка fps не растягивает заезд и не даёт лишнего времени. */
 const FIXED_STEP = 1 / 120;
 let physAcc = 0;
 function animate(){
   requestAnimationFrame(animate);
-  const dt = Math.min(0.05, clock.getDelta());
-  qTime += dt; qFrames++;
+  const frameDt = Math.max(0, clock.getDelta());
+  /* Симуляция ограничена, а реальное активное время — отдельно: на 10 FPS
+     нельзя отбрасывать половину кадра и растягивать заезд по wall-clock. */
+  const activeDt = Math.min(0.25, frameDt);
+  const dt = Math.min(0.1, frameDt);
+  qTime += activeDt; qFrames++;
   gpUpdate();
   netInterpPeers(dt);
-  if(levelDyn) levelDyn.update(dt, performance.now());
   /* Сетевой старт: до «GO» физика и таймер стоят, идёт отсчёт. */
   const frozen = netRace.active && (netRace.phase === 'waiting' || netRace.phase === 'countdown');
+  if(netSpectator && !paused && !frozen && netRoom.info && netRoom.info.started){
+    levelTime += dt;
+    if(levelDyn) levelDyn.update(dt, levelTime);
+  }
   if(frozen){
     if(netRace.phase === 'countdown'){
-      netRace.countdown -= dt;
+      if(netRace.countdownEndsAt > 0){
+        netRace.countdown = countdownFromDeadline(netRace.countdownEndsAt, performance.now());
+      } else {
+        netRace.countdown -= activeDt;
+      }
       renderCountdown();
       if(netRace.countdown <= 0){
         netRace.phase = 'running';
-        netRace.startedAt = performance.now();
+        /* Старт — момент окончания дедлайна, а не первый кадр после
+           возвращения из фоновой вкладки. */
+        netRace.startedAt = netRace.countdownEndsAt > 0
+          ? netRace.countdownEndsAt : performance.now();
+        netRace.countdownEndsAt = 0;
         renderCountdown();
         netRaceSendState(true);
         if(netRaceIsHost() && !netIsComp()){
           if(netRace.reportTimer) clearTimeout(netRace.reportTimer);
           const limit = (LEVELS[currentLevelIndex] && LEVELS[currentLevelIndex].timeLimit) || 180;
-          netRace.reportTimer = setTimeout(() => netTryReportRace(true), (limit + 15) * 1000);
+          const elapsed = Math.max(0, (performance.now() - netRace.startedAt) / 1000);
+          netRace.reportTimer = setTimeout(
+            () => netTryReportRace(true),
+            Math.max(1000, (limit + 15 - elapsed) * 1000),
+          );
         }
       }
     } else if(performance.now() > netRace.waitUntil){
@@ -15130,12 +15677,15 @@ function animate(){
       renderCountdown();   /* окно выбора камеры: секунды и текущий режим */
     }
     /* До старта физика стоит, но камеру (C) уже можно выбирать. */
-    if(!netSpectator && !netRoom.compBlocked){ updateCamera(dt); updateCameraFov(); }
+    if(!netSpectator && !netRoom.compBlocked){ updateCamera(dt); updateCameraFov(activeDt); }
   }
   if(!paused && !frozen && !netSpectator && !netRoom.compBlocked){
+    levelTime += dt;
+    if(levelDyn) levelDyn.update(dt, levelTime);
+    if(levelState && !levelState.done) levelState.wallElapsed += activeDt;
     physAcc += dt;
     let steps = 0;
-    while(physAcc >= FIXED_STEP && steps < 8){
+    while(physAcc >= FIXED_STEP && steps < 12){
       updatePhysics(FIXED_STEP);
       updateLevel(FIXED_STEP);
       physAcc -= FIXED_STEP;
@@ -15146,7 +15696,7 @@ function animate(){
     /* Камера/наклон — раз в кадр по реальному dt (не по подшагам). */
     updateCamTilt(dt);
     updateCamera(dt);
-    updateCameraFov();
+    updateCameraFov(activeDt);
   }
   if(netSpectator){
     specHudUpdate(performance.now());
@@ -15162,6 +15712,7 @@ function animate(){
   }
   if(camMode === 3 && !netSpectator && !netRoom.compBlocked) drawFpvHud();
 }
+appInputReady = true;
 loadLevel(bootLevelSelection());
 maybeReportLevelValidation();
 animate();

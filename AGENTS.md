@@ -529,7 +529,13 @@ Git и деплой независимы: `push` обновляет GitHub, пр
    **LAN-режим** (`NET_RELAY`, авто на `http:` или `?lan`/`?relay=host`): транспорт —
    один WebSocket к `relay/` (звезда, O(N)), без auth-web/TURN; заполняются те же
    `netRoom`/`peers`, поэтому UI/`applyNetGame` общие, а `ensurePeer` в этом режиме
-   не создаёт `RTCPeerConnection` (борт сразу виден).
+   не создаёт `RTCPeerConnection` (борт сразу виден). Обрыв WS не заканчивает урок:
+   `scheduleRelayReconnect` поднимает соединение с бэкоффом (1.5→15 с), в comp/pair
+   клиент заходит обратно сам. Одноразовые `go`/`reset` рассылаются трижды
+   (`netBroadcastOnce`) — канал `ordered:false` их терял; обработчик `reset`
+   игнорирует повторную доставку. Watchdog пары делает до 6 попыток с
+   удвоением паузы, а не две; недоставленный старт соревнования «догоняется»
+   вызовом `compBeginHeat` (раньше там был no-op и станция не летела вовсе).
    `players.slot` (0..3, наименьший свободный) — персональная точка спавна:
    `netSpawn(slot)` возвращает `{x,y,z}` — для плоских карт прежняя сетка `NET_SPAWNS`
    у нуля, для кольцевых трасс (`TRACK_LOOPS`: forest/city/village/quarry/port/alpine/metro/skyport/foundry/city17/ravenholm) —

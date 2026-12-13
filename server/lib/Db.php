@@ -360,8 +360,26 @@ class FlyDb
     public static function cleanup(PDO $db, ?int $now = null, int $playerTtl = 20, int $signalTtl = 120): void
     {
         $now = $now ?? time();
-        $db->prepare('DELETE FROM players WHERE seen_at < ?')->execute([$now - $playerTtl]);
-        $db->prepare('DELETE FROM signals WHERE created_at < ?')->execute([$now - $signalTtl]);
-        $db->exec('DELETE FROM rooms WHERE id NOT IN (SELECT DISTINCT room_id FROM players)');
+        $playerCut = $now - $playerTtl;
+        $signalCut = $now - $signalTtl;
+        /* DELETE в SQLite открывает пишущую транзакцию даже при 0 строк, а
+           cleanup вызывается на каждом опросе лобби. Поэтому сначала дешёвая
+           проверка «есть ли что удалять», и только потом запись. */
+        $probe = $db->prepare(
+            'SELECT EXISTS(SELECT 1 FROM players WHERE seen_at < ?) AS p,
+                    EXISTS(SELECT 1 FROM signals WHERE created_at < ?) AS s'
+        );
+        $probe->execute([$playerCut, $signalCut]);
+        $found = $probe->fetch() ?: ['p' => 0, 's' => 0];
+
+        if (!empty($found['p'])) {
+            $db->prepare('DELETE FROM players WHERE seen_at < ?')->execute([$playerCut]);
+        }
+        if ((int) $db->query('SELECT COUNT(*) FROM rooms WHERE id NOT IN (SELECT DISTINCT room_id FROM players)')->fetchColumn() > 0) {
+            $db->exec('DELETE FROM rooms WHERE id NOT IN (SELECT DISTINCT room_id FROM players)');
+        }
+        if (!empty($found['s'])) {
+            $db->prepare('DELETE FROM signals WHERE created_at < ?')->execute([$signalCut]);
+        }
     }
 }

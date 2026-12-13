@@ -1627,7 +1627,21 @@ function compBroadcast() {
   for (const c of clients.values()) {
     if (c.station || c.compViewer || (c.isAdmin && c.id === comp.adminId)) targets.add(c);
   }
-  for (const c of targets) compSendState(c);
+  /* Снимок собираем ОДИН раз на рассылку: compPublic() обходит все заезды,
+     считает таблицу и рейтинг, а раньше это повторялось для каждого
+     получателя (при 15 клиентах — 15 одинаковых сборок на один клик). */
+  const base = compPublic();
+  const roster = (comp.roster || []).map((s) => ({
+    id: s.id,
+    name: s.name,
+    className: s.className || '',
+  }));
+  for (const c of targets) {
+    if (!c.ws || c.ws.readyState !== 1) continue;
+    const withRoster = (c.isAdmin && c.id === comp.adminId) || !!c.compViewer;
+    const snap = withRoster ? Object.assign({}, base, { roster }) : base;
+    send(c.ws, { t: 'comp', comp: snap, self: compSelfFor(c) });
+  }
 }
 function compViewerCount(room) {
   if (!room) return 0;
@@ -2717,11 +2731,11 @@ function participants(room) {
       };
     });
 }
-function lobbyMessage(client) {
+function lobbyMessage(client, roomsSnap) {
   const isAdmin = !!(client && client.isAdmin);
   return {
     t: 'lobby',
-    rooms: lobbyList(),
+    rooms: roomsSnap || lobbyList(),
     maps: MAPS,
     races: RACES,
     maxOptions: allowedOptions(isAdmin),
@@ -2736,8 +2750,18 @@ function send(ws, obj) {
 function broadcastAll(obj) {
   for (const c of clients.values()) send(c.ws, obj);
 }
+let lobbyBroadcastTimer = null;
 function broadcastLobby() {
-  for (const c of clients.values()) send(c.ws, lobbyMessage(c));
+  /* Дебаунс: одно действие (старт/финиш/вход) вызывает pushRoom → broadcastLobby
+     по нескольку раз подряд, и каждый раз строился полный список комнат для
+     всех сокетов. 120 мс склеивают такие всплески. */
+  if (lobbyBroadcastTimer) return;
+  lobbyBroadcastTimer = setTimeout(() => {
+    lobbyBroadcastTimer = null;
+    const snap = lobbyList();
+    for (const c of clients.values()) send(c.ws, lobbyMessage(c, snap));
+  }, 120);
+  lobbyBroadcastTimer.unref?.();
 }
 function pushRoom(room) {
   const info = roomInfo(room);

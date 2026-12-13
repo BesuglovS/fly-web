@@ -1581,7 +1581,14 @@ function updateGamepadHud(){
 
 /* --- применение пульта к управлению каждый кадр --- */
 function gpUpdate(){
-  gpPoll();
+  /* Опрос Gamepad API раз в кадр — это аллокации массивов осей/кнопок на
+     каждое устройство 60 раз в секунду. Состояние стиков достаточно свежее
+     и на 30 Гц, а короткое нажатие кнопки (>33 мс) не теряется. */
+  const now = performance.now();
+  if(!gamepad._lastPollAt || now - gamepad._lastPollAt >= 33){
+    gamepad._lastPollAt = now;
+    gpPoll();
+  }
   /* без активного пульта самовозвратные стики/клавиатура используют
      кривую «центр = висение» */
   throttleCurve = (gamepad.connected && gpIsActive())
@@ -4297,7 +4304,7 @@ function netRestartRace(){
   if(!netRoom.active || !netRoom.info || !netRoom.info.started) return;
   if(!netRaceIsHost()) return;
   netRaceReset();
-  netBroadcast({ t:'reset' });
+  netBroadcastOnce({ t:'reset' }, 3);
 }
 
 /* Страховка от рассинхрона: если игра уже идёт, а локально загружен не тот
@@ -4433,6 +4440,16 @@ function netBroadcast(obj){
     if(p.open && p.dc && p.dc.readyState === 'open'){ try{ p.dc.send(payload); }catch(_){} }
   }
 }
+/* go/reset — одноразовые команды, а канал ненадёжный (ordered:false,
+   maxRetransmits:1): потерянный 'go' задерживал старт гостя, потерянный
+   'reset' оставлял его на экране финиша. Повторяем 3 раза; обработчики
+   идемпотентны ('go' действует только в waiting/idle, повтор reset при
+   уже сброшенном заезде игнорируется). */
+function netBroadcastOnce(obj, times){
+  netBroadcast(obj);
+  const n = Math.max(1, times || 1);
+  for(let i = 1; i < n; i++) setTimeout(()=>netBroadcast(obj), 150 * i);
+}
 function netRaceIsHost(){ return !!(netRoom.info && netRoom.selfId === netRoom.info.host_user_id); }
 function netRaceTotal(){ return levelGates.length || ((LEVELS[currentLevelIndex] || {}).gates || []).length; }
 function netRaceStop(){
@@ -4484,7 +4501,7 @@ function netRaceGo(){
   netRace.countdown = 3.2;
   netRace.cdSec = 3.2;
   netRace.camSec = 0;
-  if(netRaceIsHost()) netBroadcast({ t:'go', sec: netRace.countdown });
+  if(netRaceIsHost()) netBroadcastOnce({ t:'go', sec: netRace.countdown }, 3);
   renderCountdown();
 }
 /* Полный перезапуск гонки (по кнопке хоста). raceId — трасса следующего
@@ -4540,7 +4557,13 @@ function netRaceHandle(fromId, m){
     }
     return;
   }
-  if(m.t === 'reset'){ netRaceReset(m.race); return; }
+  if(m.t === 'reset'){
+    /* Повторная доставка того же reset: заезд уже сброшен и ждёт старта —
+       не перезагружаем трассу второй раз. */
+    if(netRace.phase === 'waiting' && !netRace.results.size && !netRace.selfFailed) return;
+    netRaceReset(m.race);
+    return;
+  }
   if(m.t === 'race'){
     netRace.results.set(Number(fromId), {
       name: String(m.name || 'Пилот').slice(0, 24),
@@ -4894,7 +4917,7 @@ function tournamentHostNext(){
   hostControl({ race: track, tournamentRound: nextRound, tournamentPhase: 'racing' });
   netBroadcast({ t: 'tournament', state: next });
   netRaceReset(track);
-  netBroadcast({ t: 'reset', race: track });
+  netBroadcastOnce({ t: 'reset', race: track }, 3);
   tournamentArmTimeout();
   renderNetBody();
 }
@@ -5343,7 +5366,10 @@ setInterval(()=>{
   if(netRoom.active && netRoom.info && netRoom.info.started) netEnsureTrack(netRoom.info);
 }, 1000);
 
-/* Страховка: если у инициатора за ~7 с канал не открылся — пересоздаём связь. */
+/* Страховка: если у инициатора канал не открылся — пересоздаём связь.
+   Раньше после двух попыток пара «умирала» навсегда: в интерфейсе вечное
+   «подключение…» без шанса восстановиться. Теперь — до 6 попыток с
+   экспоненциальной паузой (7 с, 14 с, 28 с…), после чего показываем ошибку. */
 setInterval(netPeerWatchdog, 3000);
 function netPeerWatchdog(){
   if(NET_RELAY || !netRoom.active) return;
@@ -5351,14 +5377,23 @@ function netPeerWatchdog(){
   for(const p of netRoom.peers.values()){
     if(p.open || !p.pc) continue;
     if(!(netRoom.selfId && netRoom.selfId < p.userId)) continue; // пересоздаёт инициатор пары
-    if(p.createdAt && (now - p.createdAt) > 7000 && (p.retries || 0) < 2){
-      p.retries = (p.retries || 0) + 1;
-      try{ if(p.dc) p.dc.close(); }catch(_){}
-      try{ p.pc.close(); }catch(_){}
-      p.pc = null;
-      p.dc = null;
-      createPeerConnection(p);
+    if(!p.createdAt) continue;
+    const retries = p.retries || 0;
+    const wait = 7000 * Math.pow(2, Math.min(retries, 3));
+    if((now - p.createdAt) <= wait) continue;
+    if(retries >= 6){
+      if(!p.failedShown){
+        p.failedShown = true;
+        netSetStatus('⚠ Не удалось установить соединение с участником', false);
+      }
+      continue;
     }
+    p.retries = retries + 1;
+    try{ if(p.dc) p.dc.close(); }catch(_){}
+    try{ p.pc.close(); }catch(_){}
+    p.pc = null;
+    p.dc = null;
+    createPeerConnection(p);
   }
 }
 
@@ -6848,8 +6883,10 @@ function compStudentOnState(c, self){
       return;
     }
     if(c.phase === 'running' && netRoom.compActive && !netRace.active && !netRoom.compBlocked){
-      /* догоняем, если сообщение о старте пришло уже после отсчёта */
-      netRoom.compBlocked = false;
+      /* Стадия 'running' уже идёт, а локальный заезд так и не стартовал
+         (сообщение о старте потерялось, вкладка была в фоне). Раньше здесь
+         был no-op, и станция не летела вовсе — запускаем заезд сейчас. */
+      compBeginHeat(c, self);
     }
     compStationEl.classList.remove('show');
     compStationLive(c, self);
@@ -7128,6 +7165,10 @@ updateCamBtn();
 const camTarget = new THREE.Vector3();
 const camDesired = new THREE.Vector3();
 const tmpV = new THREE.Vector3();
+/* Переиспользуемые векторы для режима «погоня»: раньше два Vector3
+   создавались каждый кадр. */
+const _camOff = new THREE.Vector3();
+const _camUp = new THREE.Vector3(0, 1, 0);
 
 /* --- Наклон камеры относительно БПЛА (гимбал): Shift + ↑/↓ ---
    Положительный угол — взгляд вверх. В FPV это угол установки камеры (как
@@ -7167,7 +7208,7 @@ function updateCamera(dt){
     return;
   } else if(camMode === 0){
     /* позади дрона, вращается вместе с рысканием */
-    const off = new THREE.Vector3(0, 3.0, -7.0).applyAxisAngle(new THREE.Vector3(0,1,0), state.yaw);
+    const off = _camOff.set(0, 3.0, -7.0).applyAxisAngle(_camUp, state.yaw);
     camDesired.copy(state.pos).add(off);
     camera.up.set(0,1,0);
     camTarget.copy(state.pos).add(tmpV.set(Math.sin(state.yaw),0,Math.cos(state.yaw)).multiplyScalar(2));
@@ -7184,7 +7225,10 @@ function updateCamera(dt){
     camTarget.copy(state.pos);
   }
   const k = 1 - Math.pow(0.001, dt);
-  camera.position.lerp(camDesired, camMode===2 ? 0.25 : k);
+  /* Фиксированная камера раньше сглаживалась константой 0.25 — на 30 fps
+     заметно медленнее, чем на 144. Делаем зависимость от dt, как у остальных. */
+  const kFixed = 1 - Math.exp(-dt / 0.05);
+  camera.position.lerp(camDesired, camMode===2 ? kFixed : k);
   camera.lookAt(camTarget);
   /* дополнительный наклон обзора относительно БПЛА (Shift + ↑/↓) */
   if(camTilt) camera.rotateX(camTilt);
@@ -7292,7 +7336,7 @@ function updatePhysics(dt){
   updateCamTilt(dt);
   updateCamera(dt);
   updateCameraFov();
-  updateHUD(appliedThrottle, lx, ly, rx, ry);
+  updateHUD(appliedThrottle);
 }
 
 /* Ветер только на свободных и гоночных картах: в обучающих упражнениях
@@ -7666,8 +7710,14 @@ const vMode = document.getElementById('vMode');
 const vBat = document.getElementById('vBat');
 const vCam = document.getElementById('vCam');
 const compassArrow = document.getElementById('compassArrow');
+let hudLastAt = 0;
 
 function updateHUD(throttle){
+  /* 9 записей в DOM каждый кадр — лишнее: телеметрия читается глазом,
+     10 Гц достаточно даже для вариометра. */
+  const nowAt = performance.now();
+  if(nowAt - hudLastAt < 90) return;
+  hudLastAt = nowAt;
   const deg = r => r*180/Math.PI;
   vAlt.textContent = aglAlt().toFixed(1) + ' м';
   vSpd.textContent = state.vel.length().toFixed(1) + ' м/с';
@@ -14530,12 +14580,15 @@ function restartLevel(){ loadLevel(currentLevelIndex); }
 function nextLevel(){ loadLevel(currentLevelIndex+1); }
 
 /* --- выбор активной цели --- */
+/* Возвращает общий вектор: вызывающие читают его сразу (distanceToSquared /
+   p.x,p.z), поэтому по кадру не нужно аллоцировать Vector3 на каждые ворота. */
+const _gateAnchorV = new THREE.Vector3();
 function gateAnchor(g){
   if(g.type === 'heading'){
     const a = g.target*Math.PI/180;
-    return new THREE.Vector3(state.pos.x+Math.sin(a)*10, state.pos.y, state.pos.z+Math.cos(a)*10);
+    return _gateAnchorV.set(state.pos.x+Math.sin(a)*10, state.pos.y, state.pos.z+Math.cos(a)*10);
   }
-  return new THREE.Vector3(g.pos[0], g.pos[1], g.pos[2]);
+  return _gateAnchorV.set(g.pos[0], g.pos[1], g.pos[2]);
 }
 function activeGate(){
   if(!levelState) return null;

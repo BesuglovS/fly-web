@@ -20,12 +20,21 @@ $isAdmin = flyIsAdmin($user);
 FlyDb::cleanup($db, $now);
 flyRateLimit($db, (int) $user['id']);
 
-$rooms = FlyDb::immediateTxn($db, function (PDO $db): array {
-    // Хост мог «протухнуть» — переназначим, чтобы список был корректным.
-    // ids забираем заранее: правим rooms, пока итерируем ту же таблицу.
-    $roomIds = $db->query('SELECT id FROM rooms')->fetchAll(PDO::FETCH_COLUMN);
-    foreach ($roomIds as $rid) {
-        flyEnsureHost($db, (int) $rid);
+$rooms = (function () use ($db): array {
+    /* Хост мог «протухнуть» (игрок удалён cleanup'ом) — чиним только такие
+       комнаты и в одной короткой транзакции. Раньше ВЕСЬ список комнат
+       читался под BEGIN IMMEDIATE, и каждый опрос лобби блокировал запись
+       (exchange/join) на всё время обхода. */
+    $stale = $db->query(
+        'SELECT r.id FROM rooms r
+          WHERE NOT EXISTS (SELECT 1 FROM players p WHERE p.user_id = r.host_user_id)'
+    )->fetchAll(PDO::FETCH_COLUMN);
+    if ($stale) {
+        FlyDb::immediateTxn($db, function (PDO $db) use ($stale): void {
+            foreach ($stale as $rid) {
+                flyEnsureHost($db, (int) $rid);
+            }
+        });
     }
 
     $stmt = $db->prepare(
@@ -36,10 +45,11 @@ $rooms = FlyDb::immediateTxn($db, function (PDO $db): array {
           LIMIT 50'
     );
     $stmt->execute();
+    $rows = $stmt->fetchAll();
 
     $nameStmt = $db->prepare('SELECT name FROM players WHERE user_id = ?');
     $out = [];
-    foreach ($stmt->fetchAll() as $row) {
+    foreach ($rows as $row) {
         $cnt = (int) $row['cnt'];
         if ($cnt <= 0) {
             continue;
@@ -65,7 +75,7 @@ $rooms = FlyDb::immediateTxn($db, function (PDO $db): array {
         ];
     }
     return $out;
-});
+})();
 
 flyJson([
     'rooms' => $rooms,

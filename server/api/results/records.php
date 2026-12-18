@@ -29,6 +29,7 @@ $filters = [
     'kind' => (string) ($_GET['kind'] ?? ''),
     'track' => (string) ($_GET['track'] ?? ''),
     'mode' => (string) ($_GET['mode'] ?? ''),
+    'model' => (string) ($_GET['model'] ?? ''),
     'class' => (string) ($_GET['class'] ?? ''),
     'q' => (string) ($_GET['q'] ?? ''),
     'from' => (string) ($_GET['from'] ?? ''),

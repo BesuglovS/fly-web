@@ -59,7 +59,7 @@ class FlyDb
                        иначе оба делают ALTER TABLE, и второй падает с «duplicate
                        column name» (необработанный 500). Внутри immediateTxn второй
                        прочитает уже поднятую user_version и пропустит миграции. */
-                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 9) {
+                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 10) {
                         self::immediateTxn($pdo, static function (PDO $db): void {
                             self::migrate($db);
                         });
@@ -156,6 +156,10 @@ class FlyDb
         if ($version < 9) {
             self::migrateV9($db);
             $db->exec('PRAGMA user_version = 9');
+        }
+        if ($version < 10) {
+            self::migrateV10($db);
+            $db->exec('PRAGMA user_version = 10');
         }
     }
 
@@ -463,6 +467,68 @@ class FlyDb
                       AND (SELECT COUNT(*) FROM race_rows r2
                            WHERE r2.event_id = e.id AND r2.user_id > 0) >= 2
                 ), 0)'
+            );
+        }
+    }
+
+    /**
+     * Миграция v10: модель БПЛА в результатах и рекордах.
+     *
+     * race_events/race_rows получают model (ID модели), solo_records —
+     * model и уникальность (user_id, track, mode, model), чтобы рекорды
+     * разных дронов не затирали друг друга и фильтровались по модели.
+     */
+    private static function migrateV10(PDO $db): void
+    {
+        $hasColumn = static function (PDO $db, string $table, string $column): bool {
+            foreach ($db->query("PRAGMA table_info({$table})") as $row) {
+                if ((string) $row['name'] === $column) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (!$hasColumn($db, 'race_events', 'model')) {
+            $db->exec("ALTER TABLE race_events ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+        }
+        if (!$hasColumn($db, 'race_rows', 'model')) {
+            $db->exec("ALTER TABLE race_rows ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+        }
+        if (!$hasColumn($db, 'solo_records', 'model')) {
+            $db->exec('DROP TABLE IF EXISTS solo_records_v9');
+            $db->exec('ALTER TABLE solo_records RENAME TO solo_records_v9');
+            $db->exec("
+                CREATE TABLE solo_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    name TEXT NOT NULL DEFAULT '',
+                    name_norm TEXT NOT NULL DEFAULT '',
+                    class_name TEXT NOT NULL DEFAULT '',
+                    track TEXT NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'angle',
+                    model TEXT NOT NULL DEFAULT '',
+                    time REAL NOT NULL,
+                    stars INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 1,
+                    best_at INTEGER NOT NULL DEFAULT 0,
+                    last_at INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(user_id, track, mode, model)
+                );
+            ");
+            $db->exec("
+                INSERT INTO solo_records
+                    (id, user_id, name, name_norm, class_name, track, mode, model,
+                     time, stars, attempts, best_at, last_at)
+                SELECT id, user_id, name, name_norm, class_name, track, mode, '',
+                       time, stars, attempts, best_at, last_at
+                FROM solo_records_v9;
+            ");
+            $db->exec('DROP TABLE solo_records_v9');
+            $db->exec(
+                'CREATE INDEX IF NOT EXISTS idx_solo_records_track ON solo_records(track, mode, model, time)'
+            );
+            $db->exec(
+                'CREATE INDEX IF NOT EXISTS idx_solo_records_class ON solo_records(class_name)'
             );
         }
     }

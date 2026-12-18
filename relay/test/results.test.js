@@ -232,3 +232,42 @@ test('некорректный 2xx sync не считается успешным
   assert.equal(st.lastSyncOk, false, 'malformed 2xx — ошибка');
   assert.match(st.lastSyncError, /Некорректный ответ|не подтвердил/);
 });
+
+test('модель БПЛА сохраняется в результатах, solo и фильтруется по ней', (t) => {
+  const dir = tmpDir();
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: '' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+
+  assert.equal(results.archiveNetEvent({
+    roomId: 8,
+    raceKey: 'model-1',
+    track: 'utt1',
+    mode: 'angle',
+    rows: [
+      { user_id: 1, name: 'A', done: true, fin: 45, time: 45, prog: 40, model: 'racing' },
+      { user_id: 2, name: 'B', done: true, fin: 50, time: 50, prog: 40, model: 'racing' },
+    ],
+  }), true);
+  const ev = results.history(1)[0];
+  assert.equal(ev.model, 'racing');
+  assert.equal(ev.rows[0].model, 'racing');
+
+  assert.equal(results.archiveSoloResult({
+    name: 'Пилот', track: 'utt1', mode: 'angle', model: 'racing', time: 45,
+  }), true);
+  assert.equal(results.archiveSoloResult({
+    name: 'Пилот', track: 'utt1', mode: 'angle', model: 'mini2', time: 50,
+  }), true);
+
+  const racing = results.records(new URL('http://relay/api/results/records?kind=solo&track=utt1&model=racing'));
+  assert.equal(racing.total, 1);
+  assert.equal(racing.groups[0].rows[0].model, 'racing');
+  assert.equal(racing.groups[0].rows[0].time, 45);
+  const mini2 = results.records(new URL('http://relay/api/results/records?kind=solo&track=utt1&model=mini2'));
+  assert.equal(mini2.total, 1);
+  assert.equal(mini2.groups[0].rows[0].model, 'mini2');
+  assert.equal(mini2.groups[0].rows[0].time, 50);
+  const none = results.records(new URL('http://relay/api/results/records?kind=solo&track=utt1&model=__none__'));
+  assert.equal(none.total, 0);
+  assert.ok(racing.facets.models.includes('racing'));
+});

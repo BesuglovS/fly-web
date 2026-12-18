@@ -325,6 +325,7 @@ function flyParticipants(PDO $db, int $roomId, ?int $spectatorId = null): array
 
 const FLY_MAPS  = ['meadow', 'city', 'canyon', 'forest'];
 const FLY_MODES = ['angle', 'acro'];
+const FLY_DRONES = ['mini2', 'base', 'racing', 'hexa'];
 
 function flySanitizeMap(?string $map): string
 {
@@ -334,6 +335,13 @@ function flySanitizeMap(?string $map): string
 function flySanitizeMode(?string $mode): string
 {
     return in_array((string) $mode, FLY_MODES, true) ? (string) $mode : 'angle';
+}
+
+/** ID модели БПЛА; пустая строка — не указана/неизвестна. */
+function flySanitizeDrone(?string $model): string
+{
+    $m = strtolower(trim((string) $model));
+    return in_array($m, FLY_DRONES, true) ? $m : '';
 }
 
 /** ID гоночной трассы; пустая строка — не задана/неизвестна. */

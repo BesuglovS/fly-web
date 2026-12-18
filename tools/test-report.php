@@ -60,8 +60,8 @@ $makeRoom = static function (PDO $db, array $params, int $now, string $title = '
     return $roomId;
 };
 $rows = static fn(float $a = 45.0, float $b = 50.0): array => [
-    ['user_id' => 101, 'name' => 'A', 'done' => true, 'failed' => false, 'fin' => $a, 'time' => $a, 'prog' => 40],
-    ['user_id' => 102, 'name' => 'B', 'done' => true, 'failed' => false, 'fin' => $b, 'time' => $b, 'prog' => 40],
+    ['user_id' => 101, 'name' => 'A', 'done' => true, 'failed' => false, 'fin' => $a, 'time' => $a, 'prog' => 40, 'model' => 'racing'],
+    ['user_id' => 102, 'name' => 'B', 'done' => true, 'failed' => false, 'fin' => $b, 'time' => $b, 'prog' => 40, 'model' => 'racing'],
 ];
 $report = static function (array $body) use ($db, $noClasses): array {
     return flyReportSubmit($db, 101, $body, $noClasses);
@@ -87,6 +87,13 @@ $check('rated: only one Elo race for A',
     (int) $db->query('SELECT races FROM ratings WHERE user_id = 101')->fetchColumn(), 1);
 $params = json_decode((string) $db->query("SELECT params FROM rooms WHERE id = {$ratedRoom}")->fetchColumn(), true);
 $check('rated: lastReportAt saved', (int) ($params['lastReportAt'] ?? 0) > 0, true);
+$check('rated: event model saved',
+    (string) $db->query("SELECT model FROM race_events WHERE record_key = 'net:{$ratedRoom}:k1'")->fetchColumn(),
+    'racing');
+$check('rated: row model saved',
+    (string) $db->query("SELECT DISTINCT r.model FROM race_rows r JOIN race_events e ON e.id = r.event_id
+                         WHERE e.record_key = 'net:{$ratedRoom}:k1'")->fetchColumn(),
+    'racing');
 
 /* ── 2. Параллельные отчёты в новую рейтинговую комнату ─────────────── */
 $parRoom = $makeRoom($db, ['mode' => 'angle', 'race' => 'utt1', 'rated' => 1], $now, 'Параллель');

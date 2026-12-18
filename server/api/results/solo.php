@@ -8,7 +8,7 @@ declare(strict_types=1);
  * ученик. Сервер хранит только лучшее время на трассу/режим (и число попыток),
  * поэтому повторные заезды не засоряют доску рекордов.
  *
- * Тело: {track, mode, time, stars?}
+ * Тело: {track, mode, model?, time, stars?}
  */
 
 require_once __DIR__ . '/../../lib/http.php';
@@ -26,6 +26,7 @@ if ($track === '') {
     flyFail('Неизвестная трасса', 400);
 }
 $mode = ((string) ($body['mode'] ?? 'angle')) === 'acro' ? 'acro' : 'angle';
+$model = flySanitizeDrone((string) ($body['model'] ?? ''));
 $time = flyResultsFloat($body['time'] ?? null, null);
 if ($time === null || $time < flyRaceMinTime($track) || $time > flyRaceMaxTime($track)) {
     flyFail('Некорректное время', 400);
@@ -49,12 +50,14 @@ $record = flyResultsSoloUpsert(
     $mode,
     round($time, 3),
     $stars,
-    $now
+    $now,
+    $model
 );
 
 flyJson([
     'ok' => true,
     'track' => $track,
     'mode' => $mode,
+    'model' => $model,
     'record' => $record,
 ]);

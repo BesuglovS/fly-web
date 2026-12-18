@@ -28,6 +28,7 @@ $db = FlyDb::getInstance();
 $filters = [
     'class' => (string) ($_GET['class'] ?? ''),
     'track' => (string) ($_GET['track'] ?? ''),
+    'model' => (string) ($_GET['model'] ?? ''),
     'rated' => (string) ($_GET['rated'] ?? ''),
     'source' => (string) ($_GET['source'] ?? ''),
     'from' => (string) ($_GET['from'] ?? ''),

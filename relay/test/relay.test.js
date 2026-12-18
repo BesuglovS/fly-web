@@ -250,6 +250,7 @@ test('watch-ссылка использует отдельный токен, а 
     roster: [{ id: 1, name: 'A' }, { id: 2, name: 'B' }],
   });
   const state = await admin.wait((m) => m.t === 'comp' && m.comp);
+  assert.equal(state.comp.model, 'mini2', 'старый comp_create без модели получает модель по умолчанию');
   const watch = state.comp.watchToken;
   assert.match(String(watch), /^[a-f0-9]{48}$/);
   assert.notEqual(watch, 'admin-secret');
@@ -290,6 +291,7 @@ test('часы релея и общий дедлайн старта заезда
     title: 'Общий старт',
     className: '7 А',
     track: 'utt1',
+    model: 'racing',
     format: 'heats',
     students: [{ id: 11, name: 'Первый' }, { id: 12, name: 'Второй' }],
     stations: ['R109-01', 'R109-02'],
@@ -297,6 +299,7 @@ test('часы релея и общий дедлайн старта заезда
   });
   const created = await admin.wait((m) => m.t === 'comp' && m.comp);
   assert.equal(created.comp.phase, 'prep');
+  assert.equal(created.comp.model, 'racing');
   assert.equal(created.comp.startAtMs, 0, 'до старта дедлайна нет');
 
   for (const [c, station] of [[st1, 'R109-01'], [st2, 'R109-02']]) {
@@ -326,4 +329,5 @@ test('часы релея и общий дедлайн старта заезда
   /* Станции тоже получают абсолютный дедлайн (общий старт). */
   const stationSnap = await st1.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'countdown');
   assert.equal(Number(stationSnap.comp.startAtMs), startAt);
+  assert.equal(stationSnap.comp.model, 'racing', 'модель БПЛА передаётся станции в снимке соревнования');
 });

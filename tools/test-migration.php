@@ -19,6 +19,7 @@ declare(strict_types=1);
 
 $tmp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'fly-migration-' . bin2hex(random_bytes(4));
 putenv('FLY_DATA_DIR=' . $tmp);
+require_once __DIR__ . '/../server/lib/http.php';
 require_once __DIR__ . '/../server/lib/Db.php';
 require_once __DIR__ . '/../server/lib/rating.php';
 require_once __DIR__ . '/../server/lib/results.php';
@@ -174,7 +175,7 @@ $raw = null;
 
 $resetDb();
 $db = FlyDb::getInstance();
-$check('v6: user_version -> 9', (int) $db->query('PRAGMA user_version')->fetchColumn(), 9);
+$check('v6: user_version -> 10', (int) $db->query('PRAGMA user_version')->fetchColumn(), 10);
 $check('v6: contradiction cleaned', (int) $db->query(
     "SELECT r.failed FROM race_rows r JOIN race_events e ON e.id = r.event_id
      WHERE e.record_key = 'legacy:2' AND r.user_id = {$uidA}"
@@ -223,6 +224,23 @@ $check('v6: settings table created', (int) $db->query(
 )->fetchColumn(), 1);
 $signalCols = $db->query('PRAGMA table_info(signals)')->fetchAll(PDO::FETCH_COLUMN, 1);
 $check('v6: signals.delivered_at added', in_array('delivered_at', $signalCols, true), true);
+$check('v10: race_events.model added',
+    in_array('model', $db->query('PRAGMA table_info(race_events)')->fetchAll(PDO::FETCH_COLUMN, 1), true), true);
+$check('v10: race_rows.model added',
+    in_array('model', $db->query('PRAGMA table_info(race_rows)')->fetchAll(PDO::FETCH_COLUMN, 1), true), true);
+$check('v10: old solo model empty', (string) $db->query(
+    'SELECT model FROM solo_records WHERE user_id = ' . $uidA
+)->fetchColumn(), '');
+$migrated0 = flyResultsSoloUpsert($db, $uidA, 'Иван', '', 'utt1', 'angle', 39.0, 3, $now, 'racing');
+$check('v10: solo model racing separate', (int) $db->query(
+    "SELECT COUNT(*) FROM solo_records WHERE user_id = {$uidA} AND track = 'utt1' AND mode = 'angle'"
+)->fetchColumn(), 2);
+$check('v10: solo racing best saved', round((float) $db->query(
+    "SELECT time FROM solo_records WHERE user_id = {$uidA} AND track = 'utt1' AND mode = 'angle' AND model = 'racing'"
+)->fetchColumn(), 2), 39.0);
+$check('v10: solo legacy row preserved', round((float) $db->query(
+    "SELECT time FROM solo_records WHERE user_id = {$uidA} AND track = 'utt1' AND mode = 'angle' AND model = ''"
+)->fetchColumn(), 2), 40.0);
 
 /* ── 2. v8 → v9: finishes бэкфиллится, рейтинги не пересчитываются ──── */
 $tmp2 = $tmp . '-v8';
@@ -239,7 +257,7 @@ $raw = null;
 
 $resetDb();
 $db2 = FlyDb::getInstance();
-$check('v8: user_version -> 9', (int) $db2->query('PRAGMA user_version')->fetchColumn(), 9);
+$check('v8: user_version -> 10', (int) $db2->query('PRAGMA user_version')->fetchColumn(), 10);
 $rA2 = $db2->query('SELECT * FROM ratings WHERE user_id = ' . $uidA)->fetch();
 $rB2 = $db2->query('SELECT * FROM ratings WHERE user_id = ' . $uidB)->fetch();
 $check('v8: A finishes backfilled', (int) $rA2['finishes'], 2);

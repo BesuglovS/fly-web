@@ -267,6 +267,7 @@ function flyResultsNormalizeEvent(array $raw): array
         return ['event' => null, 'error' => 'bad track'];
     }
     $mode = (string) ($raw['mode'] ?? 'angle') === 'acro' ? 'acro' : 'angle';
+    $model = flySanitizeDrone((string) ($raw['model'] ?? ''));
     /* format читаем один раз с ?? — раньше при отсутствующем поле ветка
        «in_array(default)» обращалась к $raw['format'] и давала warning. */
     $formatRaw = (string) ($raw['format'] ?? 'heats');
@@ -278,6 +279,7 @@ function flyResultsNormalizeEvent(array $raw): array
     $maxFin = flyRaceMaxTime($track);
     $rows = [];
     $seen = [];
+    $rowModels = [];
     foreach ($raw['rows'] as $r) {
         if (!is_array($r)) {
             continue;
@@ -314,10 +316,15 @@ function flyResultsNormalizeEvent(array $raw): array
         }
         /* Инвариант: done=1 ⇒ failed=0, done=0 ⇒ failed=1. */
         $failed = $done ? 0 : 1;
+        $rowModel = flySanitizeDrone((string) ($r['model'] ?? ''));
+        if ($rowModel !== '') {
+            $rowModels[$rowModel] = true;
+        }
         $rows[] = [
             'user_id' => $uid,
             'name' => mb_substr(trim((string) ($r['name'] ?? '')), 0, FLY_NAME_MAX),
             'class_name' => mb_substr(trim((string) ($r['class_name'] ?? $r['className'] ?? '')), 0, 60),
+            'model' => $rowModel,
             'place' => flyResultsInt($r['place'] ?? 0, 1, 64, 0),
             'fin' => $fin,
             'time' => $time,
@@ -329,6 +336,17 @@ function flyResultsNormalizeEvent(array $raw): array
     }
     if (!$rows) {
         return ['event' => null, 'error' => 'no valid rows'];
+    }
+    if ($model === '' && count($rowModels) === 1) {
+        $model = (string) array_key_first($rowModels);
+    }
+    if ($model !== '') {
+        foreach ($rows as &$row) {
+            if ($row['model'] === '') {
+                $row['model'] = $model;
+            }
+        }
+        unset($row);
     }
     $finishedAt = (int) ($raw['finishedAt'] ?? time());
     if ($finishedAt > 4000000000) {
@@ -349,6 +367,7 @@ function flyResultsNormalizeEvent(array $raw): array
         'class_name' => mb_substr(trim((string) ($raw['className'] ?? '')), 0, 60),
         'track' => $track,
         'mode' => $mode,
+        'model' => $model,
         'format' => $format,
         'rated' => flyResultsBool($raw['rated'] ?? false) ? 1 : 0,
         'heat_id' => flyResultsInt($raw['heatId'] ?? 0, 0, 1000000000, 0),
@@ -371,8 +390,8 @@ function flyResultsInsertEvent(PDO $db, array $event): array
     }
     $db->prepare(
         'INSERT INTO race_events (record_key, source, room_id, comp_id, title, class_id,
-            class_name, track, mode, format, rated, finished_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            class_name, track, mode, model, format, rated, finished_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     )->execute([
         $event['key'],
         $event['source'],
@@ -383,6 +402,7 @@ function flyResultsInsertEvent(PDO $db, array $event): array
         $event['class_name'],
         $event['track'],
         $event['mode'],
+        (string) ($event['model'] ?? ''),
         $event['format'],
         (int) $event['rated'],
         (int) $event['finished_at'],
@@ -390,9 +410,9 @@ function flyResultsInsertEvent(PDO $db, array $event): array
     ]);
     $eventId = (int) $db->lastInsertId();
     $ins = $db->prepare(
-        'INSERT OR IGNORE INTO race_rows (event_id, user_id, name, name_norm, class_name, place,
-            fin, time, prog, done, failed, points)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT OR IGNORE INTO race_rows (event_id, user_id, name, name_norm, class_name, model,
+            place, fin, time, prog, done, failed, points)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     foreach ($event['rows'] as $row) {
         $done = !empty($row['done']) ? 1 : 0;
@@ -405,6 +425,7 @@ function flyResultsInsertEvent(PDO $db, array $event): array
             (string) $row['name'],
             flyResultsNameNorm((string) $row['name']),
             (string) $row['class_name'],
+            (string) ($row['model'] ?? $event['model'] ?? ''),
             (int) $row['place'],
             $row['fin'] === null ? null : (float) $row['fin'],
             (float) $row['time'],
@@ -420,7 +441,7 @@ function flyResultsInsertEvent(PDO $db, array $event): array
 function flyResultsEventRows(PDO $db, int $eventId): array
 {
     $rowStmt = $db->prepare(
-        'SELECT user_id, name, class_name, place, fin, time, prog, done, failed,
+        'SELECT user_id, name, class_name, model, place, fin, time, prog, done, failed,
                 points, rating_before, rating_after, rating_delta
          FROM race_rows WHERE event_id = ? ORDER BY place ASC, id ASC'
     );
@@ -431,6 +452,7 @@ function flyResultsEventRows(PDO $db, int $eventId): array
             'user_id' => (int) $r['user_id'],
             'name' => (string) $r['name'],
             'class_name' => (string) $r['class_name'],
+            'model' => (string) ($r['model'] ?? ''),
             'place' => (int) $r['place'],
             'fin' => $r['fin'] === null ? null : (float) $r['fin'],
             'time' => (float) $r['time'],
@@ -465,6 +487,15 @@ function flyResultsAdminQuery(PDO $db, array $filters): array
     if ($track !== '' && in_array($track, FLY_RACES, true)) {
         $where[] = 'e.track = :track';
         $params[':track'] = $track;
+    }
+    $model = trim((string) ($filters['model'] ?? ''));
+    if ($model === '__none__') {
+        $where[] = "e.model = '' AND NOT EXISTS (SELECT 1 FROM race_rows rm
+            WHERE rm.event_id = e.id AND rm.model <> '')";
+    } elseif (in_array($model, FLY_DRONES, true)) {
+        $where[] = "(e.model = :model OR EXISTS (SELECT 1 FROM race_rows rm
+            WHERE rm.event_id = e.id AND rm.model = :model))";
+        $params[':model'] = $model;
     }
     $rated = (string) ($filters['rated'] ?? '');
     if ($rated === '0' || $rated === '1') {
@@ -542,6 +573,7 @@ function flyResultsAdminQuery(PDO $db, array $filters): array
             'class_name' => (string) $e['class_name'],
             'track' => (string) $e['track'],
             'mode' => (string) $e['mode'],
+            'model' => (string) ($e['model'] ?? ''),
             'format' => (string) $e['format'],
             'rated' => (bool) $e['rated'],
             'finished_at' => (int) $e['finished_at'],
@@ -571,6 +603,7 @@ function flyResultsAdminQuery(PDO $db, array $filters): array
         'facets' => [
             'classes' => $classes,
             'tracks' => $tracks,
+            'models' => FLY_DRONES,
             'sources' => $sources,
         ],
     ];
@@ -682,12 +715,14 @@ function flyResultsSoloUpsert(
     string $mode,
     float $time,
     int $stars,
-    int $now
+    int $now,
+    string $model = ''
 ): array {
+    $model = flySanitizeDrone($model);
     $stmt = $db->prepare(
-        'SELECT time, stars, attempts FROM solo_records WHERE user_id = ? AND track = ? AND mode = ?'
+        'SELECT time, stars, attempts FROM solo_records WHERE user_id = ? AND track = ? AND mode = ? AND model = ?'
     );
-    $stmt->execute([$userId, $track, $mode]);
+    $stmt->execute([$userId, $track, $mode, $model]);
     $row = $stmt->fetch();
     $previous = $row ? (float) $row['time'] : null;
     $improved = $previous === null || $time < $previous;
@@ -700,9 +735,9 @@ function flyResultsSoloUpsert(
        исходной строке, поэтому time/stars/best_at остаются согласованы. */
     $db->prepare(
         'INSERT INTO solo_records
-            (user_id, name, name_norm, class_name, track, mode, time, stars, attempts, best_at, last_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-         ON CONFLICT(user_id, track, mode) DO UPDATE SET
+            (user_id, name, name_norm, class_name, track, mode, model, time, stars, attempts, best_at, last_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+         ON CONFLICT(user_id, track, mode, model) DO UPDATE SET
             name = CASE WHEN excluded.name <> \'\' THEN excluded.name ELSE solo_records.name END,
             name_norm = CASE WHEN excluded.name <> \'\' THEN excluded.name_norm ELSE solo_records.name_norm END,
             class_name = CASE WHEN excluded.class_name <> \'\' THEN excluded.class_name ELSE solo_records.class_name END,
@@ -718,6 +753,7 @@ function flyResultsSoloUpsert(
         $className,
         $track,
         $mode,
+        $model,
         $time,
         $bestStars,
         $now,
@@ -725,9 +761,9 @@ function flyResultsSoloUpsert(
     ]);
 
     $chk = $db->prepare(
-        'SELECT time, stars, attempts FROM solo_records WHERE user_id = ? AND track = ? AND mode = ?'
+        'SELECT time, stars, attempts FROM solo_records WHERE user_id = ? AND track = ? AND mode = ? AND model = ?'
     );
-    $chk->execute([$userId, $track, $mode]);
+    $chk->execute([$userId, $track, $mode, $model]);
     $saved = $chk->fetch() ?: ['time' => $time, 'stars' => $bestStars, 'attempts' => ($row ? (int) $row['attempts'] : 0) + 1];
     return [
         'best' => (float) $saved['time'],
@@ -762,6 +798,11 @@ function flyResultsRecords(PDO $db, array $filters): array
     if (!in_array($mode, ['angle', 'acro'], true)) {
         $mode = '';
     }
+    $model = trim((string) ($filters['model'] ?? ''));
+    $modelNone = $model === '__none__';
+    if (!$modelNone && !in_array($model, FLY_DRONES, true)) {
+        $model = '';
+    }
     $class = trim((string) ($filters['class'] ?? ''));
     $q = trim((string) ($filters['q'] ?? ''));
     $per = (int) ($filters['per'] ?? 10);
@@ -788,6 +829,15 @@ function flyResultsRecords(PDO $db, array $filters): array
         $compWhere[] = 'e.mode = :c_mode';
         $params[':s_mode'] = $mode;
         $params[':c_mode'] = $mode;
+    }
+    if ($modelNone) {
+        $soloWhere[] = "model = ''";
+        $compWhere[] = "COALESCE(NULLIF(r.model, ''), e.model) = ''";
+    } elseif ($model !== '') {
+        $soloWhere[] = 'model = :s_model';
+        $compWhere[] = "COALESCE(NULLIF(r.model, ''), e.model) = :c_model";
+        $params[':s_model'] = $model;
+        $params[':c_model'] = $model;
     }
     if ($class !== '') {
         if ($class === '__none__') {
@@ -839,7 +889,7 @@ function flyResultsRecords(PDO $db, array $filters): array
     $summary = ['runs' => 0, 'solo' => 0, 'training' => 0, 'rated' => 0];
 
     if ($kind === '' || $kind === 'solo') {
-        $sql = "SELECT user_id, name, class_name, track, mode, time, stars,
+        $sql = "SELECT user_id, name, class_name, track, mode, model, time, stars,
                        best_at AS ts, attempts, 'solo' AS kind
                 FROM solo_records WHERE " . implode(' AND ', $soloWhere);
         $stmt = $db->prepare($sql);
@@ -859,6 +909,7 @@ function flyResultsRecords(PDO $db, array $filters): array
                 'class_name' => (string) $row['class_name'],
                 'track' => (string) $row['track'],
                 'mode' => (string) $row['mode'],
+                'model' => (string) ($row['model'] ?? ''),
                 'time' => $time,
                 'stars' => (int) $row['stars'],
                 'ts' => (int) $row['ts'],
@@ -895,12 +946,14 @@ function flyResultsRecords(PDO $db, array $filters): array
         /* Лучшая строка на (track, mode, пилот). Пилот — user_id, а для
            гостей (LAN) — имя; регистр имени сведёт PHP-мерж ниже. */
         $compSql = "
-            SELECT user_id, name, class_name, track, mode, time, 0 AS stars,
+            SELECT user_id, name, class_name, track, mode,
+                   COALESCE(NULLIF(model, ''), '') AS model, time, 0 AS stars,
                    ts, attempts, kind
             FROM (
                 SELECT r.user_id, r.name,
                        COALESCE(NULLIF(r.class_name, ''), e.class_name) AS class_name,
-                       e.track, e.mode, r.fin AS time, e.finished_at AS ts,
+                       e.track, e.mode, COALESCE(NULLIF(r.model, ''), e.model) AS model,
+                       r.fin AS time, e.finished_at AS ts,
                        CASE WHEN e.rated = 1 THEN 'rated' ELSE 'training' END AS kind,
                        COUNT(*) OVER (
                            PARTITION BY e.track, e.mode,
@@ -929,6 +982,7 @@ function flyResultsRecords(PDO $db, array $filters): array
                 'class_name' => (string) $row['class_name'],
                 'track' => (string) $row['track'],
                 'mode' => (string) $row['mode'],
+                'model' => (string) ($row['model'] ?? ''),
                 'time' => $time,
                 'stars' => 0,
                 'ts' => (int) $row['ts'],
@@ -1025,6 +1079,7 @@ function flyResultsRecords(PDO $db, array $filters): array
             'classes' => $classes,
             'tracks' => FLY_RACES,
             'modes' => ['angle', 'acro'],
+            'models' => FLY_DRONES,
             'kinds' => ['solo', 'comp', 'training', 'rated'],
         ],
     ];
@@ -1035,14 +1090,14 @@ function flyResultsHistory(PDO $db, int $limit = 30): array
     $limit = max(1, min(100, $limit));
     $stmt = $db->prepare(
         'SELECT id, record_key, source, room_id, comp_id, title, class_id, class_name,
-                track, mode, format, rated, finished_at
+                track, mode, model, format, rated, finished_at
          FROM race_events ORDER BY finished_at DESC, id DESC LIMIT ?'
     );
     $stmt->bindValue(1, $limit, PDO::PARAM_INT);
     $stmt->execute();
     $events = $stmt->fetchAll();
     $rowStmt = $db->prepare(
-        'SELECT user_id, name, class_name, place, fin, time, prog, done, failed,
+        'SELECT user_id, name, class_name, model, place, fin, time, prog, done, failed,
                 points, rating_before, rating_after, rating_delta
          FROM race_rows WHERE event_id = ? ORDER BY place ASC, id ASC'
     );
@@ -1055,6 +1110,7 @@ function flyResultsHistory(PDO $db, int $limit = 30): array
                 'user_id' => (int) $r['user_id'],
                 'name' => (string) $r['name'],
                 'class_name' => (string) $r['class_name'],
+                'model' => (string) ($r['model'] ?? ''),
                 'place' => (int) $r['place'],
                 'fin' => $r['fin'] === null ? null : (float) $r['fin'],
                 'time' => (float) $r['time'],
@@ -1077,6 +1133,7 @@ function flyResultsHistory(PDO $db, int $limit = 30): array
             'class_name' => (string) $e['class_name'],
             'track' => (string) $e['track'],
             'mode' => (string) $e['mode'],
+            'model' => (string) ($e['model'] ?? ''),
             'format' => (string) $e['format'],
             'rated' => (bool) $e['rated'],
             'finished_at' => (int) $e['finished_at'],

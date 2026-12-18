@@ -247,6 +247,47 @@ try { compareRegistry('relay/results.js RECORD_TRACKS', quotedArray(read('relay/
 /* Единый реестр названий трасс (public/tracks.js) — вместо четырёх копий. */
 try { compareRegistry('tracks.js TRACKS', nameMapKeys(read('public/tracks.js'), 'const TRACKS')); } catch (e) { fail(String(e.message || e)); }
 
+/* --- модели БПЛА: DRONE_MODELS (app.js) — единый справочник --- */
+let appDroneIds = [];
+const appDroneNames = {};
+try {
+  const at = app.indexOf('const DRONE_MODELS = [');
+  const open = app.indexOf('[', at);
+  const block = scanBalanced(app, open).text;
+  for (const obj of splitTopLevelObjects(block)) {
+    const idm = /\bid\s*:\s*'([^']+)'/.exec(obj);
+    const nm = /\bname\s*:\s*'([^']+)'/.exec(obj);
+    if (idm) {
+      appDroneIds.push(idm[1]);
+      if (nm) appDroneNames[idm[1]] = nm[1];
+    }
+  }
+} catch (e) { fail('DRONE_MODELS: ' + String(e.message || e)); }
+function compareDroneRegistry(label, list) {
+  const got = new Set(list);
+  const want = new Set(appDroneIds);
+  for (const id of want) if (!got.has(id)) fail(`${label}: нет модели «${id}»`);
+  for (const id of got) if (!want.has(id)) fail(`${label}: лишняя модель «${id}»`);
+  registries.push(`${label} (${got.size})`);
+}
+try { compareDroneRegistry('relay/server.js DRONES', quotedArray(read('relay/server.js'), 'const DRONES')); } catch (e) { fail(String(e.message || e)); }
+try { compareDroneRegistry('relay/results.js RECORD_DRONES', quotedArray(read('relay/results.js'), 'const RECORD_DRONES')); } catch (e) { fail(String(e.message || e)); }
+try { compareDroneRegistry('server/lib/http.php FLY_DRONES', quotedArray(read('server/lib/http.php'), 'const FLY_DRONES')); } catch (e) { fail(String(e.message || e)); }
+try {
+  const src = read('public/drones.js');
+  const at = src.indexOf('export const DRONES =');
+  const open = src.indexOf('{', at);
+  const block = scanBalanced(src, open).text;
+  const entries = {};
+  for (const m of block.matchAll(/(\w+)\s*:\s*'([^']+)'/g)) entries[m[1]] = m[2];
+  compareDroneRegistry('drones.js DRONES', Object.keys(entries));
+  for (const [id, name] of Object.entries(entries)) {
+    if (appDroneNames[id] && appDroneNames[id] !== name) {
+      fail(`drones.js DRONES: название ${id}="${name}", а в app.js "${appDroneNames[id]}"`);
+    }
+  }
+} catch (e) { fail(String(e.message || e)); }
+
 /* --- нормативы трасс на сервере и на релее (star3/star2/timeLimit) ---
    Сервер сам проверяет время и считает звёзды, поэтому его копия нормативов
    обязана совпадать с LEVELS — иначе честный результат отвергается. */

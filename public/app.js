@@ -352,6 +352,29 @@ function model(){
   const idx = Math.max(0, Math.min(DRONE_MODELS.length-1, cfg.model|0));
   return DRONE_MODELS[idx] || DRONE_MODELS[0];
 }
+function droneModelId(){
+  const m = model();
+  return (m && m.id) || DRONE_MODELS[0].id;
+}
+function droneModelIndexById(id){
+  const s = String(id == null ? '' : id).trim();
+  if(!s) return -1;
+  return DRONE_MODELS.findIndex(m => m && m.id === s);
+}
+/* Применить модель, переданную сервером/релеем (например, в соревновании). */
+function applyDroneModelId(id){
+  const idx = droneModelIndexById(id);
+  if(idx < 0 || (cfg.model|0) === idx) return false;
+  cfg.model = idx;
+  saveCfg();
+  updatePerf();
+  rebuildDroneModel();
+  return true;
+}
+function compApplyDrone(c){
+  if(!c || !c.model) return false;
+  return applyDroneModelId(c.model);
+}
 
 /* расчётные характеристики текущей сборки */
 const perf = { thrust:1, drag:1, rate:1, cap:1 };
@@ -3137,6 +3160,8 @@ const compSetup = {
   title: '',
   track: 'utt1',
   tracks: new Set(),
+  model: Math.max(0, Math.min(DRONE_MODELS.length-1, cfg.model|0)),
+  modelTouched: false,
   mode: 'angle',
   format: 'heats',
   rounds: 3,
@@ -3195,7 +3220,30 @@ function compModeOptionsHtml(current){
   return Object.keys(COMP_MODE_LABELS).map(k =>
     '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + escapeHtml(COMP_MODE_LABELS[k]) + '</option>').join('');
 }
+/* Модель БПЛА, передаваемая станциям при старте соревнования через релей. */
+function compModelIndex(v){
+  const n = Number(v);
+  if(Number.isFinite(n)) return Math.max(0, Math.min(DRONE_MODELS.length-1, Math.trunc(n)));
+  const byId = droneModelIndexById(v);
+  return byId >= 0 ? byId : Math.max(0, Math.min(DRONE_MODELS.length-1, cfg.model|0));
+}
+function compModelId(v){
+  return DRONE_MODELS[compModelIndex(v)].id;
+}
+function compModelName(v){
+  return droneNameById(v) || DRONE_MODELS[compModelIndex(v)].name;
+}
+function droneNameById(id){
+  const idx = droneModelIndexById(id);
+  return idx >= 0 ? DRONE_MODELS[idx].name : '';
+}
+function compModelOptionsHtml(current){
+  const cur = compModelIndex(current);
+  return DRONE_MODELS.map((m, i) =>
+    '<option value="' + i + '"' + (i === cur ? ' selected' : '') + '>' + escapeHtml(m.name) + '</option>').join('');
+}
 function compSetupInit(){
+  if(!compSetup.modelTouched) compSetup.model = Math.max(0, Math.min(DRONE_MODELS.length-1, cfg.model|0));
   if(!compSetup.key){
     /* Ключ из ссылки пульта NetcDrone (?admin=...) важнее сохранённого:
        релей запущен именно с этим ADMIN_KEY. */
@@ -3636,6 +3684,7 @@ function renderCompSetup(){
                 compSetup.tracks.size + '</b>.</span></div>'
           : '<label class="cp-field">Трасса<select id="cpTrackSel">' + compRaceOptionsHtml({ track: compSetup.track }) + '</select></label>') +
         '<label class="cp-field">Режим полёта<select id="cpMode">' + compModeOptionsHtml(compSetup.mode) + '</select></label>' +
+        '<label class="cp-field">БПЛА<select id="cpModel">' + compModelOptionsHtml(compSetup.model) + '</select></label>' +
         '<label class="cp-field">Адрес релея<input id="cpRelayAddr" class="net-name" value="' + escapeHtml(compSetup.relay) + '" placeholder="' + NET_RELAY_DEFAULT + '"></label>' +
         '<label class="cp-field">Ключ ADMIN_KEY<input id="cpAdminKey" class="net-name" value="' + escapeHtml(compSetup.key) + '"></label>' +
       '</div>' +
@@ -3678,6 +3727,11 @@ function renderCompSetup(){
   const modeEl = document.getElementById('cpMode');
   if(modeEl) modeEl.addEventListener('change', ()=>{
     compSetup.mode = modeEl.value === 'acro' ? 'acro' : 'angle';
+  });
+  const modelEl = document.getElementById('cpModel');
+  if(modelEl) modelEl.addEventListener('change', ()=>{
+    compSetup.model = compModelIndex(modelEl.value);
+    compSetup.modelTouched = true;
   });
   document.getElementById('cpAll').addEventListener('click', ()=>{
     for(const s of compSetupStudents()){
@@ -3872,6 +3926,7 @@ function compCreateFromSite(){
     className: groupName.slice(0, 60),
     track: tracks[0] || compSetup.track,
     tracks: tracks,
+    model: compModelId(compSetup.model),
     mode: compSetup.mode === 'acro' ? 'acro' : 'angle',
     format: compSetup.format || 'heats',
     rounds: Math.max(1, Math.min(8, Number(compSetup.rounds) || 3)),
@@ -5067,6 +5122,7 @@ function netRaceHandle(fromId, m){
         fin: m.fin != null ? Number(m.fin) : null,
         track: String(m.track || ''),
         mode: String(m.mode || ''),
+        model: String(m.model || ''),
       });
       updateRaceBoard();
     }
@@ -5125,6 +5181,7 @@ function netRaceHandle(fromId, m){
       fin: m.fin != null ? Number(m.fin) : null,
       track: String(m.track || ''),
       mode: String(m.mode || ''),
+      model: String(m.model || ''),
     });
     updateRaceBoard();
     if(netRace.phase === 'done') renderRaceResult();
@@ -5155,6 +5212,7 @@ function netRaceSendState(force){
     epoch: netRace.epoch,
     track: lv.raceId || '',
     mode: flightMode,
+    model: droneModelId(),
   };
   netRace.results.set(netRoom.selfId, rec);
   netBroadcast(Object.assign({ t:'race' }, rec));
@@ -5222,6 +5280,7 @@ function netTryReportRace(force){
       failed: !!r.failed,
       track: String(r.track || ''),
       mode: String(r.mode || ''),
+      model: String(r.model || ''),
     });
   }
   rows.sort((a, b) => {
@@ -5281,7 +5340,7 @@ function tournamentCurrentRows(force){
     const r = netRace.results.get(p.id);
     if(!r){
       return { user_id: p.id, name: p.name, place: 0, fin: null, time: 0, prog: 0,
-        done: false, failed: !!force, track: '', mode: '' };
+        done: false, failed: !!force, track: '', mode: '', model: '' };
     }
     return {
       user_id: p.id,
@@ -5294,6 +5353,7 @@ function tournamentCurrentRows(force){
       failed: !!r.failed || (!!force && !r.done),
       track: String(r.track || ''),
       mode: String(r.mode || ''),
+      model: String(r.model || ''),
     };
   });
   rows.sort((a, b) => {
@@ -7289,7 +7349,7 @@ function compAdminRender(c, self){
   compPrepEl.innerHTML = '<div class="cp-card">' +
     '<div class="cp-head"><div><div class="cp-kicker">СОРЕВНОВАНИЕ' + (viewOnly ? ' · НАБЛЮДАТЕЛЬ' : '') + '</div>' +
       '<h2>' + escapeHtml(c.title || 'Турнир') + '</h2>' +
-      '<div class="cp-sub">' + escapeHtml(c.className || 'Класс') + ' · ' + escapeHtml(compFormatName(c.format)) + ' · ' + escapeHtml(compTracksLabel(c)) + ' · ' + escapeHtml(compModeName(c.mode)) + ' · ' + phaseLabel + '</div></div>' +
+      '<div class="cp-sub">' + escapeHtml(c.className || 'Класс') + ' · ' + escapeHtml(compFormatName(c.format)) + ' · ' + escapeHtml(compTracksLabel(c)) + ' · ' + escapeHtml(compModeName(c.mode)) + ' · БПЛА: ' + escapeHtml(compModelName(c.model)) + ' · ' + phaseLabel + '</div></div>' +
       (inRace ? '<button type="button" class="cp-x" data-comp="board" title="Свернуть доску">✕</button>' : '') + '</div>' +
     (compNotice ? '<div class="cp-note ' + (compNoticeOk ? 'ok' : 'err') + '">' + escapeHtml(compNotice) + '</div>' : '') +
     body +
@@ -7311,6 +7371,7 @@ function compBeginHeat(c, self){
   netRoom.compActive = true;
   netRoom.compBlocked = false;
   netRoom.compLocalDone = false;
+  compApplyDrone(c);
   hideStart();
   hideOverlay();
   paused = false;
@@ -7655,6 +7716,7 @@ function compOnState(m){
   }
   netRoom.comp = c;
   netRoom.compSelf = self;
+  if(c) compApplyDrone(c);
   if(self && self.name) netRoom.selfName = self.name;
   if(NET_STATION){
     document.body.classList.add('comp-station');
@@ -15617,6 +15679,7 @@ function submitSoloRecord(lv, time, stars){
       t: 'solo_result',
       track: lv.raceId,
       mode: flightMode,
+      model: droneModelId(),
       time: Math.round(time * 100) / 100,
       stars: stars,
     });
@@ -15626,6 +15689,7 @@ function submitSoloRecord(lv, time, stars){
   const body = JSON.stringify({
     track: lv.raceId,
     mode: flightMode,
+    model: droneModelId(),
     time: Math.round(time * 100) / 100,
     stars: stars,
   });

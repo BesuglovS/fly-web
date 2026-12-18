@@ -224,6 +224,7 @@ function flyReportSubmit(PDO $db, int $userId, array $body, ?callable $classReso
         /* ─── строки отчёта ─── */
         $maxRaceTime = flyRaceMaxTime($track);
         $eventMode = ((string) ($params['mode'] ?? 'angle')) === 'acro' ? 'acro' : 'angle';
+        $eventModel = flySanitizeDrone((string) ($params['model'] ?? $body['model'] ?? ''));
         $startedAtMs = (int) ($params['raceStartedAt'] ?? 0);
         if ($startedAtMs <= 0) {
             $startedAtMs = (int) ($params['startedAt'] ?? 0);
@@ -301,6 +302,7 @@ function flyReportSubmit(PDO $db, int $userId, array $body, ?callable $classReso
                 'user_id' => $uid,
                 'name' => $roster[$uid]['name'] ?: ('Участник ' . $uid),
                 'class_name' => mb_substr($rowClass, 0, 60),
+                'model' => flySanitizeDrone((string) ($raw['model'] ?? '')),
                 'place' => 0,
                 'fin' => $fin,
                 'time' => $rowTime,
@@ -359,6 +361,24 @@ function flyReportSubmit(PDO $db, int $userId, array $body, ?callable $classReso
             }
         }
         $eventClass = count($eventClasses) === 1 ? (string) array_key_first($eventClasses) : '';
+        $rowModels = [];
+        foreach ($rows as $row) {
+            $rm = flySanitizeDrone((string) ($row['model'] ?? ''));
+            if ($rm !== '') {
+                $rowModels[$rm] = true;
+            }
+        }
+        if ($eventModel === '' && count($rowModels) === 1) {
+            $eventModel = (string) array_key_first($rowModels);
+        }
+        if ($eventModel !== '') {
+            foreach ($rows as &$row) {
+                if ((string) ($row['model'] ?? '') === '') {
+                    $row['model'] = $eventModel;
+                }
+            }
+            unset($row);
+        }
 
         $event = [
             'key' => $recordKey,
@@ -372,6 +392,7 @@ function flyReportSubmit(PDO $db, int $userId, array $body, ?callable $classReso
             'class_name' => $eventClass,
             'track' => $track,
             'mode' => ((string) ($params['mode'] ?? 'angle')) === 'acro' ? 'acro' : 'angle',
+            'model' => $eventModel,
             'format' => $isTournament ? 'points' : 'race',
             'rated' => $rated,
             'heat_id' => 0,
@@ -419,6 +440,7 @@ function flyReportSubmit(PDO $db, int $userId, array $body, ?callable $classReso
                             'class_name' => '',
                             'track' => $track,
                             'mode' => (string) ($event['mode'] ?? 'angle'),
+                            'model' => (string) ($event['model'] ?? ''),
                             'format' => 'points',
                             'rated' => 0,
                             'heat_id' => 0,
@@ -448,6 +470,7 @@ function flyReportSubmit(PDO $db, int $userId, array $body, ?callable $classReso
             'record_key' => $recordKey,
             'rated' => (bool) $rated,
             'track' => $track,
+            'model' => $eventModel,
         ];
         if ($isTournament) {
             $response['tournamentRound'] = $tournamentRound;

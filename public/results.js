@@ -1,6 +1,7 @@
 'use strict';
 
 import { trackName } from './tracks.js';
+import { droneName } from './drones.js';
 import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
 
 (function(){
@@ -114,6 +115,7 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
       const meta = [
         e.label || '',
         trackName(e.track) || '',
+        e.model ? 'БПЛА: ' + droneName(e.model) : '',
         fmtTime(eventDate(e), true),
       ].filter(Boolean).join(' · ');
       return '<div class="res-event">' +
@@ -126,7 +128,8 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
         '<div class="res-rows">' + rows.map((r) => {
           return '<div class="res-row' + (r.failed ? ' fail' : '') + '">' +
             '<b>' + Number(r.place || 0) + '</b>' +
-            '<span>' + escapeHtml(r.name || ('Участник ' + Number(r.user_id || 0))) + '</span>' +
+            '<span>' + escapeHtml(r.name || ('Участник ' + Number(r.user_id || 0))) +
+              (r.model ? ' · ' + escapeHtml(droneName(r.model)) : '') + '</span>' +
             '<em>' + fmtResult(r) + '</em>' +
           '</div>';
         }).join('') + '</div>' +

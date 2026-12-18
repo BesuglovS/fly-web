@@ -27,6 +27,11 @@ const RECORD_TRACKS = [
   'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry',
   'city17', 'ravenholm',
 ];
+const RECORD_DRONES = ['mini2', 'base', 'racing', 'hexa'];
+function sanitizeDrone(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase();
+  return RECORD_DRONES.includes(s) ? s : '';
+}
 const KIND_PRIORITY = { rated: 3, training: 2, solo: 1 };
 const SYNC_INTERVAL_MS = 30000;
 const SYNC_BATCH = 25;
@@ -171,6 +176,11 @@ function validEvent(e) {
 }
 
 function normalizeEvent(e) {
+  const rawRows = Array.isArray(e.rows) ? e.rows.slice(0, 64) : [];
+  const rowModels = rawRows.map((r) => sanitizeDrone(r && r.model));
+  const uniq = new Set(rowModels.filter(Boolean));
+  let model = sanitizeDrone(e.model);
+  if (!model && uniq.size === 1) model = [...uniq][0];
   return {
     key: String(e.key).slice(0, 160),
     source: String(e.source || 'comp').slice(0, 20),
@@ -181,6 +191,7 @@ function normalizeEvent(e) {
     className: String(e.className || '').slice(0, 60),
     track: String(e.track || '').slice(0, 20),
     mode: e.mode === 'acro' ? 'acro' : 'angle',
+    model,
     format: ['heats', 'olympic', 'points', 'race'].includes(e.format) ? e.format : 'heats',
     rated: !!e.rated,
     unverified: !!e.unverified,
@@ -189,7 +200,7 @@ function normalizeEvent(e) {
     label: String(e.label || '').slice(0, 40),
     finishedAt: Number(e.finishedAt) || Date.now(),
     reason: String(e.reason || '').slice(0, 40),
-    rows: e.rows.slice(0, 64).map((r) => ({
+    rows: rawRows.map((r, i) => ({
       user_id: Number(r && (r.user_id != null ? r.user_id : r.sid)) || 0,
       name: String((r && r.name) || '').slice(0, 60),
       class_name: String((r && (r.class_name != null ? r.class_name : r.className)) || '').slice(0, 60),
@@ -201,6 +212,7 @@ function normalizeEvent(e) {
       failed: !!(r && r.failed),
       dns: !!(r && r.dns),
       points: Number(r && r.points) || 0,
+      model: rowModels[i] || model,
     })),
   };
 }
@@ -248,8 +260,8 @@ function saveRatingsSnapshot() {
   });
 }
 
-function soloKey(name, track, mode) {
-  return String(name).trim().toLowerCase() + '|' + track + '|' + mode;
+function soloKey(name, track, mode, model) {
+  return String(name).trim().toLowerCase() + '|' + track + '|' + mode + '|' + sanitizeDrone(model);
 }
 
 function saveSolo() {
@@ -293,6 +305,7 @@ function archiveSoloResult(data) {
   const name = String(data.name || '').trim().slice(0, 60);
   const track = String(data.track || '');
   const mode = data.mode === 'acro' ? 'acro' : 'angle';
+  const model = sanitizeDrone(data.model);
   const time = Number(data.time);
   const lim = RACE_LIMITS[track];
   if (!name || !RECORD_TRACKS.includes(track) || !lim) return false;
@@ -300,13 +313,14 @@ function archiveSoloResult(data) {
   /* Время вдвое быстрее норматива трёх звёзд недостижимо: отсекает подделку
      запроса (на релее личность — просто имя). Звёзды считаем сами. */
   if (time < raceMinTime(track)) return false;
-  const key = soloKey(name, track, mode);
+  const key = soloKey(name, track, mode, model);
   const now = Date.now();
   const rec = state.solo.get(key) || {
     name,
     class_name: '',
     track,
     mode,
+    model,
     time,
     stars: starsForTime(track, time),
     attempts: 0,
@@ -492,6 +506,7 @@ function makeEvent(comp, heat, opts) {
     className: comp.className,
     track: heat.track || comp.track,
     mode: comp.mode,
+    model: sanitizeDrone(comp.model) || 'mini2',
     format: comp.format,
     rated: shouldRate({ rated: comp.rated, rows }, reason),
     heatId: heat.id,
@@ -622,6 +637,7 @@ function archiveNetEvent(data) {
     failed: !!(r && r.failed),
     dns: !!(r && r.dns),
     points: 0,
+    model: sanitizeDrone(r && r.model),
   })).filter((r) => r.name || r.user_id);
   /* Время финиша проверяем теми же нормативами, что и solo: иначе хост
      комнаты мог прислать 0.1 с и возглавить локальную доску рекордов. */
@@ -644,6 +660,7 @@ function archiveNetEvent(data) {
     title: String(data.title || 'Сетевая гонка').slice(0, 80),
     track,
     mode: data.mode === 'acro' ? 'acro' : 'angle',
+    model: sanitizeDrone(data.model),
     format: 'race',
     unverified: true,
     rated: false,
@@ -708,6 +725,7 @@ function archiveInterrupted(comp, reason) {
       className: comp.className,
       track: heat.track || comp.track,
       mode: comp.mode,
+      model: sanitizeDrone(comp.model) || 'mini2',
       format: comp.format,
       rated: false,
       heatId: heat.id,
@@ -866,11 +884,13 @@ function initResults(opts) {
   for (const rec of (soloRaw && Array.isArray(soloRaw.records) ? soloRaw.records : [])) {
     if (!rec || !rec.name || !RECORD_TRACKS.includes(rec.track)) continue;
     const mode = rec.mode === 'acro' ? 'acro' : 'angle';
-    state.solo.set(soloKey(rec.name, rec.track, mode), {
+    const model = sanitizeDrone(rec.model);
+    state.solo.set(soloKey(rec.name, rec.track, mode, model), {
       name: String(rec.name).slice(0, 60),
       class_name: String(rec.class_name || '').slice(0, 60),
       track: rec.track,
       mode,
+      model,
       time: Number(rec.time) || 0,
       stars: Math.max(0, Math.min(3, Number(rec.stars) || 0)),
       attempts: Math.max(1, Number(rec.attempts) || 1),
@@ -920,6 +940,8 @@ function records(urlObj) {
   const track = RECORD_TRACKS.includes(trackRaw) ? trackRaw : '';
   const modeRaw = String(params.get('mode') || '');
   const mode = modeRaw === 'angle' || modeRaw === 'acro' ? modeRaw : '';
+  const modelRaw = String(params.get('model') || '').trim().toLowerCase();
+  const model = modelRaw === '__none__' ? '__none__' : (RECORD_DRONES.includes(modelRaw) ? modelRaw : '');
   const className = String(params.get('class') || '').trim();
   const q = String(params.get('q') || '').trim().toLowerCase();
   const per = Math.max(1, Math.min(50, Number(params.get('per')) || 10));
@@ -980,6 +1002,12 @@ function records(urlObj) {
         }
         const name = String(row.name || '');
         if (q && !name.toLowerCase().includes(q)) continue;
+        const rowModel = String(row.model || event.model || '');
+        if (model === '__none__') {
+          if (rowModel) continue;
+        } else if (model && rowModel !== model) {
+          continue;
+        }
         summary.runs += 1;
         summary[eventKind] += 1;
         pushCandidate({
@@ -988,6 +1016,7 @@ function records(urlObj) {
           class_name: rowClass,
           track: event.track,
           mode: event.mode || 'angle',
+          model: rowModel,
           time,
           stars: 0,
           ts,
@@ -1008,6 +1037,12 @@ function records(urlObj) {
         continue;
       }
       if (q && !String(rec.name).toLowerCase().includes(q)) continue;
+      const recModel = String(rec.model || '');
+      if (model === '__none__') {
+        if (recModel) continue;
+      } else if (model && recModel !== model) {
+        continue;
+      }
       const time = Number(rec.time);
       if (!(time > 0)) continue;
       const ts = Number(rec.best_at) || 0;
@@ -1022,6 +1057,7 @@ function records(urlObj) {
         class_name: rec.class_name || '',
         track: rec.track,
         mode: rec.mode,
+        model: recModel,
         time,
         stars: Math.max(0, Math.min(3, Number(rec.stars) || 0)),
         ts,
@@ -1076,6 +1112,7 @@ function records(urlObj) {
       classes: classList,
       tracks: RECORD_TRACKS,
       modes: ['angle', 'acro'],
+      models: RECORD_DRONES,
       kinds: ['solo', 'comp', 'training', 'rated'],
     },
   };
@@ -1190,6 +1227,7 @@ module.exports = {
   RATING_START,
   RATING_PROV_RACES,
   RACE_LIMITS,
+  RECORD_DRONES,
   raceMinTime,
   raceGateCount,
   validateFinishTime,

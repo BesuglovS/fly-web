@@ -1,6 +1,7 @@
 'use strict';
 
 import { trackName, TRACK_IDS } from './tracks.js';
+import { droneName, DRONE_IDS } from './drones.js';
 import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
 
 (function(){
@@ -9,6 +10,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
   const elKind = document.getElementById('fKind');
   const elTrack = document.getElementById('fTrack');
   const elMode = document.getElementById('fMode');
+  const elModel = document.getElementById('fModel');
   const elClass = document.getElementById('fClass');
   const elFrom = document.getElementById('fFrom');
   const elTo = document.getElementById('fTo');
@@ -118,9 +120,18 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
       values.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(trackName(v)) + '</option>').join('');
     if(values.indexOf(cur) >= 0) elTrack.value = cur;
   }
+  function fillModelSelect(values){
+    const cur = elModel.value;
+    const list = Array.isArray(values) && values.length ? values : DRONE_IDS;
+    elModel.innerHTML = '<option value="">Все БПЛА</option>' +
+      list.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(droneName(v)) + '</option>').join('') +
+      '<option value="__none__">Не указана</option>';
+    if(cur === '__none__' || list.indexOf(cur) >= 0) elModel.value = cur;
+  }
   function applyFacets(facets){
     if(!facets) return;
     fillTrackSelect(facets.tracks || TRACK_IDS);
+    fillModelSelect(facets.models || DRONE_IDS);
     fillClassSelect(facets.classes || []);
     pendingClass = '';
   }
@@ -130,6 +141,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
     if(elKind.value) p.set('kind', elKind.value);
     if(elTrack.value) p.set('track', elTrack.value);
     if(elMode.value) p.set('mode', elMode.value);
+    if(elModel.value) p.set('model', elModel.value);
     if(elClass.value) p.set('class', elClass.value);
     else if(pendingClass) p.set('class', pendingClass);
     if(elFrom.value) p.set('from', elFrom.value);
@@ -144,9 +156,11 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
   function readUrl(){
     const p = new URLSearchParams(location.search);
     fillTrackSelect(TRACK_IDS);
+    fillModelSelect(DRONE_IDS);
     const set = (el, name) => { if(p.has(name)) el.value = p.get(name); };
     set(elKind, 'kind');
     set(elMode, 'mode');
+    set(elModel, 'model');
     set(elFrom, 'from');
     set(elTo, 'to');
     set(elQ, 'q');
@@ -204,6 +218,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
           '<td class="time">' + fmtSec(r.time) + stars + '</td>' +
           '<td class="name">' + escapeHtml(r.name || ('Участник ' + Number(r.user_id || 0))) +
             (record ? '<span class="rec-rec">рекорд</span>' : '') + '</td>' +
+          '<td class="cls">' + escapeHtml(r.model ? droneName(r.model) : '—') + '</td>' +
           '<td class="cls hide-sm">' + escapeHtml(r.class_name || '—') + '</td>' +
           '<td>' + kindBadge(r.kind) + '</td>' +
           '<td class="date hide-sm">' + escapeHtml(fmtDate(r.ts)) + '</td>' +
@@ -223,7 +238,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
         '<div class="res-table-wrap" tabindex="0" role="region" aria-label="Таблица рекордов">' +
         '<table class="rec-table">' +
           '<thead><tr><th>#</th><th>Время</th><th>Пилот</th>' +
-            '<th class="hide-sm">Класс</th><th>Тип</th><th class="hide-sm">Дата</th></tr></thead>' +
+            '<th>БПЛА</th><th class="hide-sm">Класс</th><th>Тип</th><th class="hide-sm">Дата</th></tr></thead>' +
           '<tbody>' + rowsHtml + '</tbody>' +
         '</table></div>' +
       '</section>';
@@ -274,6 +289,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
     elKind.value = '';
     elTrack.value = '';
     elMode.value = '';
+    elModel.value = '';
     elClass.value = '';
     pendingClass = '';
     elFrom.value = '';

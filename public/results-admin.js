@@ -1,6 +1,7 @@
 'use strict';
 
 import { trackName, TRACK_IDS } from './tracks.js';
+import { droneName, DRONE_IDS } from './drones.js';
 import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
 
 (function(){
@@ -8,6 +9,7 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
   const elForm = document.getElementById('histFilters');
   const elClass = document.getElementById('fClass');
   const elTrack = document.getElementById('fTrack');
+  const elModel = document.getElementById('fModel');
   const elRated = document.getElementById('fRated');
   const elSource = document.getElementById('fSource');
   const elFrom = document.getElementById('fFrom');
@@ -63,11 +65,20 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
     }
     if(cur) el.value = cur;
   }
+  function fillModelSelect(values){
+    const cur = elModel.value;
+    const list = Array.isArray(values) && values.length ? values : DRONE_IDS;
+    elModel.innerHTML = '<option value="">Все БПЛА</option>' +
+      list.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(droneName(v)) + '</option>').join('') +
+      '<option value="__none__">Не указана</option>';
+    if(cur === '__none__' || list.indexOf(cur) >= 0) elModel.value = cur;
+  }
   function applyFacets(facets){
     if(!facets) return;
     fillSelect(elClass, facets.classes || [], 'Все классы');
     /* В списке — человеческие названия трасс, а не сырые utt1/city17. */
     fillSelect(elTrack, facets.tracks || [], 'Все трассы', trackName);
+    fillModelSelect(facets.models || DRONE_IDS);
     pendingClass = '';
   }
 
@@ -76,6 +87,7 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
     if(elClass.value) p.set('class', elClass.value);
     else if(pendingClass) p.set('class', pendingClass);
     if(elTrack.value) p.set('track', elTrack.value);
+    if(elModel.value) p.set('model', elModel.value);
     if(elRated.value !== '') p.set('rated', elRated.value);
     if(elSource.value) p.set('source', elSource.value);
     if(elFrom.value) p.set('from', elFrom.value);
@@ -90,8 +102,10 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
   function readUrl(){
     const p = new URLSearchParams(location.search);
     fillSelect(elTrack, TRACK_IDS, 'Все трассы', trackName);
+    fillModelSelect(DRONE_IDS);
     const set = (el, name) => { if(p.has(name)) el.value = p.get(name); };
     set(elRated, 'rated');
+    set(elModel, 'model');
     set(elSource, 'source');
     set(elFrom, 'from');
     set(elTo, 'to');
@@ -122,6 +136,7 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
       const badges = [
         '<span class="adm-badge ' + (e.rated ? 'gold' : '') + '">' + (e.rated ? 'рейтинговая' : 'тренировка') + '</span>',
         '<span class="adm-badge">' + escapeHtml(sourceName(e.source)) + '</span>',
+        e.model ? '<span class="adm-badge">БПЛА: ' + escapeHtml(droneName(e.model)) + '</span>' : '',
         e.track ? '<span class="adm-badge green">' + escapeHtml(trackName(e.track)) + '</span>' : '',
         e.class_name ? '<span class="adm-badge">' + escapeHtml(e.class_name) + '</span>' : '',
       ].join('');
@@ -131,7 +146,8 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
         return '<tr>' +
           '<td class="place">' + Number(r.place || 0) + '</td>' +
           '<td class="name">' + escapeHtml(r.name || ('Участник ' + Number(r.user_id || 0))) +
-            (r.class_name ? ' <span class="res-pill">' + escapeHtml(r.class_name) + '</span>' : '') + '</td>' +
+            (r.class_name ? ' <span class="res-pill">' + escapeHtml(r.class_name) + '</span>' : '') +
+            (r.model ? ' <span class="res-pill">' + escapeHtml(droneName(r.model)) + '</span>' : '') + '</td>' +
           '<td class="' + (r.failed ? 'fail' : '') + '">' + fmtResult(r) + '</td>' +
           '<td class="num">' + (r.points ? Number(r.points) : '—') + '</td>' +
           '<td class="num hide-sm">' + (r.rating_before ? Math.round(Number(r.rating_before)) : '—') + '</td>' +
@@ -235,6 +251,7 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
     elClass.value = '';
     pendingClass = '';
     elTrack.value = '';
+    elModel.value = '';
     elRated.value = '';
     elSource.value = '';
     elFrom.value = '';

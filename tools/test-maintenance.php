@@ -110,6 +110,19 @@ $norm = flyResultsNormalizeEvent([
 ]);
 $check('ingest: format race kept', (string) $norm['event']['format'], 'race');
 $norm = flyResultsNormalizeEvent([
+    'key' => 'model-1',
+    'track' => 'utt1',
+    'model' => 'hexa',
+    'finishedAt' => $now,
+    'rows' => [
+        ['user_id' => 1, 'name' => 'A', 'done' => 0, 'time' => 0],
+        ['user_id' => 2, 'name' => 'B', 'done' => 0, 'time' => 0, 'model' => 'racing'],
+    ],
+]);
+$check('ingest: event model kept', (string) $norm['event']['model'], 'hexa');
+$check('ingest: row inherits event model', (string) $norm['event']['rows'][0]['model'], 'hexa');
+$check('ingest: row model kept', (string) $norm['event']['rows'][1]['model'], 'racing');
+$norm = flyResultsNormalizeEvent([
     'key' => 'inf-1',
     'track' => 'utt1',
     'finishedAt' => $now,

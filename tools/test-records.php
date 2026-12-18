@@ -158,8 +158,54 @@ $paged = flyResultsRecords($db, ['per' => 2, 'track' => 'utt1', 'mode' => 'angle
 $check('per slice rows', count($paged['groups'][0]['rows']), 2);
 $check('per total remains', (int) $paged['groups'][0]['total'], 4);
 
+/* ── 5. Модель БПЛА: запись и фильтр по ней ─────────────────────────── */
+/* После основных проверок добавляем результаты с моделью racing/hexa:
+   отдельные ключи solo_records по (user, track, mode, model) не затирают
+   старые записи без модели. */
+$check('solo model racing saved', (float) flyResultsSoloUpsert(
+    $db, 1, 'A', '7 В', 'utt1', 'angle', 36.0, 3, $now, 'racing'
+)['best'], 36.0);
+$soloModels = $db->query(
+    "SELECT model, time FROM solo_records WHERE user_id = 1 AND track = 'utt1' AND mode = 'angle' ORDER BY model"
+)->fetchAll();
+$check('solo model rows are separate', array_map(static fn(array $r): string => (string) $r['model'], $soloModels), ['', 'racing']);
+$racing = flyResultsRecords($db, ['per' => 10, 'model' => 'racing']);
+$check('records model filter racing groups', count($racing['groups']), 1);
+$check('records model filter racing Rows', array_map(
+    static fn(array $r): string => (string) $r['name'] . ':' . (string) $r['model'],
+    $racing['groups'][0]['rows']
+), ['A:racing']);
+$check('records model filter racing time', (float) $racing['groups'][0]['rows'][0]['time'], 36.0);
+$noModel = flyResultsRecords($db, ['per' => 10, 'model' => '__none__']);
+$check('records model filter __none__ count', (int) $noModel['total'], 6);
+$noModelBad = 0;
+foreach ($noModel['groups'] as $g) {
+    foreach ($g['rows'] as $r) {
+        if ((string) ($r['model'] ?? '') !== '') $noModelBad++;
+    }
+}
+$check('records model filter __none__ rows blank', $noModelBad, 0);
+$insM = $db->prepare(
+    'INSERT INTO race_events (record_key, source, title, class_name, track, mode, model, format, rated, finished_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+);
+$insMRow = $db->prepare(
+    'INSERT INTO race_rows (event_id, user_id, name, name_norm, class_name, model, place, fin, time, prog, done, failed)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+);
+$insM->execute(['model-comp', 'comp', 'Модель', '', 'utt1', 'angle', 'hexa', 'heats', 0, $now - 50, $now - 50]);
+$mEvent = (int) $db->lastInsertId();
+$insMRow->execute([$mEvent, 10, 'E', flyResultsNameNorm('E'), '', 'hexa', 1, 30.0, 30.0, 100, 1, 0]);
+$insMRow->execute([$mEvent, 11, 'F', flyResultsNameNorm('F'), '', '', 2, 32.0, 32.0, 100, 1, 0]);
+$hexa = flyResultsRecords($db, ['per' => 10, 'model' => 'hexa', 'kind' => 'comp']);
+$check('records comp model hexa found', (int) $hexa['total'], 2);
+$check('records comp model hexa first', (float) $hexa['groups'][0]['rows'][0]['time'], 30.0);
+$check('records comp model inherits event', (string) $hexa['groups'][0]['rows'][1]['model'], 'hexa');
+$check('admin model filter', (int) flyResultsAdminQuery($db, ['model' => 'hexa'])['total'], 1);
+$check('admin model filter rows', count(flyResultsAdminQuery($db, ['model' => 'hexa'])['events'][0]['rows']), 2);
+
 if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");
     exit(1);
 }
-echo "\nOK: доска рекордов (слияние solo/comp, попытки, фильтры) работает.\n";
+echo "\nOK: доска рекордов (слияние solo/comp, попытки, фильтры, модель БПЛА) работает.\n";

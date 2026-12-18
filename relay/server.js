@@ -87,6 +87,7 @@ const DATA_DIR = process.env.FLY_DATA_DIR
 
 const MAPS = ['meadow', 'city', 'canyon', 'forest'];
 const MODES = ['angle', 'acro'];
+const DRONES = ['mini2', 'base', 'racing', 'hexa'];
 /* Гоночные трассы: стадионные UTT и лесная. ID общие с public/app.js. */
 const RACES = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village', 'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry', 'city17', 'ravenholm'];
 const MAX_OPTIONS = [2, 4, 6, 8];
@@ -294,6 +295,11 @@ function sanitizeResumeToken(v) {
 }
 function sanitizeMap(v) { return MAPS.includes(v) ? v : 'meadow'; }
 function sanitizeMode(v) { return MODES.includes(v) ? v : 'angle'; }
+function sanitizeDrone(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase();
+  return DRONES.includes(s) ? s : '';
+}
+function sanitizeCompDrone(v) { return sanitizeDrone(v) || 'mini2'; }
 function sanitizeRace(v) { return RACES.includes(v) ? v : ''; }
 function sanitizeStation(v) {
   const s = String(v == null ? '' : v).trim().toUpperCase();
@@ -376,6 +382,7 @@ function compStateSnapshot() {
       track: comp.track,
       tracks: compTrackPool(),
       mode: comp.mode,
+      model: sanitizeCompDrone(comp.model),
       format: comp.format || 'heats',
       roundCount: Number(comp.roundCount) || 0,
       rated: !!comp.rated,
@@ -626,6 +633,7 @@ function compRestoreState() {
     track: sanitizeRace(saved.track) || 'utt1',
     tracks: compSanitizeTracks(saved.tracks),
     mode: sanitizeMode(saved.mode),
+    model: sanitizeCompDrone(saved.model),
     format: sanitizeCompFormat(saved.format),
     roundCount: sanitizeCompRounds(saved.roundCount),
     rated: !!saved.rated,
@@ -748,6 +756,7 @@ function compRestoreState() {
     map: 'meadow',
     params: {
       mode: comp.mode,
+      model: sanitizeCompDrone(comp.model),
       director: true,
       competition: true,
       racersMax: COMP_MAX,
@@ -1648,6 +1657,7 @@ function compPublic(opts) {
     className: comp.className,
     track: comp.track,
     tracks: compTrackPool(),
+    model: sanitizeCompDrone(comp.model),
     mode: comp.mode,
     format: comp.format || 'heats',
     roundCount: Number(comp.roundCount) || 0,
@@ -2108,6 +2118,7 @@ function compCreate(adminClient, msg) {
     track,
     tracks,
     mode: sanitizeMode(msg.mode),
+    model: sanitizeCompDrone(msg.model),
     format,
     roundCount,
     rated: !!msg.rated,
@@ -2142,7 +2153,7 @@ function compCreate(adminClient, msg) {
   }
 
   const room = newRoom(adminClient, title, DIRECTOR_MAX, false, true);
-  room.params = { mode: 'angle', director: true, competition: true, racersMax: COMP_MAX, race: track };
+  room.params = { mode: 'angle', model: comp.model, director: true, competition: true, racersMax: COMP_MAX, race: track };
   room.title = title;
   room.started = false;
   room.max = COMP_ROOM_MAX;
@@ -2242,6 +2253,7 @@ function compStartHeat(adminClient) {
   comp.track = heatTrack;
   room.params.race = heatTrack;
   room.params.mode = comp.mode;
+  room.params.model = sanitizeCompDrone(comp.model);
   room.started = true;
 
   const ownerComp = comp;
@@ -3377,6 +3389,7 @@ function netResultRows(room, msg) {
       prog: Math.max(0, Math.min(1000, Number(r && r.prog) || 0)),
       done,
       failed: !done,
+      model: sanitizeDrone(r && r.model),
     });
   }
   const rows = racers.map((p) => {
@@ -3390,6 +3403,7 @@ function netResultRows(room, msg) {
       prog: 0,
       done: false,
       failed: true,
+      model: '',
     };
   });
   rows.sort((a, b) => {
@@ -3794,6 +3808,7 @@ wss.on('connection', (ws, req) => {
           name: client.name,
           track: msg.track,
           mode: msg.mode,
+          model: msg.model,
           time: msg.time,
           stars: msg.stars,
         });
@@ -3822,6 +3837,7 @@ wss.on('connection', (ws, req) => {
           fin,
           track: sanitizeRace(msg.track) || '',
           mode: msg.mode === 'acro' ? 'acro' : 'angle',
+          model: sanitizeDrone(msg.model),
           epoch: typeof msg.epoch === 'string' ? msg.epoch.slice(0, 80) : '',
         };
         for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);

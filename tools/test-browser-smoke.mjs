@@ -119,16 +119,20 @@ try {
     const boot = document.getElementById('lvName')?.textContent || '';
     if (!window.flyDebugCompBegin) return { ok:false, error:'debug hooks missing', boot };
     const c = { phase:'countdown', startsInMs:120, countdownMs:60, pickMs:60,
-      track:'utt1', mode:'angle', currentHeat:{ startToken:'browser-smoke' },
+      track:'utt1', mode:'angle', model:'racing',
+      currentHeat:{ startToken:'browser-smoke' },
       activeHeat:null, stationIds:['R109-01'] };
     window.flyDebugCompBegin(c, { station:'R109-01', sid:1 });
+    let cfgModel = -1;
+    try { cfgModel = Number((JSON.parse(localStorage.getItem('pioneer-web-fly-cfg') || '{}') || {}).model); } catch (_) {}
     return { ok:true, boot, phase:window.flyDebugRace.phase,
-      active:window.flyDebugRace.active, epoch:window.flyDebugRace.epoch };
+      active:window.flyDebugRace.active, epoch:window.flyDebugRace.epoch, cfgModel };
   } catch (e) { return { ok:false, error:String(e && (e.stack || e)) }; } })()`;
   const out = await cdpCall('Runtime.evaluate', { expression: expr, returnByValue: true });
   const value = out.result?.result?.value;
   console.log('browser=' + JSON.stringify(value));
   if (!value || !value.ok || !value.active || value.epoch !== 'browser-smoke'
+    || value.cfgModel !== 2
     || /Загрузка/.test(value.boot) || cdpState.exceptions.length) {
     if (cdpState.exceptions.length) {
       console.error('exceptions=' + JSON.stringify(cdpState.exceptions.map(

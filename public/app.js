@@ -361,19 +361,22 @@ function droneModelIndexById(id){
   if(!s) return -1;
   return DRONE_MODELS.findIndex(m => m && m.id === s);
 }
-/* Применить модель, переданную сервером/релеем (например, в соревновании). */
-function applyDroneModelId(id){
-  const idx = droneModelIndexById(id);
-  if(idx < 0 || (cfg.model|0) === idx) return false;
+/* Сборка на соревновании задаётся только соревнованием, а не локальными
+   настройками ПК: одинаковая модель и стандартное оборудование у всех. */
+function compApplyDrone(c){
+  const idx = droneModelIndexById(c && c.model);
+  if(idx < 0) return false;
+  const motor = 1, prop = 1, battery = 2;
+  if((cfg.model|0) === idx && (cfg.motor|0) === motor
+    && (cfg.prop|0) === prop && (cfg.battery|0) === battery) return false;
   cfg.model = idx;
+  cfg.motor = motor;
+  cfg.prop = prop;
+  cfg.battery = battery;
   saveCfg();
   updatePerf();
   rebuildDroneModel();
   return true;
-}
-function compApplyDrone(c){
-  if(!c || !c.model) return false;
-  return applyDroneModelId(c.model);
 }
 
 /* расчётные характеристики текущей сборки */
@@ -3160,8 +3163,7 @@ const compSetup = {
   title: '',
   track: 'utt1',
   tracks: new Set(),
-  model: Math.max(0, Math.min(DRONE_MODELS.length-1, cfg.model|0)),
-  modelTouched: false,
+  model: 0,            /* «Мини» по умолчанию: модель соревнования не берётся из локальных настроек */
   mode: 'angle',
   format: 'heats',
   rounds: 3,
@@ -3225,7 +3227,7 @@ function compModelIndex(v){
   const n = Number(v);
   if(Number.isFinite(n)) return Math.max(0, Math.min(DRONE_MODELS.length-1, Math.trunc(n)));
   const byId = droneModelIndexById(v);
-  return byId >= 0 ? byId : Math.max(0, Math.min(DRONE_MODELS.length-1, cfg.model|0));
+  return byId >= 0 ? byId : 0;
 }
 function compModelId(v){
   return DRONE_MODELS[compModelIndex(v)].id;
@@ -3243,7 +3245,6 @@ function compModelOptionsHtml(current){
     '<option value="' + i + '"' + (i === cur ? ' selected' : '') + '>' + escapeHtml(m.name) + '</option>').join('');
 }
 function compSetupInit(){
-  if(!compSetup.modelTouched) compSetup.model = Math.max(0, Math.min(DRONE_MODELS.length-1, cfg.model|0));
   if(!compSetup.key){
     /* Ключ из ссылки пульта NetcDrone (?admin=...) важнее сохранённого:
        релей запущен именно с этим ADMIN_KEY. */
@@ -3731,7 +3732,6 @@ function renderCompSetup(){
   const modelEl = document.getElementById('cpModel');
   if(modelEl) modelEl.addEventListener('change', ()=>{
     compSetup.model = compModelIndex(modelEl.value);
-    compSetup.modelTouched = true;
   });
   document.getElementById('cpAll').addEventListener('click', ()=>{
     for(const s of compSetupStudents()){

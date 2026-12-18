@@ -88,6 +88,9 @@ const DATA_DIR = process.env.FLY_DATA_DIR
 const MAPS = ['meadow', 'city', 'canyon', 'forest'];
 const MODES = ['angle', 'acro'];
 const DRONES = ['mini2', 'base', 'racing', 'hexa'];
+const MOTORS = ['0802', '2306', '2807'];
+const PROPS = ['2', '3', '5'];
+const BATTERIES = ['2s', '3s', '4s', '6s'];
 /* Гоночные трассы: стадионные UTT и лесная. ID общие с public/app.js. */
 const RACES = ['utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village', 'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry', 'city17', 'ravenholm'];
 const MAX_OPTIONS = [2, 4, 6, 8];
@@ -295,11 +298,18 @@ function sanitizeResumeToken(v) {
 }
 function sanitizeMap(v) { return MAPS.includes(v) ? v : 'meadow'; }
 function sanitizeMode(v) { return MODES.includes(v) ? v : 'angle'; }
-function sanitizeDrone(v) {
+function sanitizeChoice(list, v) {
   const s = String(v == null ? '' : v).trim().toLowerCase();
-  return DRONES.includes(s) ? s : '';
+  return list.includes(s) ? s : '';
 }
+function sanitizeDrone(v) { return sanitizeChoice(DRONES, v); }
+function sanitizeMotor(v) { return sanitizeChoice(MOTORS, v); }
+function sanitizeProp(v) { return sanitizeChoice(PROPS, v); }
+function sanitizeBattery(v) { return sanitizeChoice(BATTERIES, v); }
 function sanitizeCompDrone(v) { return sanitizeDrone(v) || 'mini2'; }
+function sanitizeCompMotor(v) { return sanitizeMotor(v) || '2306'; }
+function sanitizeCompProp(v) { return sanitizeProp(v) || '3'; }
+function sanitizeCompBattery(v) { return sanitizeBattery(v) || '4s'; }
 function sanitizeRace(v) { return RACES.includes(v) ? v : ''; }
 function sanitizeStation(v) {
   const s = String(v == null ? '' : v).trim().toUpperCase();
@@ -383,6 +393,9 @@ function compStateSnapshot() {
       tracks: compTrackPool(),
       mode: comp.mode,
       model: sanitizeCompDrone(comp.model),
+      motor: sanitizeCompMotor(comp.motor),
+      prop: sanitizeCompProp(comp.prop),
+      battery: sanitizeCompBattery(comp.battery),
       format: comp.format || 'heats',
       roundCount: Number(comp.roundCount) || 0,
       rated: !!comp.rated,
@@ -634,6 +647,9 @@ function compRestoreState() {
     tracks: compSanitizeTracks(saved.tracks),
     mode: sanitizeMode(saved.mode),
     model: sanitizeCompDrone(saved.model),
+    motor: sanitizeCompMotor(saved.motor),
+    prop: sanitizeCompProp(saved.prop),
+    battery: sanitizeCompBattery(saved.battery),
     format: sanitizeCompFormat(saved.format),
     roundCount: sanitizeCompRounds(saved.roundCount),
     rated: !!saved.rated,
@@ -757,6 +773,9 @@ function compRestoreState() {
     params: {
       mode: comp.mode,
       model: sanitizeCompDrone(comp.model),
+      motor: sanitizeCompMotor(comp.motor),
+      prop: sanitizeCompProp(comp.prop),
+      battery: sanitizeCompBattery(comp.battery),
       director: true,
       competition: true,
       racersMax: COMP_MAX,
@@ -1658,6 +1677,9 @@ function compPublic(opts) {
     track: comp.track,
     tracks: compTrackPool(),
     model: sanitizeCompDrone(comp.model),
+    motor: sanitizeCompMotor(comp.motor),
+    prop: sanitizeCompProp(comp.prop),
+    battery: sanitizeCompBattery(comp.battery),
     mode: comp.mode,
     format: comp.format || 'heats',
     roundCount: Number(comp.roundCount) || 0,
@@ -2119,6 +2141,9 @@ function compCreate(adminClient, msg) {
     tracks,
     mode: sanitizeMode(msg.mode),
     model: sanitizeCompDrone(msg.model),
+    motor: sanitizeCompMotor(msg.motor),
+    prop: sanitizeCompProp(msg.prop),
+    battery: sanitizeCompBattery(msg.battery),
     format,
     roundCount,
     rated: !!msg.rated,
@@ -2153,7 +2178,17 @@ function compCreate(adminClient, msg) {
   }
 
   const room = newRoom(adminClient, title, DIRECTOR_MAX, false, true);
-  room.params = { mode: 'angle', model: comp.model, director: true, competition: true, racersMax: COMP_MAX, race: track };
+  room.params = {
+    mode: 'angle',
+    model: comp.model,
+    motor: comp.motor,
+    prop: comp.prop,
+    battery: comp.battery,
+    director: true,
+    competition: true,
+    racersMax: COMP_MAX,
+    race: track,
+  };
   room.title = title;
   room.started = false;
   room.max = COMP_ROOM_MAX;
@@ -2254,6 +2289,9 @@ function compStartHeat(adminClient) {
   room.params.race = heatTrack;
   room.params.mode = comp.mode;
   room.params.model = sanitizeCompDrone(comp.model);
+  room.params.motor = sanitizeCompMotor(comp.motor);
+  room.params.prop = sanitizeCompProp(comp.prop);
+  room.params.battery = sanitizeCompBattery(comp.battery);
   room.started = true;
 
   const ownerComp = comp;
@@ -3390,6 +3428,9 @@ function netResultRows(room, msg) {
       done,
       failed: !done,
       model: sanitizeDrone(r && r.model),
+      motor: sanitizeMotor(r && r.motor),
+      prop: sanitizeProp(r && r.prop),
+      battery: sanitizeBattery(r && r.battery),
     });
   }
   const rows = racers.map((p) => {
@@ -3404,6 +3445,9 @@ function netResultRows(room, msg) {
       done: false,
       failed: true,
       model: '',
+      motor: '',
+      prop: '',
+      battery: '',
     };
   });
   rows.sort((a, b) => {
@@ -3809,6 +3853,9 @@ wss.on('connection', (ws, req) => {
           track: msg.track,
           mode: msg.mode,
           model: msg.model,
+          motor: msg.motor,
+          prop: msg.prop,
+          battery: msg.battery,
           time: msg.time,
           stars: msg.stars,
         });
@@ -3838,6 +3885,9 @@ wss.on('connection', (ws, req) => {
           track: sanitizeRace(msg.track) || '',
           mode: msg.mode === 'acro' ? 'acro' : 'angle',
           model: sanitizeDrone(msg.model),
+          motor: sanitizeMotor(msg.motor),
+          prop: sanitizeProp(msg.prop),
+          battery: sanitizeBattery(msg.battery),
           epoch: typeof msg.epoch === 'string' ? msg.epoch.slice(0, 80) : '',
         };
         for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);

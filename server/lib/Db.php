@@ -59,7 +59,7 @@ class FlyDb
                        иначе оба делают ALTER TABLE, и второй падает с «duplicate
                        column name» (необработанный 500). Внутри immediateTxn второй
                        прочитает уже поднятую user_version и пропустит миграции. */
-                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 10) {
+                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 11) {
                         self::immediateTxn($pdo, static function (PDO $db): void {
                             self::migrate($db);
                         });
@@ -160,6 +160,10 @@ class FlyDb
         if ($version < 10) {
             self::migrateV10($db);
             $db->exec('PRAGMA user_version = 10');
+        }
+        if ($version < 11) {
+            self::migrateV11($db);
+            $db->exec('PRAGMA user_version = 11');
         }
     }
 
@@ -526,6 +530,74 @@ class FlyDb
             $db->exec('DROP TABLE solo_records_v9');
             $db->exec(
                 'CREATE INDEX IF NOT EXISTS idx_solo_records_track ON solo_records(track, mode, model, time)'
+            );
+            $db->exec(
+                'CREATE INDEX IF NOT EXISTS idx_solo_records_class ON solo_records(class_name)'
+            );
+        }
+    }
+
+    /**
+     * Миграция v11: все параметры сборки БПЛА (моторы, винты, аккумулятор)
+     * в результатах и рекордах — рядом с model.
+     *
+     * solo_records получает motor/prop/battery и уникальность по полной
+     * сборке, чтобы рекорды разных конфигураций одного дрона не затирали
+     * друг друга.
+     */
+    private static function migrateV11(PDO $db): void
+    {
+        $hasColumn = static function (PDO $db, string $table, string $column): bool {
+            foreach ($db->query("PRAGMA table_info({$table})") as $row) {
+                if ((string) $row['name'] === $column) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        foreach (['race_events', 'race_rows'] as $table) {
+            foreach (['motor', 'prop', 'battery'] as $column) {
+                if (!$hasColumn($db, $table, $column)) {
+                    $db->exec("ALTER TABLE {$table} ADD COLUMN {$column} TEXT NOT NULL DEFAULT ''");
+                }
+            }
+        }
+        if (!$hasColumn($db, 'solo_records', 'motor')) {
+            $db->exec('DROP TABLE IF EXISTS solo_records_v10');
+            $db->exec('ALTER TABLE solo_records RENAME TO solo_records_v10');
+            $db->exec("
+                CREATE TABLE solo_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    name TEXT NOT NULL DEFAULT '',
+                    name_norm TEXT NOT NULL DEFAULT '',
+                    class_name TEXT NOT NULL DEFAULT '',
+                    track TEXT NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'angle',
+                    model TEXT NOT NULL DEFAULT '',
+                    motor TEXT NOT NULL DEFAULT '',
+                    prop TEXT NOT NULL DEFAULT '',
+                    battery TEXT NOT NULL DEFAULT '',
+                    time REAL NOT NULL,
+                    stars INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 1,
+                    best_at INTEGER NOT NULL DEFAULT 0,
+                    last_at INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(user_id, track, mode, model, motor, prop, battery)
+                );
+            ");
+            $db->exec("
+                INSERT INTO solo_records
+                    (id, user_id, name, name_norm, class_name, track, mode,
+                     model, motor, prop, battery, time, stars, attempts, best_at, last_at)
+                SELECT id, user_id, name, name_norm, class_name, track, mode,
+                       model, '', '', '', time, stars, attempts, best_at, last_at
+                FROM solo_records_v10;
+            ");
+            $db->exec('DROP TABLE solo_records_v10');
+            $db->exec(
+                'CREATE INDEX IF NOT EXISTS idx_solo_records_track
+                    ON solo_records(track, mode, model, motor, prop, battery, time)'
             );
             $db->exec(
                 'CREATE INDEX IF NOT EXISTS idx_solo_records_class ON solo_records(class_name)'

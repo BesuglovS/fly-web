@@ -175,7 +175,7 @@ $raw = null;
 
 $resetDb();
 $db = FlyDb::getInstance();
-$check('v6: user_version -> 10', (int) $db->query('PRAGMA user_version')->fetchColumn(), 10);
+$check('v6: user_version -> 11', (int) $db->query('PRAGMA user_version')->fetchColumn(), 11);
 $check('v6: contradiction cleaned', (int) $db->query(
     "SELECT r.failed FROM race_rows r JOIN race_events e ON e.id = r.event_id
      WHERE e.record_key = 'legacy:2' AND r.user_id = {$uidA}"
@@ -241,6 +241,24 @@ $check('v10: solo racing best saved', round((float) $db->query(
 $check('v10: solo legacy row preserved', round((float) $db->query(
     "SELECT time FROM solo_records WHERE user_id = {$uidA} AND track = 'utt1' AND mode = 'angle' AND model = ''"
 )->fetchColumn(), 2), 40.0);
+$eventCols = $db->query('PRAGMA table_info(race_events)')->fetchAll(PDO::FETCH_COLUMN, 1);
+$rowCols = $db->query('PRAGMA table_info(race_rows)')->fetchAll(PDO::FETCH_COLUMN, 1);
+$check('v11: race_events build columns', array_values(array_intersect(['motor', 'prop', 'battery'], $eventCols)), ['motor', 'prop', 'battery']);
+$check('v11: race_rows build columns', array_values(array_intersect(['motor', 'prop', 'battery'], $rowCols)), ['motor', 'prop', 'battery']);
+$check('v11: old solo build empty', implode('/', [
+    (string) $db->query("SELECT motor FROM solo_records WHERE user_id = {$uidA} AND model = ''")->fetchColumn(),
+    (string) $db->query("SELECT prop FROM solo_records WHERE user_id = {$uidA} AND model = ''")->fetchColumn(),
+    (string) $db->query("SELECT battery FROM solo_records WHERE user_id = {$uidA} AND model = ''")->fetchColumn(),
+]), '//');
+flyResultsSoloUpsert($db, $uidA, 'Иван', '', 'utt1', 'angle', 38.0, 3, $now, 'racing', '2807', '5', '6s');
+$check('v11: solo build separate from blank equip', (int) $db->query(
+    "SELECT COUNT(*) FROM solo_records WHERE user_id = {$uidA} AND track = 'utt1' AND mode = 'angle' AND model = 'racing'"
+)->fetchColumn(), 2);
+$check('v11: solo full build saved', implode('/', [
+    (string) $db->query("SELECT motor FROM solo_records WHERE user_id = {$uidA} AND model = 'racing' AND time = 38.0")->fetchColumn(),
+    (string) $db->query("SELECT prop FROM solo_records WHERE user_id = {$uidA} AND model = 'racing' AND time = 38.0")->fetchColumn(),
+    (string) $db->query("SELECT battery FROM solo_records WHERE user_id = {$uidA} AND model = 'racing' AND time = 38.0")->fetchColumn(),
+]), '2807/5/6s');
 
 /* ── 2. v8 → v9: finishes бэкфиллится, рейтинги не пересчитываются ──── */
 $tmp2 = $tmp . '-v8';
@@ -257,7 +275,7 @@ $raw = null;
 
 $resetDb();
 $db2 = FlyDb::getInstance();
-$check('v8: user_version -> 10', (int) $db2->query('PRAGMA user_version')->fetchColumn(), 10);
+$check('v8: user_version -> 11', (int) $db2->query('PRAGMA user_version')->fetchColumn(), 11);
 $rA2 = $db2->query('SELECT * FROM ratings WHERE user_id = ' . $uidA)->fetch();
 $rB2 = $db2->query('SELECT * FROM ratings WHERE user_id = ' . $uidB)->fetch();
 $check('v8: A finishes backfilled', (int) $rA2['finishes'], 2);
@@ -281,5 +299,5 @@ if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");
     exit(1);
 }
-echo "\nOK: миграции v6→v9 пересчитывают/бэкфиллят рейтинг, чистят done/failed,"
-    . " заполняют name_norm и не трогают рейтинг на поздней схеме.\n";
+echo "\nOK: миграции v6→v11 пересчитывают/бэкфиллят рейтинг, чистят done/failed,"
+    . " заполняют name_norm и параметры сборки, не трогают рейтинг на поздней схеме.\n";

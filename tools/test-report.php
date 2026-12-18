@@ -60,8 +60,10 @@ $makeRoom = static function (PDO $db, array $params, int $now, string $title = '
     return $roomId;
 };
 $rows = static fn(float $a = 45.0, float $b = 50.0): array => [
-    ['user_id' => 101, 'name' => 'A', 'done' => true, 'failed' => false, 'fin' => $a, 'time' => $a, 'prog' => 40, 'model' => 'racing'],
-    ['user_id' => 102, 'name' => 'B', 'done' => true, 'failed' => false, 'fin' => $b, 'time' => $b, 'prog' => 40, 'model' => 'racing'],
+    ['user_id' => 101, 'name' => 'A', 'done' => true, 'failed' => false, 'fin' => $a, 'time' => $a, 'prog' => 40,
+        'model' => 'racing', 'motor' => '2807', 'prop' => '5', 'battery' => '6s'],
+    ['user_id' => 102, 'name' => 'B', 'done' => true, 'failed' => false, 'fin' => $b, 'time' => $b, 'prog' => 40,
+        'model' => 'racing', 'motor' => '2807', 'prop' => '5', 'battery' => '6s'],
 ];
 $report = static function (array $body) use ($db, $noClasses): array {
     return flyReportSubmit($db, 101, $body, $noClasses);
@@ -90,10 +92,20 @@ $check('rated: lastReportAt saved', (int) ($params['lastReportAt'] ?? 0) > 0, tr
 $check('rated: event model saved',
     (string) $db->query("SELECT model FROM race_events WHERE record_key = 'net:{$ratedRoom}:k1'")->fetchColumn(),
     'racing');
+$check('rated: event build saved',
+    (string) $db->query(
+        "SELECT motor || '/' || prop || '/' || battery FROM race_events WHERE record_key = 'net:{$ratedRoom}:k1'"
+    )->fetchColumn(),
+    '2807/5/6s');
 $check('rated: row model saved',
     (string) $db->query("SELECT DISTINCT r.model FROM race_rows r JOIN race_events e ON e.id = r.event_id
                          WHERE e.record_key = 'net:{$ratedRoom}:k1'")->fetchColumn(),
     'racing');
+$check('rated: row build saved',
+    (string) $db->query("SELECT DISTINCT r.motor || '/' || r.prop || '/' || r.battery FROM race_rows r
+                         JOIN race_events e ON e.id = r.event_id
+                         WHERE e.record_key = 'net:{$ratedRoom}:k1'")->fetchColumn(),
+    '2807/5/6s');
 
 /* ── 2. Параллельные отчёты в новую рейтинговую комнату ─────────────── */
 $parRoom = $makeRoom($db, ['mode' => 'angle', 'race' => 'utt1', 'rated' => 1], $now, 'Параллель');

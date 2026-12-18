@@ -332,6 +332,8 @@ const BATTERY_OPTS = [
 /* --- пользовательская сборка (localStorage) --- */
 const CFG_KEY = 'pioneer-web-fly-cfg';
 const DEFAULT_CFG = { model:0, motor:1, prop:1, battery:2, map:'meadow' };
+/* Единая сборка для всех участников соревнования (не из локальных настроек). */
+const COMP_STANDARD_EQUIP = { motor:'2306', prop:'3', battery:'4s' };
 function loadCfg(){
   try{
     const raw = localStorage.getItem(CFG_KEY);
@@ -352,9 +354,28 @@ function model(){
   const idx = Math.max(0, Math.min(DRONE_MODELS.length-1, cfg.model|0));
   return DRONE_MODELS[idx] || DRONE_MODELS[0];
 }
-function droneModelId(){
+function droneOptId(list, idx, fallback){
+  const i = Number.isFinite(Number(idx)) ? Math.trunc(Number(idx)) : fallback;
+  const opt = list[Math.max(0, Math.min(list.length-1, i))] || list[fallback] || list[0];
+  return (opt && opt.id) || '';
+}
+function droneOptIndexById(list, id, fallback){
+  const s = String(id == null ? '' : id).trim();
+  const i = list.findIndex(o => o && o.id === s);
+  return i >= 0 ? i : fallback;
+}
+/* Все параметры текущей сборки в стабильных ID (для результатов/рекордов). */
+function droneBuild(){
   const m = model();
-  return (m && m.id) || DRONE_MODELS[0].id;
+  return {
+    model: (m && m.id) || DRONE_MODELS[0].id,
+    motor: droneOptId(MOTOR_OPTS, cfg.motor, 1),
+    prop: droneOptId(PROP_OPTS, cfg.prop, 1),
+    battery: droneOptId(BATTERY_OPTS, cfg.battery, 2),
+  };
+}
+function droneModelId(){
+  return droneBuild().model;
 }
 function droneModelIndexById(id){
   const s = String(id == null ? '' : id).trim();
@@ -362,17 +383,19 @@ function droneModelIndexById(id){
   return DRONE_MODELS.findIndex(m => m && m.id === s);
 }
 /* Сборка на соревновании задаётся только соревнованием, а не локальными
-   настройками ПК: одинаковая модель и стандартное оборудование у всех. */
+   настройками ПК: одинаковая модель и оборудование у всех. */
 function compApplyDrone(c){
   const idx = droneModelIndexById(c && c.model);
   if(idx < 0) return false;
-  const motor = 1, prop = 1, battery = 2;
-  if((cfg.model|0) === idx && (cfg.motor|0) === motor
-    && (cfg.prop|0) === prop && (cfg.battery|0) === battery) return false;
+  const motorIdx = droneOptIndexById(MOTOR_OPTS, c.motor, droneOptIndexById(MOTOR_OPTS, COMP_STANDARD_EQUIP.motor, 1));
+  const propIdx = droneOptIndexById(PROP_OPTS, c.prop, droneOptIndexById(PROP_OPTS, COMP_STANDARD_EQUIP.prop, 1));
+  const batteryIdx = droneOptIndexById(BATTERY_OPTS, c.battery, droneOptIndexById(BATTERY_OPTS, COMP_STANDARD_EQUIP.battery, 2));
+  if((cfg.model|0) === idx && (cfg.motor|0) === motorIdx
+    && (cfg.prop|0) === propIdx && (cfg.battery|0) === batteryIdx) return false;
   cfg.model = idx;
-  cfg.motor = motor;
-  cfg.prop = prop;
-  cfg.battery = battery;
+  cfg.motor = motorIdx;
+  cfg.prop = propIdx;
+  cfg.battery = batteryIdx;
   saveCfg();
   updatePerf();
   rebuildDroneModel();
@@ -3235,6 +3258,13 @@ function compModelId(v){
 function compModelName(v){
   return droneNameById(v) || DRONE_MODELS[compModelIndex(v)].name;
 }
+function compDroneLabel(c){
+  const parts = [compModelName(c && c.model)];
+  if(c && c.motor) parts.push(String(c.motor));
+  if(c && c.prop) parts.push(String(c.prop) + '″');
+  if(c && c.battery) parts.push(String(c.battery).toUpperCase());
+  return parts.join(' · ');
+}
 function droneNameById(id){
   const idx = droneModelIndexById(id);
   return idx >= 0 ? DRONE_MODELS[idx].name : '';
@@ -3927,6 +3957,9 @@ function compCreateFromSite(){
     track: tracks[0] || compSetup.track,
     tracks: tracks,
     model: compModelId(compSetup.model),
+    motor: COMP_STANDARD_EQUIP.motor,
+    prop: COMP_STANDARD_EQUIP.prop,
+    battery: COMP_STANDARD_EQUIP.battery,
     mode: compSetup.mode === 'acro' ? 'acro' : 'angle',
     format: compSetup.format || 'heats',
     rounds: Math.max(1, Math.min(8, Number(compSetup.rounds) || 3)),
@@ -5123,6 +5156,9 @@ function netRaceHandle(fromId, m){
         track: String(m.track || ''),
         mode: String(m.mode || ''),
         model: String(m.model || ''),
+        motor: String(m.motor || ''),
+        prop: String(m.prop || ''),
+        battery: String(m.battery || ''),
       });
       updateRaceBoard();
     }
@@ -5182,6 +5218,9 @@ function netRaceHandle(fromId, m){
       track: String(m.track || ''),
       mode: String(m.mode || ''),
       model: String(m.model || ''),
+      motor: String(m.motor || ''),
+      prop: String(m.prop || ''),
+      battery: String(m.battery || ''),
     });
     updateRaceBoard();
     if(netRace.phase === 'done') renderRaceResult();
@@ -5202,6 +5241,7 @@ function netRaceSendState(force){
   const done = ended && !failed;
   const time = levelState ? raceElapsedTime() : 0;
   const lv = LEVELS[currentLevelIndex] || {};
+  const build = droneBuild();
   const rec = {
     name: netRoom.selfName,
     prog: levelState ? levelState.progress : 0,
@@ -5212,7 +5252,10 @@ function netRaceSendState(force){
     epoch: netRace.epoch,
     track: lv.raceId || '',
     mode: flightMode,
-    model: droneModelId(),
+    model: build.model,
+    motor: build.motor,
+    prop: build.prop,
+    battery: build.battery,
   };
   netRace.results.set(netRoom.selfId, rec);
   netBroadcast(Object.assign({ t:'race' }, rec));
@@ -5281,6 +5324,9 @@ function netTryReportRace(force){
       track: String(r.track || ''),
       mode: String(r.mode || ''),
       model: String(r.model || ''),
+      motor: String(r.motor || ''),
+      prop: String(r.prop || ''),
+      battery: String(r.battery || ''),
     });
   }
   rows.sort((a, b) => {
@@ -5340,7 +5386,8 @@ function tournamentCurrentRows(force){
     const r = netRace.results.get(p.id);
     if(!r){
       return { user_id: p.id, name: p.name, place: 0, fin: null, time: 0, prog: 0,
-        done: false, failed: !!force, track: '', mode: '', model: '' };
+        done: false, failed: !!force, track: '', mode: '',
+        model: '', motor: '', prop: '', battery: '' };
     }
     return {
       user_id: p.id,
@@ -5354,6 +5401,9 @@ function tournamentCurrentRows(force){
       track: String(r.track || ''),
       mode: String(r.mode || ''),
       model: String(r.model || ''),
+      motor: String(r.motor || ''),
+      prop: String(r.prop || ''),
+      battery: String(r.battery || ''),
     };
   });
   rows.sort((a, b) => {
@@ -7349,7 +7399,7 @@ function compAdminRender(c, self){
   compPrepEl.innerHTML = '<div class="cp-card">' +
     '<div class="cp-head"><div><div class="cp-kicker">СОРЕВНОВАНИЕ' + (viewOnly ? ' · НАБЛЮДАТЕЛЬ' : '') + '</div>' +
       '<h2>' + escapeHtml(c.title || 'Турнир') + '</h2>' +
-      '<div class="cp-sub">' + escapeHtml(c.className || 'Класс') + ' · ' + escapeHtml(compFormatName(c.format)) + ' · ' + escapeHtml(compTracksLabel(c)) + ' · ' + escapeHtml(compModeName(c.mode)) + ' · БПЛА: ' + escapeHtml(compModelName(c.model)) + ' · ' + phaseLabel + '</div></div>' +
+      '<div class="cp-sub">' + escapeHtml(c.className || 'Класс') + ' · ' + escapeHtml(compFormatName(c.format)) + ' · ' + escapeHtml(compTracksLabel(c)) + ' · ' + escapeHtml(compModeName(c.mode)) + ' · БПЛА: ' + escapeHtml(compDroneLabel(c)) + ' · ' + phaseLabel + '</div></div>' +
       (inRace ? '<button type="button" class="cp-x" data-comp="board" title="Свернуть доску">✕</button>' : '') + '</div>' +
     (compNotice ? '<div class="cp-note ' + (compNoticeOk ? 'ok' : 'err') + '">' + escapeHtml(compNotice) + '</div>' : '') +
     body +
@@ -15675,21 +15725,29 @@ function submitSoloRecord(lv, time, stars){
       setSoloNote('Релей не подключён: результат не сохранён.', 'warn');
       return;
     }
+    const build = droneBuild();
     relaySend({
       t: 'solo_result',
       track: lv.raceId,
       mode: flightMode,
-      model: droneModelId(),
+      model: build.model,
+      motor: build.motor,
+      prop: build.prop,
+      battery: build.battery,
       time: Math.round(time * 100) / 100,
       stars: stars,
     });
     setSoloNote('Результат отправлен на локальную доску рекордов релея.', 'good');
     return;
   }
+  const build = droneBuild();
   const body = JSON.stringify({
     track: lv.raceId,
     mode: flightMode,
-    model: droneModelId(),
+    model: build.model,
+    motor: build.motor,
+    prop: build.prop,
+    battery: build.battery,
     time: Math.round(time * 100) / 100,
     stars: stars,
   });

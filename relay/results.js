@@ -28,10 +28,17 @@ const RECORD_TRACKS = [
   'city17', 'ravenholm',
 ];
 const RECORD_DRONES = ['mini2', 'base', 'racing', 'hexa'];
-function sanitizeDrone(v) {
+const RECORD_MOTORS = ['0802', '2306', '2807'];
+const RECORD_PROPS = ['2', '3', '5'];
+const RECORD_BATTERIES = ['2s', '3s', '4s', '6s'];
+function sanitizeChoice(list, v) {
   const s = String(v == null ? '' : v).trim().toLowerCase();
-  return RECORD_DRONES.includes(s) ? s : '';
+  return list.includes(s) ? s : '';
 }
+function sanitizeDrone(v) { return sanitizeChoice(RECORD_DRONES, v); }
+function sanitizeMotor(v) { return sanitizeChoice(RECORD_MOTORS, v); }
+function sanitizeProp(v) { return sanitizeChoice(RECORD_PROPS, v); }
+function sanitizeBattery(v) { return sanitizeChoice(RECORD_BATTERIES, v); }
 const KIND_PRIORITY = { rated: 3, training: 2, solo: 1 };
 const SYNC_INTERVAL_MS = 30000;
 const SYNC_BATCH = 25;
@@ -177,10 +184,22 @@ function validEvent(e) {
 
 function normalizeEvent(e) {
   const rawRows = Array.isArray(e.rows) ? e.rows.slice(0, 64) : [];
-  const rowModels = rawRows.map((r) => sanitizeDrone(r && r.model));
-  const uniq = new Set(rowModels.filter(Boolean));
-  let model = sanitizeDrone(e.model);
-  if (!model && uniq.size === 1) model = [...uniq][0];
+  const sanitizers = {
+    model: sanitizeDrone,
+    motor: sanitizeMotor,
+    prop: sanitizeProp,
+    battery: sanitizeBattery,
+  };
+  const eventBuild = {};
+  const rowBuild = {};
+  for (const [field, sanitize] of Object.entries(sanitizers)) {
+    const vals = rawRows.map((r) => sanitize(r && r[field]));
+    const uniq = new Set(vals.filter(Boolean));
+    let value = sanitize(e[field]);
+    if (!value && uniq.size === 1) value = [...uniq][0];
+    eventBuild[field] = value;
+    rowBuild[field] = vals.map((v) => v || value);
+  }
   return {
     key: String(e.key).slice(0, 160),
     source: String(e.source || 'comp').slice(0, 20),
@@ -191,7 +210,10 @@ function normalizeEvent(e) {
     className: String(e.className || '').slice(0, 60),
     track: String(e.track || '').slice(0, 20),
     mode: e.mode === 'acro' ? 'acro' : 'angle',
-    model,
+    model: eventBuild.model,
+    motor: eventBuild.motor,
+    prop: eventBuild.prop,
+    battery: eventBuild.battery,
     format: ['heats', 'olympic', 'points', 'race'].includes(e.format) ? e.format : 'heats',
     rated: !!e.rated,
     unverified: !!e.unverified,
@@ -212,7 +234,10 @@ function normalizeEvent(e) {
       failed: !!(r && r.failed),
       dns: !!(r && r.dns),
       points: Number(r && r.points) || 0,
-      model: rowModels[i] || model,
+      model: rowBuild.model[i],
+      motor: rowBuild.motor[i],
+      prop: rowBuild.prop[i],
+      battery: rowBuild.battery[i],
     })),
   };
 }
@@ -260,8 +285,11 @@ function saveRatingsSnapshot() {
   });
 }
 
-function soloKey(name, track, mode, model) {
-  return String(name).trim().toLowerCase() + '|' + track + '|' + mode + '|' + sanitizeDrone(model);
+function soloKey(name, track, mode, model, motor, prop, battery) {
+  return [
+    String(name).trim().toLowerCase(), track, mode,
+    sanitizeDrone(model), sanitizeMotor(motor), sanitizeProp(prop), sanitizeBattery(battery),
+  ].join('|');
 }
 
 function saveSolo() {
@@ -306,6 +334,9 @@ function archiveSoloResult(data) {
   const track = String(data.track || '');
   const mode = data.mode === 'acro' ? 'acro' : 'angle';
   const model = sanitizeDrone(data.model);
+  const motor = sanitizeMotor(data.motor);
+  const prop = sanitizeProp(data.prop);
+  const battery = sanitizeBattery(data.battery);
   const time = Number(data.time);
   const lim = RACE_LIMITS[track];
   if (!name || !RECORD_TRACKS.includes(track) || !lim) return false;
@@ -313,7 +344,7 @@ function archiveSoloResult(data) {
   /* Время вдвое быстрее норматива трёх звёзд недостижимо: отсекает подделку
      запроса (на релее личность — просто имя). Звёзды считаем сами. */
   if (time < raceMinTime(track)) return false;
-  const key = soloKey(name, track, mode, model);
+  const key = soloKey(name, track, mode, model, motor, prop, battery);
   const now = Date.now();
   const rec = state.solo.get(key) || {
     name,
@@ -321,6 +352,9 @@ function archiveSoloResult(data) {
     track,
     mode,
     model,
+    motor,
+    prop,
+    battery,
     time,
     stars: starsForTime(track, time),
     attempts: 0,
@@ -507,6 +541,9 @@ function makeEvent(comp, heat, opts) {
     track: heat.track || comp.track,
     mode: comp.mode,
     model: sanitizeDrone(comp.model) || 'mini2',
+    motor: sanitizeMotor(comp.motor) || '2306',
+    prop: sanitizeProp(comp.prop) || '3',
+    battery: sanitizeBattery(comp.battery) || '4s',
     format: comp.format,
     rated: shouldRate({ rated: comp.rated, rows }, reason),
     heatId: heat.id,
@@ -638,6 +675,9 @@ function archiveNetEvent(data) {
     dns: !!(r && r.dns),
     points: 0,
     model: sanitizeDrone(r && r.model),
+    motor: sanitizeMotor(r && r.motor),
+    prop: sanitizeProp(r && r.prop),
+    battery: sanitizeBattery(r && r.battery),
   })).filter((r) => r.name || r.user_id);
   /* Время финиша проверяем теми же нормативами, что и solo: иначе хост
      комнаты мог прислать 0.1 с и возглавить локальную доску рекордов. */
@@ -661,6 +701,9 @@ function archiveNetEvent(data) {
     track,
     mode: data.mode === 'acro' ? 'acro' : 'angle',
     model: sanitizeDrone(data.model),
+    motor: sanitizeMotor(data.motor),
+    prop: sanitizeProp(data.prop),
+    battery: sanitizeBattery(data.battery),
     format: 'race',
     unverified: true,
     rated: false,
@@ -726,6 +769,9 @@ function archiveInterrupted(comp, reason) {
       track: heat.track || comp.track,
       mode: comp.mode,
       model: sanitizeDrone(comp.model) || 'mini2',
+      motor: sanitizeMotor(comp.motor) || '2306',
+      prop: sanitizeProp(comp.prop) || '3',
+      battery: sanitizeBattery(comp.battery) || '4s',
       format: comp.format,
       rated: false,
       heatId: heat.id,
@@ -885,12 +931,18 @@ function initResults(opts) {
     if (!rec || !rec.name || !RECORD_TRACKS.includes(rec.track)) continue;
     const mode = rec.mode === 'acro' ? 'acro' : 'angle';
     const model = sanitizeDrone(rec.model);
-    state.solo.set(soloKey(rec.name, rec.track, mode, model), {
+    const motor = sanitizeMotor(rec.motor);
+    const prop = sanitizeProp(rec.prop);
+    const battery = sanitizeBattery(rec.battery);
+    state.solo.set(soloKey(rec.name, rec.track, mode, model, motor, prop, battery), {
       name: String(rec.name).slice(0, 60),
       class_name: String(rec.class_name || '').slice(0, 60),
       track: rec.track,
       mode,
       model,
+      motor,
+      prop,
+      battery,
       time: Number(rec.time) || 0,
       stars: Math.max(0, Math.min(3, Number(rec.stars) || 0)),
       attempts: Math.max(1, Number(rec.attempts) || 1),
@@ -1003,6 +1055,9 @@ function records(urlObj) {
         const name = String(row.name || '');
         if (q && !name.toLowerCase().includes(q)) continue;
         const rowModel = String(row.model || event.model || '');
+        const rowMotor = String(row.motor || event.motor || '');
+        const rowProp = String(row.prop || event.prop || '');
+        const rowBattery = String(row.battery || event.battery || '');
         if (model === '__none__') {
           if (rowModel) continue;
         } else if (model && rowModel !== model) {
@@ -1017,6 +1072,9 @@ function records(urlObj) {
           track: event.track,
           mode: event.mode || 'angle',
           model: rowModel,
+          motor: rowMotor,
+          prop: rowProp,
+          battery: rowBattery,
           time,
           stars: 0,
           ts,
@@ -1038,6 +1096,9 @@ function records(urlObj) {
       }
       if (q && !String(rec.name).toLowerCase().includes(q)) continue;
       const recModel = String(rec.model || '');
+      const recMotor = String(rec.motor || '');
+      const recProp = String(rec.prop || '');
+      const recBattery = String(rec.battery || '');
       if (model === '__none__') {
         if (recModel) continue;
       } else if (model && recModel !== model) {
@@ -1058,6 +1119,9 @@ function records(urlObj) {
         track: rec.track,
         mode: rec.mode,
         model: recModel,
+        motor: recMotor,
+        prop: recProp,
+        battery: recBattery,
         time,
         stars: Math.max(0, Math.min(3, Number(rec.stars) || 0)),
         ts,
@@ -1113,6 +1177,9 @@ function records(urlObj) {
       tracks: RECORD_TRACKS,
       modes: ['angle', 'acro'],
       models: RECORD_DRONES,
+      motors: RECORD_MOTORS,
+      props: RECORD_PROPS,
+      batteries: RECORD_BATTERIES,
       kinds: ['solo', 'comp', 'training', 'rated'],
     },
   };
@@ -1228,6 +1295,9 @@ module.exports = {
   RATING_PROV_RACES,
   RACE_LIMITS,
   RECORD_DRONES,
+  RECORD_MOTORS,
+  RECORD_PROPS,
+  RECORD_BATTERIES,
   raceMinTime,
   raceGateCount,
   validateFinishTime,

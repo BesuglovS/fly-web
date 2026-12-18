@@ -1,7 +1,7 @@
 'use strict';
 
 import { trackName, TRACK_IDS } from './tracks.js';
-import { droneName, DRONE_IDS } from './drones.js';
+import { DRONE_IDS, droneBuildLabel } from './drones.js';
 import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
 
 (function(){
@@ -69,7 +69,7 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
     const cur = elModel.value;
     const list = Array.isArray(values) && values.length ? values : DRONE_IDS;
     elModel.innerHTML = '<option value="">Все БПЛА</option>' +
-      list.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(droneName(v)) + '</option>').join('') +
+      list.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(droneBuildLabel({ model: v })) + '</option>').join('') +
       '<option value="__none__">Не указана</option>';
     if(cur === '__none__' || list.indexOf(cur) >= 0) elModel.value = cur;
   }
@@ -136,7 +136,7 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
       const badges = [
         '<span class="adm-badge ' + (e.rated ? 'gold' : '') + '">' + (e.rated ? 'рейтинговая' : 'тренировка') + '</span>',
         '<span class="adm-badge">' + escapeHtml(sourceName(e.source)) + '</span>',
-        e.model ? '<span class="adm-badge">БПЛА: ' + escapeHtml(droneName(e.model)) + '</span>' : '',
+        droneBuildLabel(e) !== '—' ? '<span class="adm-badge">БПЛА: ' + escapeHtml(droneBuildLabel(e)) + '</span>' : '',
         e.track ? '<span class="adm-badge green">' + escapeHtml(trackName(e.track)) + '</span>' : '',
         e.class_name ? '<span class="adm-badge">' + escapeHtml(e.class_name) + '</span>' : '',
       ].join('');
@@ -147,7 +147,7 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
           '<td class="place">' + Number(r.place || 0) + '</td>' +
           '<td class="name">' + escapeHtml(r.name || ('Участник ' + Number(r.user_id || 0))) +
             (r.class_name ? ' <span class="res-pill">' + escapeHtml(r.class_name) + '</span>' : '') +
-            (r.model ? ' <span class="res-pill">' + escapeHtml(droneName(r.model)) + '</span>' : '') + '</td>' +
+            (droneBuildLabel(r) !== '—' ? ' <span class="res-pill">' + escapeHtml(droneBuildLabel(r)) + '</span>' : '') + '</td>' +
           '<td class="' + (r.failed ? 'fail' : '') + '">' + fmtResult(r) + '</td>' +
           '<td class="num">' + (r.points ? Number(r.points) : '—') + '</td>' +
           '<td class="num hide-sm">' + (r.rating_before ? Math.round(Number(r.rating_before)) : '—') + '</td>' +

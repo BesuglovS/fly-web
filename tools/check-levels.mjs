@@ -288,6 +288,47 @@ try {
   }
 } catch (e) { fail(String(e.message || e)); }
 
+/* --- параметры сборки: моторы/винты/аккумуляторы --- */
+function appOptionIds(marker) {
+  const at = app.indexOf(marker);
+  const open = app.indexOf('[', at);
+  const block = scanBalanced(app, open).text;
+  const ids = [];
+  for (const obj of splitTopLevelObjects(block)) {
+    const m = /\bid\s*:\s*'([^']+)'/.exec(obj);
+    if (m) ids.push(m[1]);
+  }
+  return ids;
+}
+function compareOptionRegistry(label, list, want) {
+  const got = new Set(list);
+  const wantSet = new Set(want);
+  for (const id of wantSet) if (!got.has(id)) fail(`${label}: нет параметра «${id}»`);
+  for (const id of got) if (!wantSet.has(id)) fail(`${label}: лишний параметр «${id}»`);
+  registries.push(`${label} (${got.size})`);
+}
+function mapKeysFromBlock(src, marker) {
+  const at = src.indexOf(marker);
+  const open = src.indexOf('{', at);
+  const block = scanBalanced(src, open).text;
+  return [...block.matchAll(/'([^']+)'\s*:\s*'/g)].map((m) => m[1]);
+}
+try {
+  const droneSrc = read('public/drones.js');
+  const groups = [
+    ['MOTOR_OPTS', 'const MOTOR_OPTS = [', 'MOTORS'],
+    ['PROP_OPTS', 'const PROP_OPTS = [', 'PROPS'],
+    ['BATTERY_OPTS', 'const BATTERY_OPTS = [', 'BATTERIES'],
+  ];
+  for (const [appMarker, appFull, mapName] of groups) {
+    const ids = appOptionIds(appFull);
+    compareOptionRegistry(`drones.js ${mapName}`, mapKeysFromBlock(droneSrc, `export const ${mapName} =`), ids);
+    compareOptionRegistry('relay/server.js ' + mapName, quotedArray(read('relay/server.js'), 'const ' + mapName), ids);
+    compareOptionRegistry('relay/results.js RECORD_' + mapName, quotedArray(read('relay/results.js'), 'const RECORD_' + mapName), ids);
+    compareOptionRegistry('server/lib/http.php FLY_' + mapName, quotedArray(read('server/lib/http.php'), 'const FLY_' + mapName), ids);
+  }
+} catch (e) { fail(String(e.message || e)); }
+
 /* --- нормативы трасс на сервере и на релее (star3/star2/timeLimit) ---
    Сервер сам проверяет время и считает звёзды, поэтому его копия нормативов
    обязана совпадать с LEVELS — иначе честный результат отвергается. */

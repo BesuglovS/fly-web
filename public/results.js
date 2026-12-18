@@ -1,7 +1,7 @@
 'use strict';
 
-import { trackName } from './tracks.js';
-import { droneName } from './drones.js';
+import { trackName, TRACK_IDS } from './tracks.js';
+import { DRONE_IDS, droneBuildLabel } from './drones.js';
 import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
 
 (function(){
@@ -112,10 +112,11 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
       const rows = Array.isArray(e.rows) ? e.rows : [];
       const rated = !!e.rated;
       const title = e.title || (e.source === 'net' ? 'Сетевая гонка' : 'Заезд');
+      const build = droneBuildLabel(e);
       const meta = [
         e.label || '',
         trackName(e.track) || '',
-        e.model ? 'БПЛА: ' + droneName(e.model) : '',
+        build !== '—' ? 'БПЛА: ' + build : '',
         fmtTime(eventDate(e), true),
       ].filter(Boolean).join(' · ');
       return '<div class="res-event">' +
@@ -129,7 +130,7 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
           return '<div class="res-row' + (r.failed ? ' fail' : '') + '">' +
             '<b>' + Number(r.place || 0) + '</b>' +
             '<span>' + escapeHtml(r.name || ('Участник ' + Number(r.user_id || 0))) +
-              (r.model ? ' · ' + escapeHtml(droneName(r.model)) : '') + '</span>' +
+              (droneBuildLabel(r) !== '—' ? ' · ' + escapeHtml(droneBuildLabel(r)) : '') + '</span>' +
             '<em>' + fmtResult(r) + '</em>' +
           '</div>';
         }).join('') + '</div>' +

@@ -1,7 +1,7 @@
 'use strict';
 
 import { trackName, TRACK_IDS } from './tracks.js';
-import { droneName, DRONE_IDS } from './drones.js';
+import { DRONE_IDS, droneBuildLabel } from './drones.js';
 import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
 
 (function(){
@@ -124,7 +124,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
     const cur = elModel.value;
     const list = Array.isArray(values) && values.length ? values : DRONE_IDS;
     elModel.innerHTML = '<option value="">Все БПЛА</option>' +
-      list.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(droneName(v)) + '</option>').join('') +
+      list.map((v) => '<option value="' + escapeHtml(v) + '">' + escapeHtml(droneBuildLabel({ model: v })) + '</option>').join('') +
       '<option value="__none__">Не указана</option>';
     if(cur === '__none__' || list.indexOf(cur) >= 0) elModel.value = cur;
   }
@@ -218,7 +218,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
           '<td class="time">' + fmtSec(r.time) + stars + '</td>' +
           '<td class="name">' + escapeHtml(r.name || ('Участник ' + Number(r.user_id || 0))) +
             (record ? '<span class="rec-rec">рекорд</span>' : '') + '</td>' +
-          '<td class="cls">' + escapeHtml(r.model ? droneName(r.model) : '—') + '</td>' +
+          '<td class="cls">' + escapeHtml(droneBuildLabel(r)) + '</td>' +
           '<td class="cls hide-sm">' + escapeHtml(r.class_name || '—') + '</td>' +
           '<td>' + kindBadge(r.kind) + '</td>' +
           '<td class="date hide-sm">' + escapeHtml(fmtDate(r.ts)) + '</td>' +

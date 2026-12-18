@@ -244,28 +244,40 @@ test('модель БПЛА сохраняется в результатах, so
     track: 'utt1',
     mode: 'angle',
     rows: [
-      { user_id: 1, name: 'A', done: true, fin: 45, time: 45, prog: 40, model: 'racing' },
-      { user_id: 2, name: 'B', done: true, fin: 50, time: 50, prog: 40, model: 'racing' },
+      { user_id: 1, name: 'A', done: true, fin: 45, time: 45, prog: 40,
+          model: 'racing', motor: '2807', prop: '5', battery: '6s' },
+      { user_id: 2, name: 'B', done: true, fin: 50, time: 50, prog: 40,
+          model: 'racing', motor: '2807', prop: '5', battery: '6s' },
     ],
   }), true);
   const ev = results.history(1)[0];
   assert.equal(ev.model, 'racing');
+  assert.equal(ev.motor, '2807');
+  assert.equal(ev.prop, '5');
+  assert.equal(ev.battery, '6s');
   assert.equal(ev.rows[0].model, 'racing');
+  assert.equal(ev.rows[0].motor, '2807');
 
   assert.equal(results.archiveSoloResult({
-    name: 'Пилот', track: 'utt1', mode: 'angle', model: 'racing', time: 45,
+    name: 'Пилот', track: 'utt1', mode: 'angle', model: 'racing',
+    motor: '2807', prop: '5', battery: '6s', time: 45,
   }), true);
   assert.equal(results.archiveSoloResult({
-    name: 'Пилот', track: 'utt1', mode: 'angle', model: 'mini2', time: 50,
+    name: 'Пилот', track: 'utt1', mode: 'angle', model: 'mini2',
+    motor: '0802', prop: '2', battery: '2s', time: 50,
   }), true);
 
   const racing = results.records(new URL('http://relay/api/results/records?kind=solo&track=utt1&model=racing'));
   assert.equal(racing.total, 1);
   assert.equal(racing.groups[0].rows[0].model, 'racing');
+  assert.equal(racing.groups[0].rows[0].motor, '2807');
+  assert.equal(racing.groups[0].rows[0].prop, '5');
+  assert.equal(racing.groups[0].rows[0].battery, '6s');
   assert.equal(racing.groups[0].rows[0].time, 45);
   const mini2 = results.records(new URL('http://relay/api/results/records?kind=solo&track=utt1&model=mini2'));
   assert.equal(mini2.total, 1);
   assert.equal(mini2.groups[0].rows[0].model, 'mini2');
+  assert.equal(mini2.groups[0].rows[0].motor, '0802');
   assert.equal(mini2.groups[0].rows[0].time, 50);
   const none = results.records(new URL('http://relay/api/results/records?kind=solo&track=utt1&model=__none__'));
   assert.equal(none.total, 0);

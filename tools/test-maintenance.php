@@ -113,15 +113,28 @@ $norm = flyResultsNormalizeEvent([
     'key' => 'model-1',
     'track' => 'utt1',
     'model' => 'hexa',
+    'motor' => '2807',
+    'prop' => '5',
+    'battery' => '6s',
     'finishedAt' => $now,
     'rows' => [
         ['user_id' => 1, 'name' => 'A', 'done' => 0, 'time' => 0],
-        ['user_id' => 2, 'name' => 'B', 'done' => 0, 'time' => 0, 'model' => 'racing'],
+        ['user_id' => 2, 'name' => 'B', 'done' => 0, 'time' => 0, 'model' => 'racing',
+            'motor' => '0802', 'prop' => '2', 'battery' => '2s'],
     ],
 ]);
 $check('ingest: event model kept', (string) $norm['event']['model'], 'hexa');
+$check('ingest: event build kept', implode('/', [
+    (string) $norm['event']['motor'], (string) $norm['event']['prop'], (string) $norm['event']['battery'],
+]), '2807/5/6s');
 $check('ingest: row inherits event model', (string) $norm['event']['rows'][0]['model'], 'hexa');
+$check('ingest: row inherits event build', implode('/', [
+    (string) $norm['event']['rows'][0]['motor'], (string) $norm['event']['rows'][0]['prop'], (string) $norm['event']['rows'][0]['battery'],
+]), '2807/5/6s');
 $check('ingest: row model kept', (string) $norm['event']['rows'][1]['model'], 'racing');
+$check('ingest: row build kept', implode('/', [
+    (string) $norm['event']['rows'][1]['motor'], (string) $norm['event']['rows'][1]['prop'], (string) $norm['event']['rows'][1]['battery'],
+]), '0802/2/2s');
 $norm = flyResultsNormalizeEvent([
     'key' => 'inf-1',
     'track' => 'utt1',

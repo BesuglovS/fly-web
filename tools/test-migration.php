@@ -175,7 +175,7 @@ $raw = null;
 
 $resetDb();
 $db = FlyDb::getInstance();
-$check('v6: user_version -> 11', (int) $db->query('PRAGMA user_version')->fetchColumn(), 11);
+$check('v6: user_version -> 12', (int) $db->query('PRAGMA user_version')->fetchColumn(), 12);
 $check('v6: contradiction cleaned', (int) $db->query(
     "SELECT r.failed FROM race_rows r JOIN race_events e ON e.id = r.event_id
      WHERE e.record_key = 'legacy:2' AND r.user_id = {$uidA}"
@@ -228,9 +228,15 @@ $check('v10: race_events.model added',
     in_array('model', $db->query('PRAGMA table_info(race_events)')->fetchAll(PDO::FETCH_COLUMN, 1), true), true);
 $check('v10: race_rows.model added',
     in_array('model', $db->query('PRAGMA table_info(race_rows)')->fetchAll(PDO::FETCH_COLUMN, 1), true), true);
-$check('v10: old solo model empty', (string) $db->query(
+$check('v12: old solo model defaults to relay', (string) $db->query(
     'SELECT model FROM solo_records WHERE user_id = ' . $uidA
-)->fetchColumn(), '');
+)->fetchColumn(), 'mini2');
+$check('v12: old events build defaults to relay', (string) $db->query(
+    "SELECT DISTINCT model || '/' || motor || '/' || prop || '/' || battery FROM race_events"
+)->fetchColumn(), 'mini2/2306/3/4s');
+$check('v12: old race rows build defaults to relay', (string) $db->query(
+    "SELECT DISTINCT model || '/' || motor || '/' || prop || '/' || battery FROM race_rows"
+)->fetchColumn(), 'mini2/2306/3/4s');
 $migrated0 = flyResultsSoloUpsert($db, $uidA, 'Иван', '', 'utt1', 'angle', 39.0, 3, $now, 'racing');
 $check('v10: solo model racing separate', (int) $db->query(
     "SELECT COUNT(*) FROM solo_records WHERE user_id = {$uidA} AND track = 'utt1' AND mode = 'angle'"
@@ -239,17 +245,17 @@ $check('v10: solo racing best saved', round((float) $db->query(
     "SELECT time FROM solo_records WHERE user_id = {$uidA} AND track = 'utt1' AND mode = 'angle' AND model = 'racing'"
 )->fetchColumn(), 2), 39.0);
 $check('v10: solo legacy row preserved', round((float) $db->query(
-    "SELECT time FROM solo_records WHERE user_id = {$uidA} AND track = 'utt1' AND mode = 'angle' AND model = ''"
+    "SELECT time FROM solo_records WHERE user_id = {$uidA} AND track = 'utt1' AND mode = 'angle' AND model = 'mini2'"
 )->fetchColumn(), 2), 40.0);
 $eventCols = $db->query('PRAGMA table_info(race_events)')->fetchAll(PDO::FETCH_COLUMN, 1);
 $rowCols = $db->query('PRAGMA table_info(race_rows)')->fetchAll(PDO::FETCH_COLUMN, 1);
 $check('v11: race_events build columns', array_values(array_intersect(['motor', 'prop', 'battery'], $eventCols)), ['motor', 'prop', 'battery']);
 $check('v11: race_rows build columns', array_values(array_intersect(['motor', 'prop', 'battery'], $rowCols)), ['motor', 'prop', 'battery']);
-$check('v11: old solo build empty', implode('/', [
-    (string) $db->query("SELECT motor FROM solo_records WHERE user_id = {$uidA} AND model = ''")->fetchColumn(),
-    (string) $db->query("SELECT prop FROM solo_records WHERE user_id = {$uidA} AND model = ''")->fetchColumn(),
-    (string) $db->query("SELECT battery FROM solo_records WHERE user_id = {$uidA} AND model = ''")->fetchColumn(),
-]), '//');
+$check('v11: old solo build defaults to relay', implode('/', [
+    (string) $db->query("SELECT motor FROM solo_records WHERE user_id = {$uidA} AND model = 'mini2'")->fetchColumn(),
+    (string) $db->query("SELECT prop FROM solo_records WHERE user_id = {$uidA} AND model = 'mini2'")->fetchColumn(),
+    (string) $db->query("SELECT battery FROM solo_records WHERE user_id = {$uidA} AND model = 'mini2'")->fetchColumn(),
+]), '2306/3/4s');
 flyResultsSoloUpsert($db, $uidA, 'Иван', '', 'utt1', 'angle', 38.0, 3, $now, 'racing', '2807', '5', '6s');
 $check('v11: solo build separate from blank equip', (int) $db->query(
     "SELECT COUNT(*) FROM solo_records WHERE user_id = {$uidA} AND track = 'utt1' AND mode = 'angle' AND model = 'racing'"
@@ -275,7 +281,7 @@ $raw = null;
 
 $resetDb();
 $db2 = FlyDb::getInstance();
-$check('v8: user_version -> 11', (int) $db2->query('PRAGMA user_version')->fetchColumn(), 11);
+$check('v8: user_version -> 12', (int) $db2->query('PRAGMA user_version')->fetchColumn(), 12);
 $rA2 = $db2->query('SELECT * FROM ratings WHERE user_id = ' . $uidA)->fetch();
 $rB2 = $db2->query('SELECT * FROM ratings WHERE user_id = ' . $uidB)->fetch();
 $check('v8: A finishes backfilled', (int) $rA2['finishes'], 2);
@@ -286,6 +292,9 @@ $check('v8: A races untouched', (int) $rA2['races'], 2);
 $check('v8: race_rows name_norm backfilled', (string) $db2->query(
     'SELECT name_norm FROM race_rows WHERE user_id = ' . $uidB . ' LIMIT 1'
 )->fetchColumn(), 'b');
+$check('v8: old event build defaults to relay', (string) $db2->query(
+    "SELECT model || '/' || motor || '/' || prop || '/' || battery FROM race_events WHERE record_key = 'legacy:1'"
+)->fetchColumn(), 'mini2/2306/3/4s');
 
 /* Уборка временных каталогов. */
 foreach ([$tmp, $tmp2] as $dir) {
@@ -299,5 +308,5 @@ if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");
     exit(1);
 }
-echo "\nOK: миграции v6→v11 пересчитывают/бэкфиллят рейтинг, чистят done/failed,"
-    . " заполняют name_norm и параметры сборки, не трогают рейтинг на поздней схеме.\n";
+echo "\nOK: миграции v6→v12 пересчитывают/бэкфиллят рейтинг, чистят done/failed,"
+    . " заполняют name_norm и параметры сборки по умолчанию релея, не трогают рейтинг на поздней схеме.\n";

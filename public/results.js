@@ -1,7 +1,7 @@
 'use strict';
 
 import { trackName, TRACK_IDS } from './tracks.js';
-import { DRONE_IDS, droneBuildLabel } from './drones.js';
+import { droneBuildLabel } from './drones.js';
 import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
 
 (function(){

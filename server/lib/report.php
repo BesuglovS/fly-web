@@ -379,9 +379,13 @@ function flyReportSubmit(PDO $db, int $userId, array $body, ?callable $classReso
                 }
             }
         }
+        $defaults = flyDefaultBuild();
         foreach (['model', 'motor', 'prop', 'battery'] as $field) {
             if ($eventBuild[$field] === '' && count($rowBuilds[$field] ?? []) === 1) {
                 $eventBuild[$field] = (string) array_key_first($rowBuilds[$field]);
+            }
+            if ($eventBuild[$field] === '' && count($rowBuilds[$field] ?? []) === 0) {
+                $eventBuild[$field] = $defaults[$field];
             }
             if ($eventBuild[$field] !== '') {
                 foreach ($rows as &$row) {

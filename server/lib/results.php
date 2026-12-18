@@ -353,9 +353,13 @@ function flyResultsNormalizeEvent(array $raw): array
     if (!$rows) {
         return ['event' => null, 'error' => 'no valid rows'];
     }
+    $defaults = flyDefaultBuild();
     foreach (['model', 'motor', 'prop', 'battery'] as $field) {
         if ($build[$field] === '' && count($rowBuilds[$field] ?? []) === 1) {
             $build[$field] = (string) array_key_first($rowBuilds[$field]);
+        }
+        if ($build[$field] === '' && count($rowBuilds[$field] ?? []) === 0) {
+            $build[$field] = $defaults[$field];
         }
         if ($build[$field] !== '') {
             foreach ($rows as &$row) {
@@ -409,6 +413,12 @@ function flyResultsInsertEvent(PDO $db, array $event): array
     if ($existing !== false) {
         return ['status' => 'duplicate', 'event_id' => (int) $existing];
     }
+    $defaults = flyDefaultBuild();
+    foreach ($defaults as $field => $fallback) {
+        if ((string) ($event[$field] ?? '') === '') {
+            $event[$field] = $fallback;
+        }
+    }
     $db->prepare(
         'INSERT INTO race_events (record_key, source, room_id, comp_id, title, class_id,
             class_name, track, mode, model, motor, prop, battery, format, rated, finished_at, created_at)
@@ -443,6 +453,11 @@ function flyResultsInsertEvent(PDO $db, array $event): array
         /* Инвариант держим и здесь: ingest/report уже нормализуют, но это
            последняя точка записи строк результата (BE-06). */
         $failed = $done ? 0 : 1;
+        foreach ($defaults as $field => $fallback) {
+            if ((string) ($row[$field] ?? '') === '') {
+                $row[$field] = (string) ($event[$field] ?? '') !== '' ? (string) $event[$field] : $fallback;
+            }
+        }
         $ins->execute([
             $eventId,
             (int) $row['user_id'],
@@ -761,6 +776,19 @@ function flyResultsSoloUpsert(
     $motor = flySanitizeMotor($motor);
     $prop = flySanitizeProp($prop);
     $battery = flySanitizeBattery($battery);
+    $defaults = flyDefaultBuild();
+    if ($model === '') {
+        $model = $defaults['model'];
+    }
+    if ($motor === '') {
+        $motor = $defaults['motor'];
+    }
+    if ($prop === '') {
+        $prop = $defaults['prop'];
+    }
+    if ($battery === '') {
+        $battery = $defaults['battery'];
+    }
     $stmt = $db->prepare(
         'SELECT time, stars, attempts FROM solo_records
          WHERE user_id = ? AND track = ? AND mode = ? AND model = ? AND motor = ? AND prop = ? AND battery = ?'

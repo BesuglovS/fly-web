@@ -39,6 +39,8 @@ function sanitizeDrone(v) { return sanitizeChoice(RECORD_DRONES, v); }
 function sanitizeMotor(v) { return sanitizeChoice(RECORD_MOTORS, v); }
 function sanitizeProp(v) { return sanitizeChoice(RECORD_PROPS, v); }
 function sanitizeBattery(v) { return sanitizeChoice(RECORD_BATTERIES, v); }
+/* Значения сборки по умолчанию для старых записей без параметров. */
+const RELAY_DEFAULT_BUILD = { model: 'mini2', motor: '2306', prop: '3', battery: '4s' };
 const KIND_PRIORITY = { rated: 3, training: 2, solo: 1 };
 const SYNC_INTERVAL_MS = 30000;
 const SYNC_BATCH = 25;
@@ -197,6 +199,7 @@ function normalizeEvent(e) {
     const uniq = new Set(vals.filter(Boolean));
     let value = sanitize(e[field]);
     if (!value && uniq.size === 1) value = [...uniq][0];
+    if (!value && uniq.size === 0) value = RELAY_DEFAULT_BUILD[field];
     eventBuild[field] = value;
     rowBuild[field] = vals.map((v) => v || value);
   }
@@ -333,10 +336,10 @@ function archiveSoloResult(data) {
   const name = String(data.name || '').trim().slice(0, 60);
   const track = String(data.track || '');
   const mode = data.mode === 'acro' ? 'acro' : 'angle';
-  const model = sanitizeDrone(data.model);
-  const motor = sanitizeMotor(data.motor);
-  const prop = sanitizeProp(data.prop);
-  const battery = sanitizeBattery(data.battery);
+  const model = sanitizeDrone(data.model) || RELAY_DEFAULT_BUILD.model;
+  const motor = sanitizeMotor(data.motor) || RELAY_DEFAULT_BUILD.motor;
+  const prop = sanitizeProp(data.prop) || RELAY_DEFAULT_BUILD.prop;
+  const battery = sanitizeBattery(data.battery) || RELAY_DEFAULT_BUILD.battery;
   const time = Number(data.time);
   const lim = RACE_LIMITS[track];
   if (!name || !RECORD_TRACKS.includes(track) || !lim) return false;
@@ -912,7 +915,25 @@ function initResults(opts) {
 
   fs.mkdirSync(dataDir, { recursive: true });
   const raw = readJson(filePath('results.json'), null);
-  const events = raw && Array.isArray(raw.events) ? raw.events.filter(validEvent) : [];
+  const rawEvents = raw && Array.isArray(raw.events) ? raw.events.filter(validEvent) : [];
+  let archiveChanged = false;
+  const eventFields = [
+    ['model', sanitizeDrone],
+    ['motor', sanitizeMotor],
+    ['prop', sanitizeProp],
+    ['battery', sanitizeBattery],
+  ];
+  const events = rawEvents.map((e) => {
+    let needsDefaults = false;
+    for (const [field, sanitize] of eventFields) {
+      const rows = Array.isArray(e.rows) ? e.rows : [];
+      const hasAny = !!sanitize(e[field]) || rows.some((r) => !!sanitize(r && r[field]));
+      const hasBlankRow = rows.some((r) => !sanitize(r && r[field]));
+      if (!hasAny || hasBlankRow) needsDefaults = true;
+    }
+    if (needsDefaults) archiveChanged = true;
+    return normalizeEvent(e);
+  });
   state.archive = { version: 1, updatedAt: Number(raw && raw.updatedAt) || Date.now(), events };
   state.eventKeys = new Set(events.map((e) => e.key));
 
@@ -927,14 +948,21 @@ function initResults(opts) {
   const soloRaw = readJson(filePath('solo.json'), null);
   state.solo = new Map();
   state.soloUpdatedAt = Number(soloRaw && soloRaw.updatedAt) || 0;
+  let soloChanged = false;
   for (const rec of (soloRaw && Array.isArray(soloRaw.records) ? soloRaw.records : [])) {
     if (!rec || !rec.name || !RECORD_TRACKS.includes(rec.track)) continue;
     const mode = rec.mode === 'acro' ? 'acro' : 'angle';
-    const model = sanitizeDrone(rec.model);
-    const motor = sanitizeMotor(rec.motor);
-    const prop = sanitizeProp(rec.prop);
-    const battery = sanitizeBattery(rec.battery);
-    state.solo.set(soloKey(rec.name, rec.track, mode, model, motor, prop, battery), {
+    const rawModel = sanitizeDrone(rec.model);
+    const rawMotor = sanitizeMotor(rec.motor);
+    const rawProp = sanitizeProp(rec.prop);
+    const rawBattery = sanitizeBattery(rec.battery);
+    if (!rawModel || !rawMotor || !rawProp || !rawBattery) soloChanged = true;
+    const model = rawModel || RELAY_DEFAULT_BUILD.model;
+    const motor = rawMotor || RELAY_DEFAULT_BUILD.motor;
+    const prop = rawProp || RELAY_DEFAULT_BUILD.prop;
+    const battery = rawBattery || RELAY_DEFAULT_BUILD.battery;
+    const key = soloKey(rec.name, rec.track, mode, model, motor, prop, battery);
+    const next = {
       name: String(rec.name).slice(0, 60),
       class_name: String(rec.class_name || '').slice(0, 60),
       track: rec.track,
@@ -948,7 +976,23 @@ function initResults(opts) {
       attempts: Math.max(1, Number(rec.attempts) || 1),
       best_at: Number(rec.best_at) || 0,
       last_at: Number(rec.last_at) || 0,
-    });
+    };
+    const prev = state.solo.get(key);
+    if (!prev) {
+      state.solo.set(key, next);
+      continue;
+    }
+    soloChanged = true;
+    prev.attempts += next.attempts;
+    if (next.time < prev.time) {
+      prev.time = next.time;
+      prev.stars = next.stars;
+      prev.best_at = next.best_at;
+    }
+    if (!prev.class_name && next.class_name) prev.class_name = next.class_name;
+    if (!prev.name && next.name) prev.name = next.name;
+    prev.last_at = Math.max(prev.last_at, next.last_at);
+    state.solo.set(key, prev);
   }
 
   const sync = readJson(filePath('sync-state.json'), null);
@@ -970,6 +1014,8 @@ function initResults(opts) {
   }
 
   rebuildRatings();
+  if (archiveChanged) saveArchive();
+  if (soloChanged) saveSolo();
   if (syncConfigured()) {
     scheduleSync(2500);
     setInterval(() => { trySync(); }, SYNC_INTERVAL_MS).unref?.();

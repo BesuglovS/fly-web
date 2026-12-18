@@ -1,7 +1,7 @@
 'use strict';
 
 import { trackName, TRACK_IDS } from './tracks.js';
-import { DRONE_IDS, droneBuildLabel } from './drones.js';
+import { DRONE_IDS, droneBuildLabel, droneBuildParts } from './drones.js';
 import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
 
 (function(){
@@ -210,6 +210,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
       const rowsHtml = rows.map((r) => {
         const isMe = meId && Number(r.user_id) === meId;
         const record = Number(r.rank) === 1;
+        const build = droneBuildParts(r);
         const stars = Number(r.stars) > 0
           ? '<span class="rec-stars">' + '★'.repeat(Math.min(3, Number(r.stars))) + '</span>'
           : '';
@@ -218,7 +219,8 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
           '<td class="time">' + fmtSec(r.time) + stars + '</td>' +
           '<td class="name">' + escapeHtml(r.name || ('Участник ' + Number(r.user_id || 0))) +
             (record ? '<span class="rec-rec">рекорд</span>' : '') + '</td>' +
-          '<td class="cls">' + escapeHtml(droneBuildLabel(r)) + '</td>' +
+          '<td class="build"><div class="rec-build-model">' + escapeHtml(build.model) + '</div>' +
+            (build.details ? '<div class="rec-build-params">' + escapeHtml(build.details) + '</div>' : '') + '</td>' +
           '<td class="cls hide-sm">' + escapeHtml(r.class_name || '—') + '</td>' +
           '<td>' + kindBadge(r.kind) + '</td>' +
           '<td class="date hide-sm">' + escapeHtml(fmtDate(r.ts)) + '</td>' +
@@ -238,7 +240,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
         '<div class="res-table-wrap" tabindex="0" role="region" aria-label="Таблица рекордов">' +
         '<table class="rec-table">' +
           '<thead><tr><th>#</th><th>Время</th><th>Пилот</th>' +
-            '<th>БПЛА</th><th class="hide-sm">Класс</th><th>Тип</th><th class="hide-sm">Дата</th></tr></thead>' +
+            '<th>БПЛА и параметры</th><th class="hide-sm">Класс</th><th>Тип</th><th class="hide-sm">Дата</th></tr></thead>' +
           '<tbody>' + rowsHtml + '</tbody>' +
         '</table></div>' +
       '</section>';

@@ -283,3 +283,61 @@ test('модель БПЛА сохраняется в результатах, so
   assert.equal(none.total, 0);
   assert.ok(racing.facets.models.includes('racing'));
 });
+
+test('старые записи без параметров сборки заполняются значениями релея по умолчанию', (t) => {
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify({
+    version: 1,
+    updatedAt: 1700000000000,
+    events: [{
+      key: 'old:1',
+      source: 'comp',
+      title: 'Старый заезд',
+      track: 'utt1',
+      mode: 'angle',
+      format: 'heats',
+      rated: false,
+      finishedAt: 1700000000000,
+      rows: [
+        { user_id: 1, name: 'A', place: 1, fin: 45, time: 45, prog: 40, done: true, failed: false },
+        { user_id: 2, name: 'B', place: 2, fin: 50, time: 50, prog: 40, done: true, failed: false },
+      ],
+    }],
+  }));
+  fs.writeFileSync(path.join(dir, 'solo.json'), JSON.stringify({
+    version: 1,
+    updatedAt: 1700000000000,
+    records: [{
+      name: 'Пилот', class_name: '', track: 'utt1', mode: 'angle',
+      time: 45, stars: 3, attempts: 2, best_at: 1700000000000, last_at: 1700000000000,
+    }],
+  }));
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: '' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+
+  const ev = results.history(1)[0];
+  assert.equal(ev.model, 'mini2');
+  assert.equal(ev.motor, '2306');
+  assert.equal(ev.prop, '3');
+  assert.equal(ev.battery, '4s');
+  assert.equal(ev.rows[0].model, 'mini2');
+  assert.equal(ev.rows[0].motor, '2306');
+  assert.equal(ev.rows[1].prop, '3');
+  assert.equal(ev.rows[1].battery, '4s');
+
+  const board = results.records(new URL('http://relay/api/results/records?kind=solo&track=utt1'));
+  const row = board.groups[0].rows[0];
+  assert.equal(row.model, 'mini2');
+  assert.equal(row.motor, '2306');
+  assert.equal(row.prop, '3');
+  assert.equal(row.battery, '4s');
+
+  const savedEvents = JSON.parse(fs.readFileSync(path.join(dir, 'results.json'), 'utf8'));
+  assert.equal(savedEvents.events[0].model, 'mini2');
+  assert.equal(savedEvents.events[0].rows[0].battery, '4s');
+  const savedSolo = JSON.parse(fs.readFileSync(path.join(dir, 'solo.json'), 'utf8'));
+  assert.equal(savedSolo.records[0].model, 'mini2');
+  assert.equal(savedSolo.records[0].motor, '2306');
+  assert.equal(savedSolo.records[0].prop, '3');
+  assert.equal(savedSolo.records[0].battery, '4s');
+});

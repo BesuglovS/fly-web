@@ -20,6 +20,9 @@
 .rec-table td.time{font-weight:800;color:var(--gold);font-size:13.5px}
 .rec-table td.name{font-weight:600;white-space:normal}
 .rec-table td.cls{color:#cfe0f5}
+.rec-table td.build{white-space:normal;min-width:190px;color:#cfe0f5}
+.rec-build-model{font-weight:600}
+.rec-build-params{color:var(--muted);font-size:10.5px;line-height:1.35;margin-top:2px;font-variant-numeric:tabular-nums}
 .rec-table td.date{color:var(--muted);font-size:11.5px}
 .rec-kind{display:inline-block;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;
   border:1px solid rgba(159,208,255,.3);color:var(--muted)}

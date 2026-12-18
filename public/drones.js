@@ -56,13 +56,21 @@ export function batteryName(id) {
   return BATTERIES[id] || String(id);
 }
 
+/** Модель и все параметры сборки отдельными строками для таблицы рекордов. */
+export function droneBuildParts(item) {
+  const row = item || {};
+  const details = [];
+  if (row.motor) details.push('моторы ' + row.motor);
+  if (row.prop) details.push('винты ' + row.prop + '″');
+  if (row.battery) details.push('АКБ ' + String(row.battery).toUpperCase());
+  return {
+    model: row.model ? droneName(row.model) : '—',
+    details: details.join(' · '),
+  };
+}
+
 /** Компактная строка полной сборки: модель · моторы · винты · АКБ. */
 export function droneBuildLabel(item) {
-  const row = item || {};
-  const parts = [];
-  if (row.model) parts.push(droneName(row.model));
-  if (row.motor) parts.push(String(row.motor));
-  if (row.prop) parts.push(String(row.prop) + '″');
-  if (row.battery) parts.push(String(row.battery).toUpperCase());
-  return parts.length ? parts.join(' · ') : '—';
+  const parts = droneBuildParts(item);
+  return parts.details ? parts.model + ' · ' + parts.details : parts.model;
 }

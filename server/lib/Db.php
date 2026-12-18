@@ -59,7 +59,7 @@ class FlyDb
                        иначе оба делают ALTER TABLE, и второй падает с «duplicate
                        column name» (необработанный 500). Внутри immediateTxn второй
                        прочитает уже поднятую user_version и пропустит миграции. */
-                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 11) {
+                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 12) {
                         self::immediateTxn($pdo, static function (PDO $db): void {
                             self::migrate($db);
                         });
@@ -164,6 +164,10 @@ class FlyDb
         if ($version < 11) {
             self::migrateV11($db);
             $db->exec('PRAGMA user_version = 11');
+        }
+        if ($version < 12) {
+            self::migrateV12($db);
+            $db->exec('PRAGMA user_version = 12');
         }
     }
 
@@ -602,6 +606,122 @@ class FlyDb
             $db->exec(
                 'CREATE INDEX IF NOT EXISTS idx_solo_records_class ON solo_records(class_name)'
             );
+        }
+    }
+
+    /**
+     * Миграция v12: старые результаты и рекорды без параметров сборки
+     * заполняются значениями релея по умолчанию: mini2 / 2306 / 3 / 4s.
+     *
+     * Для solo_records возможны совпадения после проставления умолчаний —
+     * сливаем их в одну запись (лучшее время, суммарные попытки).
+     */
+    private static function migrateV12(PDO $db): void
+    {
+        $defaults = [
+            'model' => 'mini2',
+            'motor' => '2306',
+            'prop' => '3',
+            'battery' => '4s',
+        ];
+        foreach (['race_events', 'race_rows'] as $table) {
+            $db->exec(
+                "UPDATE {$table} SET
+                    model = CASE WHEN model = '' THEN '{$defaults['model']}' ELSE model END,
+                    motor = CASE WHEN motor = '' THEN '{$defaults['motor']}' ELSE motor END,
+                    prop = CASE WHEN prop = '' THEN '{$defaults['prop']}' ELSE prop END,
+                    battery = CASE WHEN battery = '' THEN '{$defaults['battery']}' ELSE battery END
+                 WHERE model = '' OR motor = '' OR prop = '' OR battery = ''"
+            );
+        }
+        $rows = $db->query('SELECT * FROM solo_records ORDER BY id ASC')->fetchAll();
+        if (!$rows) {
+            return;
+        }
+        $norm = [];
+        foreach ($rows as $row) {
+            $model = (string) ($row['model'] ?? '');
+            $motor = (string) ($row['motor'] ?? '');
+            $prop = (string) ($row['prop'] ?? '');
+            $battery = (string) ($row['battery'] ?? '');
+            if ($model === '') {
+                $model = $defaults['model'];
+            }
+            if ($motor === '') {
+                $motor = $defaults['motor'];
+            }
+            if ($prop === '') {
+                $prop = $defaults['prop'];
+            }
+            if ($battery === '') {
+                $battery = $defaults['battery'];
+            }
+            $key = implode('|', [
+                (int) $row['user_id'], (string) $row['track'], (string) $row['mode'],
+                $model, $motor, $prop, $battery,
+            ]);
+            $time = (float) $row['time'];
+            $attempts = max(1, (int) $row['attempts']);
+            $bestAt = (int) $row['best_at'];
+            $lastAt = (int) $row['last_at'];
+            $stars = (int) $row['stars'];
+            if (!isset($norm[$key])) {
+                $name = (string) $row['name'];
+                $nameNorm = (string) ($row['name_norm'] ?? '');
+                if ($nameNorm === '' && function_exists('flyResultsNameNorm')) {
+                    $nameNorm = flyResultsNameNorm($name);
+                }
+                $norm[$key] = [
+                    'user_id' => (int) $row['user_id'],
+                    'name' => $name,
+                    'name_norm' => $nameNorm,
+                    'class_name' => (string) $row['class_name'],
+                    'track' => (string) $row['track'],
+                    'mode' => (string) $row['mode'],
+                    'model' => $model,
+                    'motor' => $motor,
+                    'prop' => $prop,
+                    'battery' => $battery,
+                    'time' => $time,
+                    'stars' => $stars,
+                    'attempts' => $attempts,
+                    'best_at' => $bestAt,
+                    'last_at' => $lastAt,
+                ];
+                continue;
+            }
+            $cur = &$norm[$key];
+            $cur['attempts'] += $attempts;
+            if ($time < (float) $cur['time']) {
+                $cur['time'] = $time;
+                $cur['stars'] = $stars;
+                $cur['best_at'] = $bestAt;
+            }
+            if ((string) $cur['class_name'] === '' && (string) $row['class_name'] !== '') {
+                $cur['class_name'] = (string) $row['class_name'];
+            }
+            if ((string) $cur['name'] === '' && (string) $row['name'] !== '') {
+                $cur['name'] = (string) $row['name'];
+            }
+            if ($lastAt > (int) $cur['last_at']) {
+                $cur['last_at'] = $lastAt;
+            }
+            unset($cur);
+        }
+        $db->exec('DELETE FROM solo_records');
+        $ins = $db->prepare(
+            'INSERT INTO solo_records
+                (user_id, name, name_norm, class_name, track, mode, model, motor, prop, battery,
+                 time, stars, attempts, best_at, last_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        foreach ($norm as $rec) {
+            $ins->execute([
+                $rec['user_id'], $rec['name'], $rec['name_norm'], $rec['class_name'],
+                $rec['track'], $rec['mode'], $rec['model'], $rec['motor'], $rec['prop'],
+                $rec['battery'], $rec['time'], $rec['stars'], $rec['attempts'],
+                $rec['best_at'], $rec['last_at'],
+            ]);
         }
     }
 

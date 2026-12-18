@@ -329,6 +329,22 @@ const FLY_DRONES = ['mini2', 'base', 'racing', 'hexa'];
 const FLY_MOTORS = ['0802', '2306', '2807'];
 const FLY_PROPS = ['2', '3', '5'];
 const FLY_BATTERIES = ['2s', '3s', '4s', '6s'];
+/* Значения сборки по умолчанию (те же, что выбирает релей для старых записей). */
+const FLY_DEFAULT_MODEL = 'mini2';
+const FLY_DEFAULT_MOTOR = '2306';
+const FLY_DEFAULT_PROP = '3';
+const FLY_DEFAULT_BATTERY = '4s';
+
+/** @return array{model:string,motor:string,prop:string,battery:string} */
+function flyDefaultBuild(): array
+{
+    return [
+        'model' => FLY_DEFAULT_MODEL,
+        'motor' => FLY_DEFAULT_MOTOR,
+        'prop' => FLY_DEFAULT_PROP,
+        'battery' => FLY_DEFAULT_BATTERY,
+    ];
+}
 
 function flySanitizeMap(?string $map): string
 {

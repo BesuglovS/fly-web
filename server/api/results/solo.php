@@ -30,6 +30,19 @@ $model = flySanitizeDrone((string) ($body['model'] ?? ''));
 $motor = flySanitizeMotor((string) ($body['motor'] ?? ''));
 $prop = flySanitizeProp((string) ($body['prop'] ?? ''));
 $battery = flySanitizeBattery((string) ($body['battery'] ?? ''));
+$defaults = flyDefaultBuild();
+if ($model === '') {
+    $model = $defaults['model'];
+}
+if ($motor === '') {
+    $motor = $defaults['motor'];
+}
+if ($prop === '') {
+    $prop = $defaults['prop'];
+}
+if ($battery === '') {
+    $battery = $defaults['battery'];
+}
 $time = flyResultsFloat($body['time'] ?? null, null);
 if ($time === null || $time < flyRaceMinTime($track) || $time > flyRaceMaxTime($track)) {
     flyFail('Некорректное время', 400);

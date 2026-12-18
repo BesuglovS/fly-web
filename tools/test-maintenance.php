@@ -135,6 +135,23 @@ $check('ingest: row model kept', (string) $norm['event']['rows'][1]['model'], 'r
 $check('ingest: row build kept', implode('/', [
     (string) $norm['event']['rows'][1]['motor'], (string) $norm['event']['rows'][1]['prop'], (string) $norm['event']['rows'][1]['battery'],
 ]), '0802/2/2s');
+$oldNorm = flyResultsNormalizeEvent([
+    'key' => 'old-no-build',
+    'track' => 'utt1',
+    'finishedAt' => $now,
+    'rows' => [
+        ['user_id' => 1, 'name' => 'A', 'done' => 0, 'time' => 0],
+        ['user_id' => 2, 'name' => 'B', 'done' => 0, 'time' => 0],
+    ],
+]);
+$check('ingest: old event defaults to relay build', implode('/', [
+    (string) $oldNorm['event']['model'], (string) $oldNorm['event']['motor'],
+    (string) $oldNorm['event']['prop'], (string) $oldNorm['event']['battery'],
+]), 'mini2/2306/3/4s');
+$check('ingest: old row defaults to relay build', implode('/', [
+    (string) $oldNorm['event']['rows'][0]['model'], (string) $oldNorm['event']['rows'][0]['motor'],
+    (string) $oldNorm['event']['rows'][0]['prop'], (string) $oldNorm['event']['rows'][0]['battery'],
+]), 'mini2/2306/3/4s');
 $norm = flyResultsNormalizeEvent([
     'key' => 'inf-1',
     'track' => 'utt1',

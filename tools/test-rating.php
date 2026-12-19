@@ -19,6 +19,7 @@ putenv('FLY_DATA_DIR=' . $tmp);
 
 require_once __DIR__ . '/../server/lib/Db.php';
 require_once __DIR__ . '/../server/lib/rating.php';
+require_once __DIR__ . '/../server/lib/results.php';
 
 $fail = static function (string $msg): void {
     fwrite(STDERR, "FAIL: {$msg}\n");
@@ -150,6 +151,25 @@ if ($outOfOrder !== $reference) {
 }
 if ($reference[$uid['A']]['races'] !== 3) {
     $fail('A: ожидалось 3 рейтинговых гонки, получено ' . $reference[$uid['A']]['races']);
+}
+
+/* 5. Актуальный класс из auth-web подменяет сохранённый в рейтинге;
+      «Без класса» (нет в карте) очищает старый класс, гость не трогается;
+      при недоступности портала (null) сохранённые классы остаются. */
+$classRows = [
+    ['user_id' => 101, 'class_name' => '', 'name' => 'A'],
+    ['user_id' => 102, 'class_name' => '7 В', 'name' => 'B'],
+    ['user_id' => 0, 'class_name' => 'гость', 'name' => 'Гость'],
+];
+$liveRows = flyResultsApplyClassMap($classRows, [101 => '6 Ж']);
+if ($liveRows[0]['class_name'] !== '6 Ж'
+    || $liveRows[1]['class_name'] !== ''
+    || $liveRows[2]['class_name'] !== 'гость') {
+    $fail('актуальные классы из auth-web применились неверно: '
+        . json_encode($liveRows, JSON_UNESCAPED_UNICODE));
+}
+if (flyResultsApplyClassMap($classRows, null) !== $classRows) {
+    $fail('при недоступности auth-web сохранённые классы не должны меняться');
 }
 
 /* Уборка временного каталога. */

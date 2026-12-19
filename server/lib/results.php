@@ -682,11 +682,14 @@ function flyResultsMainClassName(string $name): string
 
 /**
  * Классы участников по данным auth-web (группы + членство).
- * Возвращает [user_id => основной класс]. При недоступности портала — [].
+ * Возвращает [user_id => основной класс]. При недоступности портала — null,
+ * чтобы вызывающий код мог отличить сбой от «класса нет» и оставить
+ * сохранённое значение.
  * @param array<int,int> $userIds
- * @return array<int,string>
+ * @param bool $force Обновить справочники из auth-web, минуя кэш сессии
+ * @return array<int,string>|null
  */
-function flyResultsClassNames(array $userIds): array
+function flyResultsClassNamesLive(array $userIds, bool $force = false): ?array
 {
     $ids = [];
     foreach ($userIds as $id) {
@@ -698,10 +701,13 @@ function flyResultsClassNames(array $userIds): array
     if (!$ids) {
         return [];
     }
-    $groups = AuthClient::getGroups();
-    $members = AuthClient::getMemberships();
-    if (!is_array($groups) || !is_array($members)) {
-        return [];
+    $groups = AuthClient::getGroups($force);
+    if (!is_array($groups)) {
+        return null;
+    }
+    $members = AuthClient::getMemberships($force);
+    if (!is_array($members)) {
+        return null;
     }
     $nameById = [];
     foreach ($groups as $group) {
@@ -744,6 +750,61 @@ function flyResultsClassNames(array $userIds): array
         }
     }
     return $out;
+}
+
+/**
+ * Классы участников по данным auth-web; при недоступности портала — [].
+ * @param array<int,int> $userIds
+ * @return array<int,string>
+ */
+function flyResultsClassNames(array $userIds): array
+{
+    return flyResultsClassNamesLive($userIds) ?? [];
+}
+
+/**
+ * Подставить актуальные классы из auth-web в строки рейтинга/результатов.
+ * В архиве хранится класс на момент заезда, а ученика могли перевести в другой
+ * класс — в рейтинге должен быть актуальный. null (портал недоступен) оставляет
+ * сохранённые значения нетронутыми.
+ * @param array<int,array<string,mixed>> $rows
+ * @param array<int,string>|null $classMap
+ * @return array<int,array<string,mixed>>
+ */
+function flyResultsApplyClassMap(array $rows, ?array $classMap): array
+{
+    if ($classMap === null) {
+        return $rows;
+    }
+    foreach ($rows as &$row) {
+        $uid = (int) ($row['user_id'] ?? 0);
+        if ($uid > 0) {
+            $row['class_name'] = (string) ($classMap[$uid] ?? '');
+        }
+    }
+    unset($row);
+    return $rows;
+}
+
+/**
+ * Подставить актуальные классы из auth-web в строки рейтинга.
+ * @param array<int,array<string,mixed>> $rows
+ * @param bool $force Обновить справочники из auth-web, минуя кэш сессии
+ * @return array<int,array<string,mixed>>
+ */
+function flyResultsApplyLiveClasses(array $rows, bool $force = false): array
+{
+    $ids = [];
+    foreach ($rows as $row) {
+        $uid = (int) ($row['user_id'] ?? 0);
+        if ($uid > 0) {
+            $ids[$uid] = true;
+        }
+    }
+    if (!$ids) {
+        return $rows;
+    }
+    return flyResultsApplyClassMap($rows, flyResultsClassNamesLive(array_keys($ids), $force));
 }
 
 /**

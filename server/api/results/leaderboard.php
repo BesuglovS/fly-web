@@ -25,11 +25,31 @@ $db = FlyDb::getInstance();
 flyRateLimit($db, (int) $user['id']);
 $limit = (int) ($_GET['limit'] ?? 50);
 
+$leaderboard = flyRatingLeaderboard($db, $limit);
+$me = flyRatingForUser($db, (int) $user['id']);
+/* Класс в рейтинге — актуальный из auth-web, а не застывший в архиве на
+   момент заезда; при недоступности портала остаются сохранённые значения.
+   Справочники обновляем принудительно, чтобы перевод в другой класс был
+   виден сразу, не дожидаясь истечения кэша сессии. Заодно обновляем «себя»
+   в том же запросе к порталу. */
+$rows = $leaderboard;
+if ($me !== null) {
+    $rows[] = $me;
+}
+if ($rows) {
+    $lbCount = count($leaderboard);
+    $rows = flyResultsApplyLiveClasses($rows, true);
+    $leaderboard = array_slice($rows, 0, $lbCount);
+    if ($me !== null) {
+        $me = $rows[$lbCount];
+    }
+}
+
 flyJson([
     'ok' => true,
     'updatedAt' => time(),
-    'leaderboard' => flyRatingLeaderboard($db, $limit),
-    'me' => flyRatingForUser($db, (int) $user['id']),
+    'leaderboard' => $leaderboard,
+    'me' => $me,
     'isAdmin' => flyIsAdmin($user),
     'provisionalRaces' => FLY_RATING_PROV_RACES,
 ]);

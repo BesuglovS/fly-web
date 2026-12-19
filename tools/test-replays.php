@@ -50,6 +50,8 @@ function replayPayload(string $id, int $startedAt = 1700000000000, string $title
         'battery' => '6s',
         'compId' => '123',
         'heatId' => 7,
+        'roomId' => 42,
+        'raceKey' => 'r42:test',
         'heatLabel' => 'Заезд 1',
         'round' => 1,
         'className' => '7 А',
@@ -148,6 +150,8 @@ $check('list pilot sample count', $list[0]['pilots'][0]['sampleCount'], 2);
 $full = flyReplaysGet($db, 'r-test-0001');
 $check('get returns samples', count($full['pilots'][0]['samples']), 2);
 $check('get normalizes startedAt', (int) $full['startedAt'], 1700000000000);
+$check('get preserves roomId', (int) $full['roomId'], 42);
+$check('get preserves raceKey', (string) $full['raceKey'], 'r42:test');
 $check('get unknown is null', flyReplaysGet($db, 'r-test-9999'), null);
 $check('get traversal id is null', flyReplaysGet($db, '../signaling.db'), null);
 

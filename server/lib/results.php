@@ -6,6 +6,8 @@ declare(strict_types=1);
  * событий, вставка с защитой от дублей. Elo пересчитывается в rating.php.
  */
 
+require_once __DIR__ . '/replays.php';
+
 function flyResultsToken(): string
 {
     $token = getenv('FLY_RESULTS_TOKEN');
@@ -606,8 +608,10 @@ function flyResultsAdminQuery(PDO $db, array $filters): array
     $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
     $stmt->execute();
 
+    $replayIndex = flyReplaysEventIndex($db);
     $events = [];
     foreach ($stmt->fetchAll() as $e) {
+        $replayId = $replayIndex[(string) $e['record_key']] ?? '';
         $events[] = [
             'key' => (string) $e['record_key'],
             'source' => (string) $e['source'],
@@ -625,6 +629,7 @@ function flyResultsAdminQuery(PDO $db, array $filters): array
             'format' => (string) $e['format'],
             'rated' => (bool) $e['rated'],
             'finished_at' => (int) $e['finished_at'],
+            'replayId' => $replayId,
             'rows' => flyResultsEventRows($db, (int) $e['id']),
         ];
     }
@@ -1024,6 +1029,7 @@ function flyResultsRecords(PDO $db, array $filters): array
     };
     $candidates = [];
     $summary = ['runs' => 0, 'solo' => 0, 'training' => 0, 'rated' => 0];
+    $replayIndex = $kind === 'solo' ? [] : flyReplaysEventIndex($db);
 
     if ($kind === '' || $kind === 'solo') {
         $sql = "SELECT user_id, name, class_name, track, mode, model, motor, prop, battery,
@@ -1055,6 +1061,7 @@ function flyResultsRecords(PDO $db, array $filters): array
                 'ts' => (int) $row['ts'],
                 'kind' => 'solo',
                 'attempts' => $attempts,
+                'replayId' => '',
             ];
         }
     }
@@ -1091,7 +1098,7 @@ function flyResultsRecords(PDO $db, array $filters): array
                    COALESCE(NULLIF(motor, ''), '') AS motor,
                    COALESCE(NULLIF(prop, ''), '') AS prop,
                    COALESCE(NULLIF(battery, ''), '') AS battery,
-                   time, 0 AS stars, ts, attempts, kind
+                   time, 0 AS stars, ts, attempts, kind, event_key
             FROM (
                 SELECT r.user_id, r.name,
                        COALESCE(NULLIF(r.class_name, ''), e.class_name) AS class_name,
@@ -1101,6 +1108,7 @@ function flyResultsRecords(PDO $db, array $filters): array
                        COALESCE(NULLIF(r.prop, ''), e.prop) AS prop,
                        COALESCE(NULLIF(r.battery, ''), e.battery) AS battery,
                        r.fin AS time, e.finished_at AS ts,
+                       e.record_key AS event_key,
                        CASE WHEN e.rated = 1 THEN 'rated' ELSE 'training' END AS kind,
                        COUNT(*) OVER (
                            PARTITION BY e.track, e.mode,
@@ -1138,6 +1146,7 @@ function flyResultsRecords(PDO $db, array $filters): array
                 'ts' => (int) $row['ts'],
                 'kind' => (string) $row['kind'],
                 'attempts' => max(1, (int) $row['attempts']),
+                'replayId' => $replayIndex[(string) ($row['event_key'] ?? '')] ?? '',
             ];
         }
     }
@@ -1170,6 +1179,9 @@ function flyResultsRecords(PDO $db, array $filters): array
         } else {
             if ($cur['class_name'] === '' && $candidate['class_name'] !== '') {
                 $cur['class_name'] = $candidate['class_name'];
+            }
+            if (($cur['replayId'] ?? '') === '' && ($candidate['replayId'] ?? '') !== '') {
+                $cur['replayId'] = $candidate['replayId'];
             }
             $best[$entryKey] = $cur;
         }
@@ -1238,6 +1250,62 @@ function flyResultsRecords(PDO $db, array $filters): array
     ];
 }
 
+/**
+ * Дополнить строки рейтинга ссылкой на повтор последнего рейтингового заезда
+ * с этим участником (если такой повтор есть в архиве).
+ * @param array<int,array<string,mixed>> $rows
+ * @return array<int,array<string,mixed>>
+ */
+function flyResultsAttachLastReplays(PDO $db, array $rows): array
+{
+    if (!$rows) {
+        return $rows;
+    }
+    $ids = [];
+    foreach ($rows as $row) {
+        $uid = (int) ($row['user_id'] ?? 0);
+        if ($uid > 0) {
+            $ids[$uid] = true;
+        }
+    }
+    $found = [];
+    if ($ids) {
+        $index = flyReplaysEventIndex($db);
+        if ($index) {
+            $wanted = array_fill_keys(array_keys($ids), true);
+            $ph = implode(',', array_fill(0, count($wanted), '?'));
+            $stmt = $db->prepare(
+                "SELECT e.record_key, r.user_id
+                 FROM race_rows r JOIN race_events e ON e.id = r.event_id
+                 WHERE r.user_id IN ($ph)
+                 ORDER BY e.finished_at DESC, e.id DESC"
+            );
+            $stmt->execute(array_keys($wanted));
+            while ($hit = $stmt->fetch()) {
+                $uid = (int) $hit['user_id'];
+                if (isset($found[$uid])) {
+                    continue;
+                }
+                $rid = $index[(string) $hit['record_key']] ?? '';
+                if ($rid === '') {
+                    continue;
+                }
+                $found[$uid] = $rid;
+                unset($wanted[$uid]);
+                if (!$wanted) {
+                    break;
+                }
+            }
+        }
+    }
+    foreach ($rows as &$row) {
+        $uid = (int) ($row['user_id'] ?? 0);
+        $row['lastReplayId'] = $found[$uid] ?? '';
+    }
+    unset($row);
+    return $rows;
+}
+
 function flyResultsHistory(PDO $db, int $limit = 30): array
 {
     $limit = max(1, min(100, $limit));
@@ -1249,6 +1317,7 @@ function flyResultsHistory(PDO $db, int $limit = 30): array
     $stmt->bindValue(1, $limit, PDO::PARAM_INT);
     $stmt->execute();
     $events = $stmt->fetchAll();
+    $replayIndex = flyReplaysEventIndex($db);
     $rowStmt = $db->prepare(
         'SELECT user_id, name, class_name, model, motor, prop, battery, place, fin, time, prog, done, failed,
                 points, rating_before, rating_after, rating_delta
@@ -1296,6 +1365,7 @@ function flyResultsHistory(PDO $db, int $limit = 30): array
             'format' => (string) $e['format'],
             'rated' => (bool) $e['rated'],
             'finished_at' => (int) $e['finished_at'],
+            'replayId' => $replayIndex[(string) $e['record_key']] ?? '',
             'rows' => $rows,
         ];
     }

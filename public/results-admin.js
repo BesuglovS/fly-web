@@ -160,7 +160,13 @@ import { escapeHtml, fmtTime, fmtResult, fmtDelta } from './ui-format.js';
           '<div><div class="adm-event-title">' + escapeHtml(e.title || 'Заезд') +
             (e.label ? ' · ' + escapeHtml(e.label) : '') + '</div>' +
             '<div class="adm-badges">' + badges + '</div></div>' +
-          '<div class="adm-event-meta">' + escapeHtml(fmtTime(e.finished_at)) + '</div>' +
+          '<div class="adm-event-meta">' +
+            (e.replayId
+              ? '<a class="res-replay-link" href="/?replay=' + encodeURIComponent(String(e.replayId)) +
+                '" title="Открыть 3D-повтор заезда">▶ Смотреть повтор</a> '
+              : '') +
+            escapeHtml(fmtTime(e.finished_at)) +
+          '</div>' +
         '</div>' +
         '<div class="res-table-wrap" tabindex="0" role="region" aria-label="Таблица истории заездов">' +
         '<table class="adm-table">' +

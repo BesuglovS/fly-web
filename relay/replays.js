@@ -81,6 +81,11 @@ function sanitizeText(v, max) {
     .trim()
     .slice(0, max);
 }
+function sanitizeKey(v) {
+  return String(v == null ? '' : v)
+    .replace(/[^A-Za-z0-9:_\-.]/g, '')
+    .slice(0, 80);
+}
 function sanitizeChoice(list, v, fallback) {
   const s = String(v == null ? '' : v).trim().toLowerCase();
   return list.includes(s) ? s : (fallback || '');
@@ -96,6 +101,10 @@ function sanitizeStation(v) {
 function round(v, mul) {
   const n = Math.round(Number(v) * mul) / mul;
   return Number.isFinite(n) ? n : 0;
+}
+function maxNonNegInt(v) {
+  const n = Math.floor(Number(v) || 0);
+  return Number.isFinite(n) && n > 0 ? Math.min(1000000000, n) : 0;
 }
 function validVec(v, n) {
   return Array.isArray(v) && v.length >= n
@@ -172,6 +181,8 @@ function normalizeEntry(e) {
     heatLabel: sanitizeText(e.heatLabel, 40),
     round: Number(e.round) || 0,
     className: sanitizeText(e.className, 60),
+    roomId: maxNonNegInt(e.roomId),
+    raceKey: sanitizeKey(e.raceKey),
     interrupted: !!e.interrupted,
     reason: sanitizeText(e.reason, 40),
     pilots: (Array.isArray(e.pilots) ? e.pilots : []).slice(0, MAX_PILOTS).map((p, i) => ({
@@ -571,6 +582,7 @@ function begin(opts) {
       heatLabel: sanitizeText(o.heatLabel, 40),
       round: Number(o.round) || 0,
       className: sanitizeText(o.className, 60),
+      raceKey: sanitizeKey(o.raceKey),
       track: sanitizeTrack(o.track),
       map: sanitizeMap(o.map),
       mode: sanitizeMode(o.mode),
@@ -679,6 +691,7 @@ function finish(roomId, opts) {
   session.finished = true;
   try {
     const o = opts || {};
+    if (o.raceKey) session.raceKey = sanitizeKey(o.raceKey);
     const reason = sanitizeText(o.reason, 40);
     const interrupted = !!o.interrupted;
     const rawResults = Array.isArray(o.results) ? o.results : [];
@@ -750,6 +763,8 @@ function finish(roomId, opts) {
       heatLabel: session.heatLabel,
       round: session.round,
       className: session.className,
+      roomId: maxNonNegInt(session.roomId),
+      raceKey: sanitizeKey(session.raceKey),
       interrupted,
       reason,
       pilots: pilotsOut,
@@ -786,6 +801,8 @@ function finish(roomId, opts) {
       heatLabel: full.heatLabel,
       round: full.round,
       className: full.className,
+      roomId: full.roomId,
+      raceKey: full.raceKey,
       interrupted: full.interrupted,
       reason: full.reason,
       pilots: pilotsOut.map((p) => ({

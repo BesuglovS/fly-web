@@ -214,6 +214,10 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
         const stars = Number(r.stars) > 0
           ? '<span class="rec-stars">' + '★'.repeat(Math.min(3, Number(r.stars))) + '</span>'
           : '';
+        const replay = r.replayId
+          ? '<a class="res-replay-link" href="/?replay=' + encodeURIComponent(String(r.replayId)) +
+            '" title="Открыть 3D-повтор заезда">▶ Повтор</a>'
+          : '<span class="rec-no-replay">—</span>';
         return '<tr class="' + (isMe ? 'me ' : '') + (record ? 'record' : '') + '">' +
           '<td class="rank">' + Number(r.rank || 0) + '</td>' +
           '<td class="time">' + fmtSec(r.time) + stars + '</td>' +
@@ -224,6 +228,7 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
           '<td class="cls hide-sm">' + escapeHtml(r.class_name || '—') + '</td>' +
           '<td>' + kindBadge(r.kind) + '</td>' +
           '<td class="date hide-sm">' + escapeHtml(fmtDate(r.ts)) + '</td>' +
+          '<td class="replay">' + replay + '</td>' +
         '</tr>';
       }).join('');
       const shown = rows.length < Number(g.total)
@@ -240,7 +245,8 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
         '<div class="res-table-wrap" tabindex="0" role="region" aria-label="Таблица рекордов">' +
         '<table class="rec-table">' +
           '<thead><tr><th>#</th><th>Время</th><th>Пилот</th>' +
-            '<th>БПЛА и параметры</th><th class="hide-sm">Класс</th><th>Тип</th><th class="hide-sm">Дата</th></tr></thead>' +
+            '<th>БПЛА и параметры</th><th class="hide-sm">Класс</th><th>Тип</th><th class="hide-sm">Дата</th>' +
+            '<th>Повтор</th></tr></thead>' +
           '<tbody>' + rowsHtml + '</tbody>' +
         '</table></div>' +
       '</section>';

@@ -64,6 +64,15 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
     return { data, local: false };
   }
 
+  function replayUrl(id){
+    return '/?replay=' + encodeURIComponent(String(id || ''));
+  }
+  function replayLink(id, label){
+    if(!id) return '';
+    return '<a class="res-replay-link" href="' + escapeHtml(replayUrl(id)) +
+      '" title="Открыть 3D-повтор заезда">' + escapeHtml(label || '▶ Повтор') + '</a>';
+  }
+
   function setAuthPrompt(){
     elAuth.hidden = false;
     const back = location.href;
@@ -84,7 +93,11 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
       return '<tr' + (isMe ? ' class="me"' : '') + '>' +
         '<td class="rank">' + Number(r.rank || 0) + '</td>' +
         '<td class="name">' + escapeHtml(r.name || '') +
-          (r.provisional ? '<span class="res-pill">новичок</span>' : '') + '</td>' +
+          (r.provisional ? '<span class="res-pill">новичок</span>' : '') +
+          (r.lastReplayId
+            ? '<a class="res-replay-mini" href="' + escapeHtml(replayUrl(r.lastReplayId)) +
+              '" title="Повтор последнего заезда" aria-label="Повтор последнего заезда">▶</a>'
+            : '') + '</td>' +
         '<td>' + escapeHtml(r.class_name || '—') + '</td>' +
         '<td class="rating">' + Number(r.rating || 0) + '</td>' +
         '<td class="num">' + Number(r.races || 0) + '</td>' +
@@ -124,7 +137,9 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
           '<div class="res-event-title">' + escapeHtml(title) +
             '<span class="res-badge' + (rated ? ' rated' : '') + '">' +
               (rated ? 'рейтинговая' : 'тренировка') + '</span></div>' +
-          '<div class="res-event-meta">' + escapeHtml(meta) + '</div>' +
+          '<div class="res-event-meta">' + escapeHtml(meta) +
+            (e.replayId ? ' · ' + replayLink(e.replayId, '▶ Смотреть повтор') : '') +
+          '</div>' +
         '</div>' +
         '<div class="res-rows">' + rows.map((r) => {
           return '<div class="res-row' + (r.failed ? ' fail' : '') + '">' +

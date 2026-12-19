@@ -4008,6 +4008,7 @@ wss.on('connection', (ws, req) => {
         replays.finish(room.id, {
           reason: 'finish',
           results: rows.length ? rows : (Array.isArray(msg.rows) ? msg.rows : []),
+          raceKey: msg.race_key,
         });
         if (track && rows.length >= 2) {
           results.archiveNetEvent({

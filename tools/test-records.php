@@ -217,6 +217,48 @@ $check('admin model filter rows', count(flyResultsAdminQuery($db, ['model' => 'h
 $adminBuild = flyResultsAdminQuery($db, ['model' => 'hexa'])['events'][0];
 $check('admin event build fields', $adminBuild['model'] . '/' . $adminBuild['motor'] . '/' . $adminBuild['prop'] . '/' . $adminBuild['battery'], 'hexa/2807/5/6s');
 
+/* --- ссылки на 3D-повторы в истории и рекордах --- */
+$linkEvent = $event('comp:777:9', '9 A', 'utt2', 'angle', 1, $now - 100);
+$row($linkEvent, 20, 'Linker', 34.0, 1, 0, 1);
+$row($linkEvent, 21, 'Other', 40.0, 1, 0, 2);
+$db->prepare(
+    'INSERT INTO replays (id, kind, title, started_at, meta_json) VALUES (?, ?, ?, ?, ?)'
+)->execute([
+    'r-link-0001', 'comp', 'Link replay', $now,
+    json_encode(['id' => 'r-link-0001', 'compId' => '777', 'heatId' => 9], JSON_UNESCAPED_UNICODE),
+]);
+$histLink = 0;
+foreach (flyResultsHistory($db, 100) as $he) {
+    if ($he['key'] === 'comp:777:9') {
+        $histLink = $he['replayId'];
+    }
+}
+$check('history replayId', $histLink, 'r-link-0001');
+$adminLink = '';
+foreach (flyResultsAdminQuery($db, ['track' => 'utt2', 'page' => 1, 'per' => 25])['events'] as $ae) {
+    if ($ae['key'] === 'comp:777:9') {
+        $adminLink = $ae['replayId'];
+    }
+}
+$check('admin history replayId', $adminLink, 'r-link-0001');
+$linkBoard = flyResultsRecords($db, ['kind' => 'comp', 'track' => 'utt2', 'mode' => 'angle', 'per' => 10]);
+$linkRow = null;
+foreach ($linkBoard['groups'] as $g) {
+    if ($g['track'] === 'utt2' && $g['mode'] === 'angle') {
+        foreach ($g['rows'] as $rr) {
+            if ($rr['name'] === 'Linker') {
+                $linkRow = $rr;
+            }
+        }
+    }
+}
+$check('records replayId', $linkRow ? $linkRow['replayId'] : '', 'r-link-0001');
+$soloBoard = flyResultsRecords($db, ['kind' => 'solo', 'track' => 'utt1', 'per' => 10]);
+$soloReplay = $soloBoard['groups'][0]['rows'][0]['replayId'] ?? 'x';
+$check('solo records have no replay', $soloReplay, '');
+$lbLinked = flyResultsAttachLastReplays($db, [['user_id' => 20, 'name' => 'Linker']]);
+$check('rating lastReplayId', $lbLinked[0]['lastReplayId'], 'r-link-0001');
+
 if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");
     exit(1);

@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const replays = require('./replays');
 
 const RATING_START = 1200;
 const RATING_K = 24;
@@ -460,11 +461,64 @@ function rebuildRatings() {
   return map;
 }
 
+/* ─── ссылки на 3D-повторы заездов ───────────────────────────────────────
+   Повтор относится к заезду по ключу события: соревнования — comp:<id>:<heat>,
+   сетевые комнаты релея — lan:<roomId>:<raceKey>. Если на один заезд есть
+   несколько записей, показываем самый свежий повтор. */
+function replayEventIndex() {
+  const map = new Map();
+  let list = [];
+  try {
+    list = replays.list({ limit: 500 }) || [];
+  } catch (_) {
+    list = [];
+  }
+  list.slice().sort((a, b) => (Number(b.startedAt) - Number(a.startedAt))
+    || String(b.id).localeCompare(String(a.id))).forEach((rec) => {
+    if (!rec || !rec.id) return;
+    const keys = [];
+    if (rec.compId && Number(rec.heatId) > 0) {
+      keys.push('comp:' + rec.compId + ':' + Number(rec.heatId));
+    }
+    if (Number(rec.roomId) > 0 && rec.raceKey) {
+      keys.push('lan:' + Number(rec.roomId) + ':' + rec.raceKey);
+    }
+    for (const key of keys) {
+      if (!map.has(key)) map.set(key, String(rec.id));
+    }
+  });
+  return map;
+}
+
+function latestReplayByUser(userIds) {
+  const out = new Map();
+  const wanted = new Set((userIds || []).map((id) => Number(id) || 0).filter((id) => id > 0));
+  if (!wanted.size) return out;
+  const index = replayEventIndex();
+  if (!index.size) return out;
+  const events = state.archive.events.slice().sort((a, b) =>
+    ((Number(b.finishedAt) || 0) - (Number(a.finishedAt) || 0))
+    || String(b.key).localeCompare(String(a.key)));
+  for (const event of events) {
+    const rid = index.get(String(event && event.key));
+    if (!rid) continue;
+    for (const row of (event.rows || [])) {
+      const uid = Number(row && row.user_id) || 0;
+      if (!wanted.has(uid)) continue;
+      out.set(uid, rid);
+      wanted.delete(uid);
+      if (!wanted.size) return out;
+    }
+  }
+  return out;
+}
+
 function leaderboard(limit) {
   const rows = [...state.ratings.values()]
     .sort((a, b) => (b.rating - a.rating) || (b.races - a.races) || (b.wins - a.wins)
       || String(a.name).localeCompare(String(b.name), 'ru'))
     .slice(0, Math.max(1, Number(limit) || 50));
+  const lastReplays = latestReplayByUser(rows.map((r) => r.user_id));
   return rows.map((r, i) => ({
     rank: i + 1,
     user_id: r.user_id,
@@ -479,6 +533,7 @@ function leaderboard(limit) {
       : (r.races ? Math.round((r.place_sum / r.races) * 10) / 10 : 0),
     provisional: r.races < RATING_PROV_RACES,
     last_event_at: r.last_event_at,
+    lastReplayId: lastReplays.get(Number(r.user_id)) || '',
   }));
 }
 
@@ -487,10 +542,12 @@ function ratingFor(sid) {
 }
 
 function history(limit) {
+  const index = replayEventIndex();
   return state.archive.events
     .slice()
     .sort((a, b) => (b.finishedAt - a.finishedAt) || String(b.key).localeCompare(String(a.key)))
-    .slice(0, Math.max(1, Number(limit) || 30));
+    .slice(0, Math.max(1, Number(limit) || 30))
+    .map((e) => Object.assign({}, e, { replayId: index.get(String(e.key)) || '' }));
 }
 
 function shouldRate(event, reason) {
@@ -1050,6 +1107,7 @@ function records(urlObj) {
 
   const best = new Map();
   const summary = { runs: 0, solo: 0, training: 0, rated: 0 };
+  const replayIndex = kind === 'solo' ? new Map() : replayEventIndex();
 
   /* На релее нет auth-id, поэтому личность — имя. Одинаковые имена
      объединяются: так одиночный рекорд и результат соревнования одного
@@ -1070,8 +1128,9 @@ function records(urlObj) {
       candidate.attempts = cur.attempts;
       if (!candidate.class_name && cur.class_name) candidate.class_name = cur.class_name;
       best.set(entryKey, candidate);
-    } else if (!cur.class_name && candidate.class_name) {
-      cur.class_name = candidate.class_name;
+    } else {
+      if (!cur.class_name && candidate.class_name) cur.class_name = candidate.class_name;
+      if (!cur.replayId && candidate.replayId) cur.replayId = candidate.replayId;
     }
   }
 
@@ -1126,6 +1185,7 @@ function records(urlObj) {
           ts,
           kind: eventKind,
           attempts: 1,
+          replayId: replayIndex.get(String(event.key)) || '',
         });
       }
     }
@@ -1173,6 +1233,7 @@ function records(urlObj) {
         ts,
         kind: 'solo',
         attempts,
+        replayId: '',
       });
     }
   }

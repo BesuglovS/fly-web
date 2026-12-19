@@ -341,3 +341,70 @@ test('старые записи без параметров сборки зап�
   assert.equal(savedSolo.records[0].prop, '3');
   assert.equal(savedSolo.records[0].battery, '4s');
 });
+
+test('links to replay in history, records and leaderboard (relay)', (t) => {
+  const dir = tmpDir();
+  const ev = makeEvent('comp:c1:1');
+  ev.rated = true;
+  fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify({
+    version: 1,
+    updatedAt: Date.now(),
+    events: [ev],
+  }));
+  const replays = require('../replays');
+  replays.initReplays({ dataDir: dir });
+  results.initResults({ dataDir: dir, syncUrl: '', syncToken: '' });
+  t.after(() => {
+    try {
+      replays._state.recordings = [];
+      replays._state.active.clear();
+    } catch (_) {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+  });
+
+  replays.begin({
+    roomId: 5, kind: 'comp', compId: 'c1', heatId: 1,
+    startedAt: 1700000000000,
+    pilots: [{ key: 'u:1', userId: 1, clientId: 1, name: 'A' }],
+  });
+  replays.addSample(5, { clientId: 1, name: 'A' }, [0, 1, 0], [0, 0, 0, 1], 1700000000100);
+  const rep = replays.finish(5, { results: [] });
+  assert.ok(rep);
+  assert.equal(results.history(5)[0].replayId, rep.id);
+
+  const board = results.records(new URL('http://relay/api/results/records?track=utt1&mode=angle'));
+  const rowA = board.groups.flatMap((g) => g.rows).find((r) => r.name === 'A');
+  assert.ok(rowA);
+  assert.equal(rowA.replayId, rep.id);
+
+  const lb = results.leaderboard(10);
+  const la = lb.find((r) => r.user_id === 1);
+  assert.ok(la);
+  assert.equal(la.lastReplayId, rep.id);
+  const lbB = lb.find((r) => r.user_id === 2);
+  assert.equal(lbB.lastReplayId, rep.id, 'replay applies to all participants of the event');
+
+  assert.equal(results.archiveNetEvent({
+    roomId: 9, raceKey: 'r9:abc', track: 'utt1', mode: 'angle',
+    rows: [
+      { user_id: 1, name: 'A', done: true, fin: 45, time: 45, prog: 40 },
+      { user_id: 2, name: 'B', done: true, fin: 50, time: 50, prog: 40 },
+      { user_id: 3, name: 'C', done: true, fin: 20, time: 20, prog: 40 },
+    ],
+  }), true);
+  replays.begin({
+    roomId: 9, kind: 'room', track: 'utt1', mode: 'angle',
+    startedAt: 1700000005000,
+    pilots: [{ key: 'u:1', userId: 1, clientId: 1, name: 'A' }],
+  });
+  replays.addSample(9, { clientId: 1, name: 'A' }, [0, 1, 0], [0, 0, 0, 1], 1700000005100);
+  const rep2 = replays.finish(9, { reason: 'finish', raceKey: 'r9:abc', results: [] });
+  assert.ok(rep2);
+  const lanHist = results.history(5).find((e) => e.key === 'lan:9:r9:abc');
+  assert.ok(lanHist);
+  assert.equal(lanHist.replayId, rep2.id);
+  const lanBoard = results.records(new URL('http://relay/api/results/records?track=utt1&mode=angle'));
+  const lanRow = lanBoard.groups[0].rows.find((r) => r.name === 'C');
+  assert.ok(lanRow);
+  assert.equal(lanRow.replayId, rep2.id, 'record row links to the replay of the event with its best result');
+});

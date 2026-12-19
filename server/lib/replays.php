@@ -90,6 +90,13 @@ function flyReplaysValidId(string $id): bool
     return preg_match('/^[a-z0-9_-]{4,80}$/i', $id) === 1;
 }
 
+/** Ключ события архива результатов (как в results.js): только допустимые символы. */
+function flyReplaysKey($value): string
+{
+    $key = preg_replace('/[^A-Za-z0-9:_\-.]/', '', (string) $value) ?? '';
+    return mb_substr($key, 0, 80);
+}
+
 function flyReplaysFilePath(string $id): string
 {
     return flyReplaysDir() . DIRECTORY_SEPARATOR . $id . '.json.gz';
@@ -263,6 +270,8 @@ function flyReplaysNormalize(array $raw): array
         'heatLabel' => flyReplaysText($raw['heatLabel'] ?? '', 40),
         'round' => max(0, (int) ($raw['round'] ?? 0)),
         'className' => flyReplaysText($raw['className'] ?? '', 60),
+        'roomId' => max(0, min(1000000000, (int) ($raw['roomId'] ?? 0))),
+        'raceKey' => flyReplaysKey($raw['raceKey'] ?? ''),
         'interrupted' => !empty($raw['interrupted']),
         'reason' => flyReplaysText($raw['reason'] ?? '', 40),
         'pilots' => $pilots,
@@ -305,6 +314,53 @@ function flyReplaysRow(PDO $db, string $id): ?array
     $stmt->execute([$id]);
     $row = $stmt->fetch();
     return $row ?: null;
+}
+
+/**
+ * Ключи заездов архива, которые относятся к повтору. Сейчас это соревнования
+ * с релея: ключ события совпадает с 'comp:<compId>:<heatId>'.
+ *
+ * @return list<string>
+ */
+function flyReplaysEventKeys(array $meta): array
+{
+    $keys = [];
+    $compId = trim((string) ($meta['compId'] ?? ''));
+    $heatId = (int) ($meta['heatId'] ?? 0);
+    if ($compId !== '' && $heatId > 0) {
+        $keys[] = 'comp:' . $compId . ':' . $heatId;
+    }
+    return $keys;
+}
+
+/**
+ * Карта «ключ заезда → id повтора». При нескольких записях одного заезда
+ * берём самый свежий повтор.
+ *
+ * @return array<string,string>
+ */
+function flyReplaysEventIndex(PDO $db): array
+{
+    $out = [];
+    try {
+        $rows = $db->query(
+            'SELECT id, meta_json FROM replays ORDER BY started_at DESC, uploaded_at DESC'
+        )->fetchAll();
+    } catch (Throwable $e) {
+        return $out;
+    }
+    foreach ($rows as $row) {
+        $meta = json_decode((string) ($row['meta_json'] ?? ''), true);
+        if (!is_array($meta)) {
+            continue;
+        }
+        foreach (flyReplaysEventKeys($meta) as $key) {
+            if (!isset($out[$key])) {
+                $out[$key] = (string) $row['id'];
+            }
+        }
+    }
+    return $out;
 }
 
 function flyReplaysGet(PDO $db, string $id): ?array

@@ -44,6 +44,19 @@ if ($rows) {
         $me = $rows[$lbCount];
     }
 }
+/* Ссылка на повтор последнего рейтингового заезда с этим участником. */
+$withReplays = $leaderboard;
+if ($me !== null) {
+    $withReplays[] = $me;
+}
+if ($withReplays) {
+    $withReplays = flyResultsAttachLastReplays($db, $withReplays);
+    $lbCount = count($leaderboard);
+    $leaderboard = array_slice($withReplays, 0, $lbCount);
+    if ($me !== null) {
+        $me = $withReplays[$lbCount];
+    }
+}
 
 flyJson([
     'ok' => true,

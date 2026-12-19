@@ -217,10 +217,16 @@ try {
     const title = document.querySelector('#replayHud .rp-title');
     const seek = document.getElementById('rpSeek');
     const views = document.querySelectorAll('#rpViews button[data-replay-view]');
-    if (!play || !title || !seek || views.length < 3) return null;
-    return { title: title.textContent || '', max: Number(seek.max), views: views.length };
+    const leaders = document.querySelector('#rpViews button[data-replay-view="leaders"]');
+    if (!play || !title || !seek || !leaders || views.length < 4) return null;
+    return {
+      title: title.textContent || '',
+      max: Number(seek.max),
+      views: views.length,
+      leaders: leaders.textContent.trim(),
+    };
   }, 15000, 'replay hud');
-  if (!/Запись для браузера/.test(hud.title) || !(hud.max > 0)) {
+  if (!/Запись для браузера/.test(hud.title) || !(hud.max > 0) || hud.leaders !== 'Лидеры') {
     throw new Error('HUD повтора неверен: ' + JSON.stringify(hud));
   }
 
@@ -229,19 +235,24 @@ try {
   const t2 = await evalJs(`document.getElementById('rpTime').textContent`);
   if (t1 === t2) throw new Error('таймлайн повтора не идёт: ' + t1);
 
-  /* Пауза и выбор камеры за пилотом. */
+  /* Пауза, выбор камеры «Лидеры» и камеры за пилотом. */
   const controls = await evalJs(`(() => {
     document.getElementById('rpPlay').click();
     const paused = document.getElementById('rpPlay').textContent;
     const tBefore = document.getElementById('rpTime').textContent;
-    const pilotBtn = document.querySelectorAll('#rpViews button[data-replay-view]')[1];
+    const leadersBtn = document.querySelector('#rpViews button[data-replay-view="leaders"]');
+    leadersBtn.click();
+    const leadersSel = leadersBtn.classList.contains('sel');
+    const pilotBtn = document.querySelector('#rpViews button[data-replay-view]:not([data-replay-view="overview"]):not([data-replay-view="leaders"])');
     pilotBtn.click();
     const sel = pilotBtn.classList.contains('sel');
-    return { paused, tBefore, sel };
+    const leadersCleared = !leadersBtn.classList.contains('sel');
+    return { paused, tBefore, sel, leadersSel, leadersCleared };
   })()`);
   await sleep(250);
   const tAfter = await evalJs(`document.getElementById('rpTime').textContent`);
-  if (!/Играть|Заново/.test(controls.paused) || !controls.sel || controls.tBefore !== tAfter) {
+  if (!/Играть|Заново/.test(controls.paused) || !controls.sel || !controls.leadersSel
+    || !controls.leadersCleared || controls.tBefore !== tAfter) {
     throw new Error('управление повтором не сработало: ' + JSON.stringify({ controls, tAfter }));
   }
   const canvas = await evalJs(`(() => { const c = document.querySelector('#app canvas'); return !!c && c.width > 0 && c.height > 0; })()`);

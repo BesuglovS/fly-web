@@ -16106,6 +16106,8 @@ const replayState = {
   view: 'overview',
   seeking: false,
   camInit: false,
+  leadIds: [],
+  leaderOrder: [],
   els: {},
 };
 const _replayV = new THREE.Vector3();
@@ -16145,6 +16147,79 @@ function replayResultText(r){
   if(r.fin != null && Number.isFinite(Number(r.fin))) return Number(r.fin).toFixed(2) + ' с';
   if(r.done) return Number(r.time) > 0 ? Number(r.time).toFixed(2) + ' с' : 'финиш';
   return r.prog ? Number(r.prog) + '%' : '—';
+}
+/* Порядок бортов для режима «Лидеры»: сначала финишировавшие по местам
+   (итоговая таблица записи), затем остальные в порядке записи. */
+function replayLeaderOrder(){
+  const order = [];
+  const seen = new Set();
+  const results = Array.isArray(replayState.data && replayState.data.results)
+    ? replayState.data.results.slice()
+    : [];
+  results.sort((a, b) => (Number(a.place) || 999) - (Number(b.place) || 999));
+  for(const r of results){
+    const id = Number(r && r.pilotId) || 0;
+    if(!id || seen.has(id)) continue;
+    if(!replayState.pilots.some(p => p.id === id)) continue;
+    seen.add(id);
+    order.push(id);
+  }
+  for(const p of replayState.pilots){
+    if(!seen.has(p.id)){ seen.add(p.id); order.push(p.id); }
+  }
+  return order;
+}
+/* Группа «Лидеры» в повторе: первый видимый борт в порядке результатов и
+   ближайшие к нему — с тем же гистерезисом состава, что у наблюдателя. */
+function replayLeaderGroup(pilots){
+  const byId = new Map(pilots.map(p => [String(p.id), p]));
+  let leader = null;
+  for(const id of replayState.leaderOrder){
+    const p = byId.get(String(id));
+    if(p && p.obj && p.obj.visible){ leader = p; break; }
+  }
+  if(!leader){
+    for(const p of pilots){
+      if(p && p.obj && p.obj.visible){ leader = p; break; }
+    }
+  }
+  if(!leader){ replayState.leadIds = []; return []; }
+  const lp = leader.obj.position;
+  const leaderId = String(leader.id);
+
+  const held = [];
+  const heldIds = new Set([leaderId]);
+  for(const id of replayState.leadIds){
+    if(id === leaderId || held.length >= SPEC_LEADER_MAX - 1) continue;
+    const p = byId.get(id);
+    if(!p || !p.obj || !p.obj.visible) continue;
+    const d = p.obj.position.distanceTo(lp);
+    if(d > SPEC_LEADER_KEEP) continue;
+    held.push({ p, d });
+    heldIds.add(id);
+  }
+
+  const near = [];
+  for(const p of pilots){
+    if(!p || !p.obj || !p.obj.visible) continue;
+    const id = String(p.id);
+    if(id === leaderId || heldIds.has(id)) continue;
+    const d = p.obj.position.distanceTo(lp);
+    if(d <= SPEC_LEADER_RADIUS) near.push({ p, d });
+  }
+  near.sort((a, b) => a.d - b.d);
+  for(const cand of near){
+    if(held.length < SPEC_LEADER_MAX - 1){ held.push(cand); continue; }
+    let wi = -1, wd = -1;
+    for(let i = 0; i < held.length; i++){
+      if(held[i].d > wd){ wd = held[i].d; wi = i; }
+    }
+    if(wi >= 0 && cand.d < wd - SPEC_LEADER_SWAP) held[wi] = cand;
+  }
+
+  const group = [leader, ...held.map(h => h.p)];
+  replayState.leadIds = group.map(p => String(p.id));
+  return group;
 }
 function replayHudLoading(){
   const hud = document.getElementById('replayHud');
@@ -16235,7 +16310,10 @@ function replayRenderHud(data){
   meta.push('длительность: ' + replayFmtTime(replayState.durationMs));
   if(data.interrupted) meta.push('запись прервана');
 
-  const views = ['<button type="button" class="rp-view sel" data-replay-view="overview">Обзор</button>'];
+  const views = [
+    '<button type="button" class="rp-view sel" data-replay-view="overview">Обзор</button>',
+    '<button type="button" class="rp-view" data-replay-view="leaders" title="Следить за лидером и ближайшей группой">Лидеры</button>',
+  ];
   for(const p of replayState.pilots){
     views.push('<button type="button" class="rp-view" data-replay-view="' + p.id + '" title="Следить за бортом">' +
       '<i class="rp-dot rp-color-' + p.color + '"></i>' + escapeHtml(p.name) + '</button>');
@@ -16372,6 +16450,7 @@ function replayTogglePlay(){
   if(!replayState.playing && replayState.timeMs >= replayState.durationMs - 1){
     replayState.timeMs = 0;
     replayState.camInit = false;
+    replayState.leadIds = [];
     specCamOverview.userData.init = false;
   }
   replayState.playing = !replayState.playing;
@@ -16382,6 +16461,7 @@ function replaySeekTo(ms){
   if(!replayState.ready) return;
   replayState.timeMs = Math.max(0, Math.min(replayState.durationMs, Number(ms) || 0));
   replayState.camInit = false;
+  replayState.leadIds = [];
   specCamOverview.userData.init = false;
   replayApplyPoses(replayState.timeMs);
   replayUpdateClock();
@@ -16391,13 +16471,16 @@ function replaySeekBy(deltaMs){
 }
 function replaySetView(raw){
   let view = 'overview';
-  if(raw !== 'overview'){
+  if(raw === 'leaders'){
+    view = 'leaders';
+  } else if(raw !== 'overview'){
     const id = Number(raw) || 0;
     if(replayState.pilots.some(p => p.id === id)) view = id;
   }
   if(view === replayState.view) return;
   replayState.view = view;
   replayState.camInit = false;
+  replayState.leadIds = [];
   specCamOverview.userData.init = false;
   replayUpdatePlayState();
 }
@@ -16449,6 +16532,15 @@ function replayFrame(dt){
       for(const prop of p.props) prop.rotation.y += prop.userData.dir * 10 * spinDt;
     }
   }
+  if(replayState.view === 'leaders'){
+    const group = replayLeaderGroup(replayState.pilots);
+    const visible = replayState.pilots.filter(p => p.obj && p.obj.visible);
+    const cam = specOverviewCamera(group.length ? group : visible, W / H, stepDt);
+    cam.aspect = W / H;
+    cam.updateProjectionMatrix();
+    renderer.render(scene, cam);
+    return;
+  }
   const selected = replayState.view === 'overview'
     ? null
     : replayState.pilots.find(p => p.id === replayState.view && p.obj && p.obj.visible);
@@ -16485,9 +16577,11 @@ async function replayBoot(){
     replayState.view = 'overview';
     replayState.seeking = false;
     replayState.camInit = false;
+    replayState.leadIds = [];
     replayState.ready = false;
     replayApplyLevel(data);
     replayBuildDrones(data);
+    replayState.leaderOrder = replayLeaderOrder();
     replayRenderHud(data);
     replayApplyPoses(0);
     replayState.ready = true;

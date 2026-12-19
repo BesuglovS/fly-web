@@ -417,17 +417,22 @@ function Invoke-Preflight {
     @{ label = 'синтаксис public/app.js';    args = @('--check', (Join-Path $PSScriptRoot 'public\app.js')) },
     @{ label = 'синтаксис public/results.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\results.js')) },
     @{ label = 'синтаксис public/records.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\records.js')) },
+    @{ label = 'синтаксис public/replays.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\replays.js')) },
+    @{ label = 'синтаксис public/replay-player.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\replay-player.js')) },
+    @{ label = 'синтаксис public/replay-api.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\replay-api.js')) },
     @{ label = 'синтаксис public/fpv-utils.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\fpv-utils.js')) },
     @{ label = 'синтаксис public/net-clock.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\net-clock.js')) },
     @{ label = 'синтаксис relay/server.js';  args = @('--check', (Join-Path $PSScriptRoot 'relay\server.js')) },
     @{ label = 'синтаксис relay/supervisor.js'; args = @('--check', (Join-Path $PSScriptRoot 'relay\supervisor.js')) },
     @{ label = 'синтаксис relay/results.js'; args = @('--check', (Join-Path $PSScriptRoot 'relay\results.js')) },
+    @{ label = 'синтаксис relay/replays.js'; args = @('--check', (Join-Path $PSScriptRoot 'relay\replays.js')) },
     @{ label = 'кодировка';                  args = @((Join-Path $PSScriptRoot 'tools\check-encoding.mjs')) },
     @{ label = 'реестр уровней';             args = @((Join-Path $PSScriptRoot 'tools\check-levels.mjs')) },
     @{ label = 'зачёт ворот';                args = @((Join-Path $PSScriptRoot 'tools\test-gates.mjs')) },
     @{ label = 'клиентская логика';          args = @((Join-Path $PSScriptRoot 'tools\test-client-logic.mjs')) },
     @{ label = 'браузерный smoke';           args = @((Join-Path $PSScriptRoot 'tools\test-browser-smoke.mjs')) },
     @{ label = 'LAN browser E2E';            args = @((Join-Path $PSScriptRoot 'tools\test-browser-lan-e2e.mjs')) },
+    @{ label = 'браузерный повтор';          args = @((Join-Path $PSScriptRoot 'tools\test-browser-replay.mjs')) },
     @{ label = 'манифест fly-relay.zip';     args = @((Join-Path $PSScriptRoot 'tools\check-relay-zip.mjs')); optional = [bool]$SkipRelayZipCheck }
   )
 
@@ -449,7 +454,7 @@ function Invoke-Preflight {
   if ($php) {
     $phpTests = @(
       'test-rating.php', 'test-signals.php', 'test-results.php', 'test-records.php',
-      'test-report.php', 'test-maintenance.php', 'test-migration.php'
+      'test-report.php', 'test-maintenance.php', 'test-migration.php', 'test-replays.php'
     )
     foreach ($name in $phpTests) {
       $path = Join-Path $PSScriptRoot ('tools\' + $name)

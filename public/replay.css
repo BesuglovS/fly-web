@@ -19,6 +19,16 @@ body.replay-mode #countdown,
 body.replay-mode #fpvHud,
 body.replay-mode #rotateHint,
 body.replay-mode .stick{display:none !important}
+body.replay-mode #replayWarning{display:none !important}
+.replay-warning{position:fixed;left:50%;top:74px;transform:translateX(-50%);z-index:58;
+  max-width:min(780px,92vw);padding:10px 15px;border-radius:11px;
+  border:1px solid rgba(255,224,102,.6);background:rgba(44,34,6,.94);
+  color:#fff3c4;font:600 13px/1.45 "Segoe UI",system-ui,Arial,sans-serif;
+  box-shadow:0 12px 36px rgba(0,0,0,.45);text-align:center;pointer-events:none}
+.replay-warning[data-code="replay_site_full"],
+.replay-warning[data-code="replay_site_offline"],
+.replay-warning[data-code="replay_sync_disabled"]{
+  border-color:rgba(255,92,77,.65);background:rgba(52,15,12,.95);color:#ffe0dc}
 body.replay-mode{overflow:hidden;background:#08111b}
 body.replay-mode #app canvas{touch-action:none}
 

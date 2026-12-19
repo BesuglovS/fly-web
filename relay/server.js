@@ -358,6 +358,36 @@ function compRaceElapsed(heat) {
   const started = Number(heat && heat.startedAt) || 0;
   return started > 0 ? Math.max(0, (Date.now() - started) / 1000) : 0;
 }
+/* Предупреждение о синхронизации повторов на сайт: показывается при старте
+   заезда и на доске. Локальная запись при этом продолжается всегда. */
+function replaySiteWarning() {
+  const s = replays.siteStatusPublic();
+  if (!s.configured) {
+    return {
+      code: 'replay_sync_disabled',
+      message: 'Синхронизация повторов с сайтом не настроена — заезд будет записан только на локальном релее.',
+    };
+  }
+  if (!s.online && s.lastCheckAt > 0) {
+    return {
+      code: 'replay_site_offline',
+      message: 'Сайт недоступен — повторы останутся на локальном релее и отправятся позже.',
+    };
+  }
+  if (s.full) {
+    return {
+      code: 'replay_site_full',
+      message: 'На сайте закончилось место для повторов (500 МБ) — этот заезд будет записан только на локальном релее. Скачайте и удалите старые записи на сайте.',
+    };
+  }
+  if (s.near) {
+    return {
+      code: 'replay_site_near',
+      message: 'На сайте осталось мало места для повторов — скачайте и удалите старые записи, иначе новые перестанут туда попадать.',
+    };
+  }
+  return null;
+}
 
 /* ═══════════════════════════════════════════════════════════════════
    СОРЕВНОВАНИЕ
@@ -1746,6 +1776,7 @@ function compPublic(opts) {
       : 0,
     standings: compStandings(),
     stations,
+    replaySite: replays.siteStatusPublic(),
   };
 }
 function compSelfFor(client) {
@@ -2322,6 +2353,10 @@ function compStartHeat(adminClient) {
     })),
   });
 
+  const replayWarning = replaySiteWarning();
+  if (replayWarning && adminClient && adminClient.ws) {
+    send(adminClient.ws, Object.assign({ t: 'replay_warning' }, replayWarning));
+  }
   const ownerComp = comp;
   const startToken = heat.startToken;
   if (comp.phaseTimer) clearTimeout(comp.phaseTimer);
@@ -3145,6 +3180,7 @@ function roomInfo(room) {
       ? Math.max(0, (Date.now() - Number(room.raceStartedAt || room.startedAt)) / 1000)
       : 0,
     max: room.max,
+    replaySite: replays.siteStatusPublic(),
   };
 }
 function participants(room) {
@@ -3466,7 +3502,15 @@ function applyControl(room, client, ctrl) {
      открытия камеры/подготовки. */
   if ('raceStartedAt' in ctrl && room.started) {
     room.raceStartedAt = Date.now();
-    beginRoomReplay(room);
+    if (!(room.params && room.params.competition)) {
+      beginRoomReplay(room);
+      const warning = replaySiteWarning();
+      if (warning) {
+        for (const c of room.members.values()) {
+          send(c.ws, Object.assign({ t: 'replay_warning' }, warning));
+        }
+      }
+    }
   }
   if ('title' in ctrl) { const t = sanitizeName(ctrl.title, 60); if (t) room.title = t; }
   if ('max' in ctrl && !room.pair && !room.director) {
@@ -4076,8 +4120,12 @@ results.initResults({
   syncToken: process.env.FLY_SYNC_TOKEN || '',
 });
 
-/* Запись заездов для 3D-повтора (локально, без синхронизации на сайт). */
-replays.initReplays({ dataDir: COMP_STATE_DIR });
+/* Запись заездов для 3D-повтора и фоновая синхронизация на сайт. */
+replays.initReplays({
+  dataDir: COMP_STATE_DIR,
+  syncUrl: process.env.FLY_SYNC_URL || 'https://fly.nayanovaacademy.ru',
+  syncToken: process.env.FLY_SYNC_TOKEN || '',
+});
 
 /* Ошибка сервера (занятый порт, нет прав) должна завершать процесс:
    иначе окно консоли выглядит живым, а страница не отвечает. */

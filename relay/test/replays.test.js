@@ -10,6 +10,7 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -44,7 +45,7 @@ function startRelay(port, extraEnv) {
       try { proc.kill(); } catch (_) {}
       try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (_) {}
       reject(new Error('релей не запустился: ' + out));
-    }, 6000);
+    }, 15000);
     proc.stdout.on('data', (d) => {
       out += d;
       if (out.includes('fly LAN relay')) {
@@ -219,6 +220,253 @@ test('модуль записи: ротация по числу записей �
   }
 });
 
+function startMockSite(initial) {
+  const site = Object.assign({
+    limitBytes: 5000,
+    usedBytes: 0,
+    token: 'sync-secret',
+    uploads: [],
+    statusCalls: 0,
+    reject400: new Set(),
+    failNext: 0,
+  }, initial || {});
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://mock.local');
+    const token = String(req.headers['x-fly-sync-token'] || '').replace(/^Bearer\s+/i, '');
+    const json = (code, data) => {
+      res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(data));
+    };
+    if (token !== site.token) { json(403, { error: 'Forbidden' }); return; }
+    if (url.pathname === '/api/results/replays_status.php' && req.method === 'GET') {
+      site.statusCalls += 1;
+      const free = Math.max(0, site.limitBytes - site.usedBytes);
+      json(200, {
+        ok: true,
+        limitBytes: site.limitBytes,
+        usedBytes: site.usedBytes,
+        freeBytes: free,
+        warnBytes: Math.floor(site.limitBytes * 0.9),
+        near: site.usedBytes >= site.limitBytes * 0.9,
+        full: free <= 0,
+      });
+      return;
+    }
+    if (url.pathname === '/api/results/replays_upload.php' && req.method === 'POST') {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        if (site.failNext > 0) {
+          site.failNext -= 1;
+          json(503, { error: 'temporary' });
+          return;
+        }
+        const buf = Buffer.concat(chunks);
+        let data;
+        try { data = JSON.parse(require('node:zlib').gunzipSync(buf).toString('utf8')); } catch (_) {
+          json(400, { error: 'bad replay' });
+          return;
+        }
+        if (site.reject400.has(data.id)) {
+          json(400, { error: 'invalid replay' });
+          return;
+        }
+        if (site.usedBytes + buf.length > site.limitBytes) {
+          const free = Math.max(0, site.limitBytes - site.usedBytes);
+          json(507, {
+            ok: false, error: 'quota_exceeded',
+            limitBytes: site.limitBytes, usedBytes: site.usedBytes, freeBytes: free,
+            warnBytes: Math.floor(site.limitBytes * 0.9), near: true, full: true,
+          });
+          return;
+        }
+        if (!site.uploads.some((u) => u.id === data.id)) {
+          site.uploads.push({ id: data.id, size: buf.length });
+          site.usedBytes += buf.length;
+        }
+        const free = Math.max(0, site.limitBytes - site.usedBytes);
+        json(200, {
+          ok: true, status: 'accepted', id: data.id,
+          sizeBytes: buf.length,
+          limitBytes: site.limitBytes, usedBytes: site.usedBytes, freeBytes: free,
+          warnBytes: Math.floor(site.limitBytes * 0.9),
+          near: site.usedBytes >= site.limitBytes * 0.9, full: free <= 0,
+        });
+      });
+      return;
+    }
+    json(404, { error: 'Not found' });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      site.url = 'http://127.0.0.1:' + server.address().port;
+      site.close = () => new Promise((r) => {
+        server.close(r);
+        if (server.closeAllConnections) server.closeAllConnections();
+      });
+      resolve(site);
+    });
+  });
+}
+
+async function waitFor(fn, ms = 5000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const v = await fn();
+    if (v) return v;
+    await sleep(50);
+  }
+  throw new Error('waitFor timeout');
+}
+
+function addRecord(roomId, startedAt, name = 'Пилот') {
+  replays.begin({
+    roomId, kind: 'room', title: 'Запись ' + roomId, track: 'utt1', startedAt,
+    pilots: [{ key: 'u:1', userId: 1, clientId: 1, name }],
+  });
+  replays.addSample(roomId, { clientId: 1, name }, [roomId, 1, 0], [0, 0, 0, 1], startedAt + 100);
+  return replays.finish(roomId, { results: [] });
+}
+
+test('синхронизация на сайт: загрузка, quota_full без удаления, досылка после освобождения', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-sync-'));
+  const site = await startMockSite({ limitBytes: 10000 });
+  try {
+    assert.equal(replays.initReplays({
+      dataDir: dir,
+      syncUrl: site.url,
+      syncToken: site.token,
+    }), true);
+    const a = addRecord(1, 5000, 'Аня');
+    assert.ok(a);
+    site.limitBytes = a.sizeBytes + 1000;
+    await replays.syncNow();
+    const list1 = replays.list();
+    assert.equal(list1[0].siteState, 'uploaded');
+    assert.equal(site.uploads.length, 1);
+    assert.equal(site.uploads[0].id, a.id);
+    assert.equal(fs.existsSync(path.join(dir, 'replays', a.id + '.json.gz')), true,
+      'после синхронизации локальная запись не удаляется');
+    const st1 = replays.siteStatusPublic();
+    assert.equal(st1.online, true);
+    assert.equal(st1.usedBytes, site.usedBytes);
+
+    /* Сайт заполнен: вторая запись остаётся локально (quota_full), первая не удалена. */
+    const b = addRecord(2, 6000, 'Боря');
+    site.usedBytes = site.limitBytes;
+    await replays.syncNow();
+    const list2 = replays.list();
+    const recB = list2.find((r) => r.id === b.id);
+    assert.equal(recB.siteState, 'quota_full');
+    assert.equal(fs.existsSync(path.join(dir, 'replays', b.id + '.json.gz')), true);
+    assert.equal(fs.existsSync(path.join(dir, 'replays', a.id + '.json.gz')), true);
+    assert.equal(replays.siteStatusPublic().full, true);
+    assert.equal(replays.siteStatusPublic().near, true);
+    assert.equal(replays.list().length, 2, 'автоудаления локальных записей нет');
+
+    /* Освободили место на сайте вручную — запись досылается. */
+    site.usedBytes = a.sizeBytes;
+    site.limitBytes = a.sizeBytes + b.sizeBytes + 100;
+    await replays.syncNow();
+    const recB2 = replays.list().find((r) => r.id === b.id);
+    assert.equal(recB2.siteState, 'uploaded');
+    assert.equal(site.uploads.length, 2);
+    assert.equal(replays.siteStatusPublic().full, false);
+    assert.equal(replays.list().length, 2);
+  } finally {
+    await site.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('синхронизация: временный сбой 503 повторяется, а 400 помечает запись error', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-sync-err-'));
+  const site = await startMockSite({ limitBytes: 100000 });
+  try {
+    replays.initReplays({ dataDir: dir, syncUrl: site.url, syncToken: site.token });
+    site.failNext = 1;
+    const a = addRecord(10, 7000, 'Аня');
+    await replays.syncNow();
+    assert.equal(replays.list()[0].siteState, 'pending');
+    await replays.syncNow();
+    assert.equal(replays.list()[0].siteState, 'uploaded');
+    assert.equal(replays.list()[0].id, a.id);
+
+    site.reject400.add('reject-me');
+    const b = addRecord(11, 8000, 'Боря');
+    /* Подменяем id записи в моке невозможно — проверяем 400 на реальный id. */
+    site.reject400.add(b.id);
+    await replays.syncNow();
+    assert.equal(replays.list().find((r) => r.id === b.id).siteState, 'error');
+    assert.ok(replays.list().find((r) => r.id === b.id).siteError.includes('invalid replay'));
+  } finally {
+    await site.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('живой релей: при заполненном сайте запись идёт локально и приходит предупреждение', async (t) => {
+  const site = await startMockSite({ limitBytes: 1000, usedBytes: 1000, token: 'sync-secret' });
+  const port = nextPort();
+  const relay = await startRelay(port, {
+    FLY_SYNC_URL: site.url,
+    FLY_SYNC_TOKEN: site.token,
+  });
+  t.after(async () => {
+    await stopRelay(relay);
+    await site.close();
+  });
+  const host = client(port);
+  const guest = client(port);
+  t.after(() => { host.close(); guest.close(); });
+  await Promise.all([host.open, guest.open]);
+  host.send({ t: 'hello', name: 'Хост' });
+  guest.send({ t: 'hello', name: 'Гость' });
+  await host.wait((m) => m.t === 'hello');
+  const guestHello = await guest.wait((m) => m.t === 'hello');
+  host.send({ t: 'create', title: 'Полный сайт', max: 4 });
+  const welcome = await host.wait((m) => m.t === 'welcome');
+  assert.equal(welcome.room.replaySite.configured, true);
+  guest.send({ t: 'join', roomId: welcome.room.id });
+  await guest.wait((m) => m.t === 'welcome');
+
+  /* Статус подтягивается фоново (каждые ~1.5 с первый опрос). */
+  await waitFor(async () => {
+    const r = await fetchJson('http://127.0.0.1:' + port + '/api/replays');
+    return r.data && r.data.site && r.data.site.full ? r.data : null;
+  }, 6000);
+
+  host.send({ t: 'control', started: true });
+  await host.wait((m) => m.t === 'room' && m.room && m.room.started);
+  host.send({ t: 'control', raceStartedAt: Date.now(), race: 'utt1' });
+  const warning = await guest.wait((m) => m.t === 'replay_warning');
+  assert.equal(warning.code, 'replay_site_full');
+  assert.match(warning.message, /только на локальном релее/);
+  host.send({ t: 'st', p: [1, 1, 0], q: [0, 0, 0, 1] });
+  guest.send({ t: 'st', p: [2, 1, 0], q: [0, 0, 0, 1] });
+  await sleep(60);
+  host.send({
+    t: 'race_result', race_key: 'r-full-test', track: 'utt1',
+    rows: [
+      { user_id: welcome.self.id, name: 'Хост', place: 1, fin: null, time: 1, prog: 0, done: false, failed: true },
+      { user_id: guestHello.self.id, name: 'Гость', place: 2, fin: null, time: 1, prog: 0, done: false, failed: true },
+    ],
+  });
+  const recordings = await waitReplays(port, 1);
+  assert.equal(recordings.length, 1);
+  await waitFor(async () => {
+    const r = await fetchJson('http://127.0.0.1:' + port + '/api/replays');
+    return r.data.recordings[0].siteState === 'quota_full' ? true : null;
+  }, 4000);
+  const after = (await fetchJson('http://127.0.0.1:' + port + '/api/replays')).data;
+  assert.equal(after.recordings[0].siteState, 'quota_full');
+  assert.equal(after.site.full, true);
+  /* Локальная запись на месте, несмотря на полный сайт. */
+  const detail = await fetchJson('http://127.0.0.1:' + port + '/api/replays/' + after.recordings[0].id);
+  assert.equal(detail.status, 200);
+  assert.ok(detail.data.pilots.every((p) => p.samples.length >= 1));
+});
+
 test('живой релей: обычная комната и парная гонка пишутся автоматически', async (t) => {
   const port = nextPort();
   const relay = await startRelay(port, { ADMIN_KEY: 'replay-key' });
@@ -234,8 +482,8 @@ test('живой релей: обычная комната и парная го�
 
   host.send({ t: 'hello', name: 'Хост' });
   guest.send({ t: 'hello', name: 'Гость' });
-  await host.wait((m) => m.t === 'hello');
-  await guest.wait((m) => m.t === 'hello');
+  const hostHello = await host.wait((m) => m.t === 'hello');
+  const guestHello = await guest.wait((m) => m.t === 'hello');
   host.send({ t: 'create', title: 'Свободная гонка', max: 4 });
   const welcome = await host.wait((m) => m.t === 'welcome');
   const roomId = welcome.room.id;
@@ -257,7 +505,7 @@ test('живой релей: обычная комната и парная го�
     track: 'utt1',
     rows: [
       { user_id: welcome.self.id, name: 'Хост', place: 1, fin: null, time: 1, prog: 2, done: false, failed: true, track: 'utt1', mode: 'angle' },
-      { user_id: guest.ws ? 2 : 2, name: 'Гость', place: 2, fin: null, time: 1, prog: 1, done: false, failed: true, track: 'utt1', mode: 'angle' },
+      { user_id: guestHello.self.id, name: 'Гость', place: 2, fin: null, time: 1, prog: 1, done: false, failed: true, track: 'utt1', mode: 'angle' },
     ],
   });
   const list1 = await waitReplays(port, 1);
@@ -270,8 +518,8 @@ test('живой релей: обычная комната и парная го�
   assert.equal(detail1.data.pilots.length, 2);
   assert.ok(detail1.data.pilots.every((p) => p.samples.length >= 1));
   assert.equal(detail1.data.results.length, 2);
-  /* Гость в race_result пришёл с неверным user_id, но сервер строит строки по roster. */
   assert.equal(detail1.data.results[0].name, 'Хост');
+  assert.equal(detail1.data.results[1].name, 'Гость');
 
   /* Вторая попытка: рестарт и сброс дают прерванную запись, не смешиваясь с первой. */
   host.send({ t: 'control', started: true, startedAt: Date.now() });

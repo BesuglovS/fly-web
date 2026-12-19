@@ -3,6 +3,7 @@ import { TRACKS } from './tracks.js';
 import { compassTicks, activeRaceTime } from './fpv-utils.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from './net-clock.js';
 import { sampleAt, replayDuration } from './replay-player.js';
+import { replayApiMode, replayGetUrl } from './replay-api.js';
 
 /* Режим 3D-повтора заезда: ?replay=<id> на локальном релее. */
 const REPLAY_QS = new URLSearchParams(location.search);
@@ -2791,9 +2792,10 @@ function relayOnMessage(data){
     }
     return;
   }
+  if(m.t === 'replay_warning'){ setReplayWarning(m.message || 'Запись повтора на сайте недоступна', 12000, m.code || '', false); return; }
   if(m.t === 'comp'){ compOnState(m); return; }
-  if(m.t === 'welcome'){ relayEnter(m); return; }
-  if(m.t === 'room'){ relayRoomUpdate(m); return; }
+  if(m.t === 'welcome'){ relayEnter(m); syncReplaySiteWarning(m.room && m.room.replaySite); return; }
+  if(m.t === 'room'){ relayRoomUpdate(m); syncReplaySiteWarning(m.room && m.room.replaySite); return; }
   if(m.t === 'st'){
     const p = netRoom.peers.get(Number(m.id));
     if(p && Array.isArray(m.p) && Array.isArray(m.q)){
@@ -7775,6 +7777,7 @@ function compOnState(m){
   }
   netRoom.comp = c;
   netRoom.compSelf = self;
+  if(c && COMP_ADMIN_PAGE) syncReplaySiteWarning(c.replaySite);
   if(c) compApplyDrone(c);
   if(self && self.name) netRoom.selfName = self.name;
   if(NET_STATION){
@@ -16102,15 +16105,19 @@ function replayHudLoading(){
     '<a class="rp-back" href="/replays.html">← Все повторы</a></div>' +
     '<div class="rp-loading">Загрузка повтора…</div>';
 }
-function replayHudError(message){
+function replayHudError(message, needLogin){
   const hud = document.getElementById('replayHud');
   if(!hud) return;
+  const loginUrl = 'https://auth.nayanovaacademy.ru/index.php?page=login&redirect=' + encodeURIComponent(location.href);
   hud.innerHTML =
     '<div class="rp-top"><span></span>' +
     '<a class="rp-back" href="/replays.html">← Все повторы</a></div>' +
     '<div class="rp-error" role="alert"><b>Не удалось открыть повтор</b><br>' +
     escapeHtml(message || 'ошибка') +
-    '<p><a href="/replays.html">К списку повторов</a></p></div>';
+    (needLogin
+      ? '<p><a href="' + escapeHtml(loginUrl) + '" rel="noopener">Войти через портал</a> и открыть повтор снова.</p>'
+      : '<p><a href="/replays.html">К списку повторов</a></p>') +
+    '</div>';
 }
 
 function replayApplyLevel(data){
@@ -16409,11 +16416,17 @@ function replayFrame(dt){
 async function replayBoot(){
   replayHudLoading();
   try{
-    const res = await fetch('/api/replays/' + encodeURIComponent(REPLAY_ID), {
+    const apiMode = replayApiMode();
+    const res = await fetch(replayGetUrl(apiMode, REPLAY_ID), {
       headers: { 'Accept': 'application/json' },
+      credentials: 'include',
     });
     let data = null;
     try{ data = await res.json(); }catch(_){}
+    if(res.status === 401) {
+      replayHudError('Повторы на сайте доступны после входа через портал', true);
+      return;
+    }
     if(!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
     if(!Array.isArray(data.pilots)) throw new Error('повреждённая запись');
     replayState.data = data;
@@ -16433,6 +16446,41 @@ async function replayBoot(){
     replayUpdatePlayState();
   }catch(err){
     replayHudError(err && err.message ? err.message : 'ошибка сети');
+  }
+}
+
+/* Предупреждение о синхронизации повторов на сайт (лимит/нет места/офлайн). */
+let replayWarningTimer = null;
+function setReplayWarning(text, ms, code, persistent){
+  const el = document.getElementById('replayWarning');
+  if(!el) return;
+  if(replayWarningTimer){ clearTimeout(replayWarningTimer); replayWarningTimer = null; }
+  if(!text){
+    el.hidden = true;
+    el.textContent = '';
+    el.dataset.code = '';
+    el.dataset.persistent = '';
+    return;
+  }
+  el.textContent = text;
+  el.dataset.code = code || '';
+  el.dataset.persistent = persistent ? '1' : '';
+  el.hidden = false;
+  if(ms > 0){
+    replayWarningTimer = setTimeout(()=>{ el.hidden = true; replayWarningTimer = null; }, ms);
+  }
+}
+function syncReplaySiteWarning(site){
+  if(!site || !site.configured) return;
+  const el = document.getElementById('replayWarning');
+  if(site.online && site.full){
+    setReplayWarning('На сайте закончилось место для повторов (500 МБ) — новые заезды записываются только на локальном релее. Скачайте и удалите старые записи на сайте.', 0, 'replay_site_full', true);
+  } else if(site.online && site.near){
+    setReplayWarning('На сайте осталось мало места для повторов — скачайте и удалите старые записи, иначе новые перестанут туда попадать.', 0, 'replay_site_near', true);
+  } else if(!site.online && site.lastCheckAt > 0){
+    setReplayWarning('Сайт недоступен — повторы останутся на локальном релее и отправятся позже.', 0, 'replay_site_offline', true);
+  } else if(el && el.dataset.persistent === '1'){
+    setReplayWarning('', 0, '', false);
   }
 }
 

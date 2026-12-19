@@ -59,7 +59,7 @@ class FlyDb
                        иначе оба делают ALTER TABLE, и второй падает с «duplicate
                        column name» (необработанный 500). Внутри immediateTxn второй
                        прочитает уже поднятую user_version и пропустит миграции. */
-                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 12) {
+                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 13) {
                         self::immediateTxn($pdo, static function (PDO $db): void {
                             self::migrate($db);
                         });
@@ -169,6 +169,34 @@ class FlyDb
             self::migrateV12($db);
             $db->exec('PRAGMA user_version = 12');
         }
+        if ($version < 13) {
+            self::migrateV13($db);
+            $db->exec('PRAGMA user_version = 13');
+        }
+    }
+
+    /**
+     * Миграция v13: метаданные загруженных с LAN-релея 3D-повторов заездов.
+     * Сами gzip-JSON файлы лежат рядом с БД в data/replays/ и переживают
+     * деплой; таблица хранит список, размеры и учёт лимита 500 МБ.
+     */
+    private static function migrateV13(PDO $db): void
+    {
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS replays (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL DEFAULT 'room',
+                title TEXT NOT NULL DEFAULT '',
+                started_at INTEGER NOT NULL DEFAULT 0,
+                finished_at INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                sha256 TEXT NOT NULL DEFAULT '',
+                meta_json TEXT NOT NULL DEFAULT '',
+                uploaded_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_replays_started ON replays(started_at DESC, uploaded_at DESC);
+        ");
     }
 
     /**

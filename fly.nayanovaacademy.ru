@@ -97,8 +97,9 @@ server {
         include fastcgi_params;
         fastcgi_read_timeout 30s;
         fastcgi_send_timeout 30s;
-        # Синхронизация архива релея (пачки событий) — не больше 2 МБ.
-        client_max_body_size 2m;
+        # Синхронизация архива релея (пачки событий) и загрузка 3D-повторов
+        # (gzip-JSON заезда, серверный предел 6 МБ) — до 8 МБ.
+        client_max_body_size 8m;
 
         add_header Cache-Control "no-store" always;
         add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;

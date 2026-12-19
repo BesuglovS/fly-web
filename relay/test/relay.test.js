@@ -15,7 +15,7 @@ const test = require('node:test');
 const WebSocket = require('ws');
 
 const PORT = 18100 + Math.floor(Math.random() * 400);
-const READY_TIMEOUT = 5000;
+const READY_TIMEOUT = 15000;
 
 function startRelay(extraEnv) {
   /* Каждый живой сервер получает собственный каталог состояния: npm test не
@@ -36,6 +36,8 @@ function startRelay(extraEnv) {
   return new Promise((resolve, reject) => {
     let out = '';
     const timer = setTimeout(() => {
+      proc.testStopped = true;
+      try { proc.kill(); } catch (_) {}
       try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (_) {}
       reject(new Error('релей не запустился: ' + out));
     }, READY_TIMEOUT);

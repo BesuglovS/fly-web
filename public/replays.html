@@ -12,11 +12,12 @@
   <main class="res-wrap">
     <header class="res-head">
       <div>
-        <div class="res-kicker">локальный LAN-релей · симулятор БПЛА</div>
+        <div class="res-kicker">fly-web · симулятор БПЛА</div>
         <h1>Повторы заездов</h1>
-        <p class="res-sub">Релей автоматически записывает телеметрию всех сетевых заездов:
-          соревнований, парных гонок, гонок с наблюдателем и свободных комнат.
-          Откройте запись, чтобы посмотреть 3D-повтор с обзорной или следящей камерой.</p>
+        <p class="res-sub">Релей автоматически записывает телеметрию всех сетевых заездов и отправляет
+          завершённые записи на сайт. На сайте доступны загруженные повторы; место для них ограничено
+          500 МБ. Если место заканчивается, старые записи можно скачать и удалить вручную — новые
+          заезды при этом всегда записываются на локальном релее.</p>
       </div>
       <div class="res-head-actions">
         <button type="button" id="repRefresh" class="res-btn">Обновить</button>
@@ -26,8 +27,19 @@
       </div>
     </header>
 
+    <div id="repAuth" class="res-note res-auth" hidden>
+      <b>Повторы на сайте доступны после входа через портал.</b>
+      <a id="repLogin" href="#" rel="noopener">Войти через портал</a>
+      <span>или откройте страницу на локальном релее — там записи доступны без входа.</span>
+    </div>
     <div id="repError" class="res-note res-error" role="alert" hidden></div>
     <div id="repStatus" class="res-note" role="status" aria-live="polite" hidden></div>
+    <div id="repUsage" class="rep-usage" hidden></div>
+    <div id="repBulk" class="rep-bulk" hidden>
+      <span id="repBulkCount">Выбрано: 0</span>
+      <button type="button" id="repDownloadZip" class="res-btn" disabled>Скачать выбранные (ZIP)</button>
+      <button type="button" id="repDeleteSel" class="res-btn rep-danger" disabled>Удалить выбранные</button>
+    </div>
     <div id="repList" class="rep-list"></div>
   </main>
 

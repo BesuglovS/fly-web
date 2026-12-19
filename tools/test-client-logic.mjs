@@ -8,6 +8,7 @@ import { compassTicks, activeRaceTime } from '../public/fpv-utils.js';
 import { escapeHtml, fmtSec, fmtTime } from '../public/ui-format.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from '../public/net-clock.js';
 import { normalizeQuat, slerpQuat, sampleAt, replayDuration } from '../public/replay-player.js';
+import { replayApiMode, replayListUrl, replayGetUrl, replayDownloadUrl, replayDownloadZipUrl, replayDeleteUrl } from '../public/replay-api.js';
 
 let failed = 0;
 function check(name, fn) {
@@ -138,6 +139,21 @@ check('повтор: slerp/нормализация и длительность'
   assert.equal(replayDuration(data), 13000);
   assert.equal(replayDuration({ durationMs: 5000, pilots: [] }), 5000);
   assert.equal(replayDuration({ pilots: [{ samples: [[0]] }] }), 0);
+});
+
+check('повторы: API локального релея и сайта', () => {
+  assert.equal(replayApiMode({ protocol: 'http:', search: '' }), 'local');
+  assert.equal(replayApiMode({ protocol: 'https:', search: '?lan&replay=x' }), 'local');
+  assert.equal(replayApiMode({ protocol: 'https:', search: '?relay=host:8080' }), 'local');
+  assert.equal(replayApiMode({ protocol: 'https:', search: '?replay=x' }), 'site');
+  assert.equal(replayListUrl('local'), '/api/replays');
+  assert.equal(replayListUrl('local', 'limit=200'), '/api/replays?limit=200');
+  assert.equal(replayListUrl('site', 'limit=200'), '/api/results/replays_list.php?limit=200');
+  assert.equal(replayGetUrl('local', 'r-1'), '/api/replays/r-1');
+  assert.equal(replayGetUrl('site', 'r 1'), '/api/results/replays_get.php?id=r%201');
+  assert.equal(replayDownloadUrl('r-1'), '/api/results/replays_download.php?id=r-1');
+  assert.equal(replayDownloadZipUrl(['a', 'b']), '/api/results/replays_download.php?ids=a%2Cb');
+  assert.equal(replayDeleteUrl(), '/api/results/replays_delete.php');
 });
 
 if (failed) {

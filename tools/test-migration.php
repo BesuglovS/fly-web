@@ -175,7 +175,10 @@ $raw = null;
 
 $resetDb();
 $db = FlyDb::getInstance();
-$check('v6: user_version -> 12', (int) $db->query('PRAGMA user_version')->fetchColumn(), 12);
+$check('v6: user_version -> 13', (int) $db->query('PRAGMA user_version')->fetchColumn(), 13);
+$check('v13: replays table created', (int) $db->query(
+    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'replays'"
+)->fetchColumn(), 1);
 $check('v6: contradiction cleaned', (int) $db->query(
     "SELECT r.failed FROM race_rows r JOIN race_events e ON e.id = r.event_id
      WHERE e.record_key = 'legacy:2' AND r.user_id = {$uidA}"
@@ -281,7 +284,7 @@ $raw = null;
 
 $resetDb();
 $db2 = FlyDb::getInstance();
-$check('v8: user_version -> 12', (int) $db2->query('PRAGMA user_version')->fetchColumn(), 12);
+$check('v8: user_version -> 13', (int) $db2->query('PRAGMA user_version')->fetchColumn(), 13);
 $rA2 = $db2->query('SELECT * FROM ratings WHERE user_id = ' . $uidA)->fetch();
 $rB2 = $db2->query('SELECT * FROM ratings WHERE user_id = ' . $uidB)->fetch();
 $check('v8: A finishes backfilled', (int) $rA2['finishes'], 2);
@@ -308,5 +311,5 @@ if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");
     exit(1);
 }
-echo "\nOK: миграции v6→v12 пересчитывают/бэкфиллят рейтинг, чистят done/failed,"
-    . " заполняют name_norm и параметры сборки по умолчанию релея, не трогают рейтинг на поздней схеме.\n";
+echo "\nOK: миграции v6→v13 пересчитывают/бэкфиллят рейтинг, чистят done/failed,"
+    . " заполняют name_norm и параметры сборки по умолчанию релея, создают таблицу повторов, не трогают рейтинг на поздней схеме.\n";

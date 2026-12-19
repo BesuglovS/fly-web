@@ -281,6 +281,12 @@
      (на сайте — после входа через auth-web; на релее — локальный архив):
      личные одиночные полёты и соревнования (тренировка/рейтинг), фильтры по
      трассе, режиму, классу, датам и участнику;
+   - `replays.html` + `replays.js` + `replays.css` — список записей заездов
+     локального релея (`/api/replays`); `replay-player.js` — чистые функции
+     интерполяции телеметрии для 3D-повтора (тестируются без браузера);
+     `replay-api.js` — выбор `/api/replays` (релей) или `/api/results/replays_*.php`
+     (сайт); `replay.css` + ветка `REPLAY_MODE` в `app.js` — просмотр `/?replay=<id>`
+     без физики/сети/меню (переиспользует сцену, модели и камеры наблюдателя);
    - `three.module.min.js` — локальная копия three.js r160 (670 КБ);
      не редактировать, не заменять на CDN.
    - `tracks.js` — **единый реестр трасс** (`TRACKS`: ID → название) для
@@ -689,7 +695,45 @@ Git и деплой независимы: `push` обновляет GitHub, пр
    `comp_set_rated`). Каждый завершённый заезд сразу пишется в
    `relay/data/results.json` (`relay/results.js`), дубли отсекаются по
    `compId:heatId`; закрытый посреди заезда турнир сохраняется как DNF без
-   влияния на рейтинг. Локальный Elo (старт 1200, K=24/32, попарно по местам)
+   влияния на рейтинг. **Запись заездов для 3D-повтора** (`relay/replays.js`):
+   `st` каждого активного гонщика пишется в `relay/data/replays/<id>.json.gz`
+   (gzip-JSON: `pilots[].samples` = `[t,x,y,z,qx,qy,qz,qw]`, позиция до см,
+   кватернион до 0.001, ~20 Гц), метаданные и результаты — в `index.json`.
+   Запись стартует автоматически: в соревновании — в `compStartHeat`
+   (`startedAt = plannedStartAt`, пилоты по `sid`, переподключение по `compSid`),
+   в обычных комнатах — в `applyControl` при `raceStartedAt` (снимок
+   `room.startRoster`, хост-наблюдатель в pair/director не пишется; после F5
+   новый `clientId` подхватывается по имени через `replays.clientLeft`).
+   Завершение — `compFinalizeHeat`/`compClose`/`race_result`/`reset`/рестарт/
+   закрытие комнаты; пустые заезды не сохраняются, прерванные — с
+   `interrupted:true`. Ротация: `FLY_REPLAY_KEEP` (100), `FLY_REPLAY_MAX_MB`
+   (500), при вытеснении сначала удаляются уже отправленные. **Синхронизация
+   на сайт** (`FLY_SYNC_URL` + `FLY_SYNC_TOKEN`/`data/sync-token`): фоновая
+   очередь в `relay/replays.js` шлёт gzip-JSON на
+   `POST /api/results/replays_upload.php` (идемпотентно по id; 507
+   `quota_exceeded` → `siteState:'quota_full'`, без удаления локальной записи;
+   5xx/сеть — повтор; 400/409/413 — `error`), опрашивает
+   `replays_status.php`, отдаёт `site` в `/api/replays`, `replaySite` в
+   `compPublic`/`roomInfo` и шлёт `replay_warning` при старте заезда
+   (`comp_start`, `raceStartedAt`) при заполненном/недоступном сайте. Сервер
+   (`server/lib/replays.php`, миграция БД **v13**, таблица `replays`): файлы в
+   `data/replays/<id>.json.gz`, лимит **500 МБ** (`FLY_REPLAYS_MAX_BYTES`),
+   предупреждение ≥90% (`FLY_REPLAYS_WARN_BYTES`), при превышении — 507
+   **без автоудаления**. Эндпоинты
+   `server/api/results/replays_{upload,status,list,get,download,delete}.php`
+   (+ фронт-контроллеры `public/api/results/`): просмотр после входа auth-web
+   (`flyRequireUser`), скачивание одной записи и ZIP/удаление — админ
+   (`flyIsAdmin`), загрузка/статус — по sync-токену. Nginx
+   `client_max_body_size 8m` для `/api/*.php`. HTTP релея: `GET /api/replays`,
+   `GET /api/replays/<id>` (`replays.handleHttp`). Клиент: `replay-api.js`
+   маршрутизирует `/api/replays` (релей) и `/api/results/replays_*.php`
+   (сайт); `/replays.html` — список, статусы синхронизации, полоса 500 МБ,
+   предупреждения, у админа скачивание/ZIP/ручное удаление; `/?replay=<id>` —
+   `REPLAY_MODE` в `app.js` (переиспользует `loadLevel`, `makeDroneMeshLow`,
+   `specOverviewCamera`; `specCamOverview`/`camera` для обзора/слежения,
+   пауза/перемотка/скорость; игровой HUD скрыт классом `body.replay-mode`);
+   `#replayWarning` + `syncReplaySiteWarning` показывают баннер near/full.
+   Локальный Elo (старт 1200, K=24/32, попарно по местам)
    даёт `ratingTop`/`studentRatings` в `compPublic`; «среднее место» считается
    по финишам (`finishes`, миграция БД v7), поэтому сходы его не улучшают;
    не приславший ни одного сообщения участник — DNS: в таблице он ниже схода
@@ -790,11 +834,15 @@ Git и деплой независимы: `push` обновляет GitHub, пр
 - Отчёт/миграции/purge: `php tools/test-report.php`,
   `php tools/test-maintenance.php`, `php tools/test-migration.php` — атомарный
   параллельный report, инвариант done/failed, порядок турнирных раундов,
-  строгие даты, solo-upsert, граница ingest в `settings`, миграции v6/v8→v9.
+  строгие даты, solo-upsert, граница ingest в `settings`, миграции v6/v8→v13.
+- Повторы на сервере: `php tools/test-replays.php` — миграция v13, загрузка/
+  идемпотентность/валидация, лимит 500 МБ (507 без автоудаления), статус
+  near/full, список/получение, ZIP, ручное удаление и освобождение места.
 - Клиентская логика: `node tools/test-client-logic.mjs` — компас FPV на
   дробном курсе, активное гоночное время, синхронизация часов релея
   (`clockSkewSample`/`deadlineFromServer`: общий дедлайн при разной задержке
-  доставки) и форматтеры без браузера.
+  доставки), интерполяция 3D-повтора (`replay-player.js`) и форматтеры без
+  браузера.
 - Браузерный smoke: `node tools/test-browser-smoke.mjs` — запускает временный
   релей и headless Chrome, проверяет загрузку уровня и `compBeginHeat()`.
   Без установленного Chrome тест пропускается; путь можно задать `CHROME_BIN`.
@@ -802,6 +850,12 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   временный релей: create/join, общий старт, сверка epoch/time, reload гостя
   и возврат в ту же running-попытку (room ID хранится в sessionStorage,
   reconnect использует серверный `raceStartedAt`).
+- Повторы (браузер): `node tools/test-browser-replay.mjs` — живой релей пишет
+  тестовую комнату, Chrome открывает `/replays.html`, затем `/?replay=<id>`:
+  проверяются HUD, ход таймлайна, пауза и выбор камеры без JS-исключений.
+  Модульные и живые тесты записи и синхронизации (мок сайта: uploaded,
+  quota_full без удаления, досылка, предупреждение `replay_warning`) —
+  `relay/test/replays.test.js` (в `npm test`).
 - Нагрузка доски рекордов (вручную, не CI): `php tools/bench-records.php
   [events] [per]` — временная БД, время и peak memory для `flyResultsRecords()`.
 - `relay/supervisor.js` запускается через `npm start` и перезапускает

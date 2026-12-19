@@ -39,6 +39,9 @@ const PROPS = ['2', '3', '5'];
 const BATTERIES = ['2s', '3s', '4s', '6s'];
 const KINDS = ['comp', 'pair', 'director', 'room'];
 
+const SITE_STATES = ['pending', 'uploaded', 'quota_full', 'error'];
+const SYNC_POLL_MS = 30000;
+
 const state = {
   initialized: false,
   dataDir: '',
@@ -50,6 +53,22 @@ const state = {
   maxBytes: DEFAULT_MAX_BYTES,
   maxRecordMs: MAX_RECORD_MS,
   updatedAt: 0,
+  syncUrl: '',
+  syncToken: '',
+  syncTimer: null,
+  syncBusy: false,
+  siteStatus: {
+    configured: false,
+    online: false,
+    lastCheckAt: 0,
+    limitBytes: 0,
+    usedBytes: 0,
+    freeBytes: 0,
+    warnBytes: 0,
+    near: false,
+    full: false,
+    error: '',
+  },
 };
 
 function warn(...args) {
@@ -164,6 +183,10 @@ function normalizeEntry(e) {
     })),
     results: normalizePublicResults(e.results),
     sizeBytes: Math.max(0, Number(e.sizeBytes) || 0),
+    siteState: sanitizeChoice(SITE_STATES, e.siteState, e.uploadedAt ? 'uploaded' : 'pending'),
+    uploadedAt: Number(e.uploadedAt) || 0,
+    siteError: sanitizeText(e.siteError, 160),
+    syncAttempts: Math.max(0, Number(e.syncAttempts) || 0),
   };
 }
 
@@ -215,20 +238,242 @@ function removeDetail(id) {
 
 function pruneRecordings() {
   state.recordings.sort((a, b) => (b.startedAt - a.startedAt) || (b.finishedAt - a.finishedAt));
-  const kept = [];
-  let bytes = 0;
-  for (const rec of state.recordings) {
-    const size = Math.max(0, Number(rec.sizeBytes) || 0);
-    const overCount = kept.length >= state.maxRecordings;
-    const overBytes = kept.length > 0 && (bytes + size > state.maxBytes);
-    if (overCount || overBytes) {
-      removeDetail(rec.id);
-      continue;
+  const kept = state.recordings.slice();
+  let bytes = kept.reduce((sum, r) => sum + Math.max(0, Number(r.sizeBytes) || 0), 0);
+  while (kept.length > 1 && (kept.length > state.maxRecordings || bytes > state.maxBytes)) {
+    /* Сначала освобождаем место за счёт уже отправленных на сайт старых
+       записей; неотправленные удаляем только если иначе лимит не удержать. */
+    let idx = -1;
+    for (let i = kept.length - 1; i >= 0; i--) {
+      if (kept[i].siteState === 'uploaded' || kept[i].uploadedAt) { idx = i; break; }
     }
-    kept.push(rec);
-    bytes += size;
+    if (idx < 0) idx = kept.length - 1;
+    const rec = kept.splice(idx, 1)[0];
+    bytes -= Math.max(0, Number(rec.sizeBytes) || 0);
+    removeDetail(rec.id);
   }
   state.recordings = kept;
+}
+
+/* ─── Синхронизация повторов на сайт ─────────────────────────────────── */
+
+function syncConfigured() {
+  return !!(state.initialized && state.syncUrl && state.syncToken);
+}
+
+function siteStatusPublic() {
+  const s = state.siteStatus;
+  return {
+    configured: syncConfigured(),
+    online: !!s.online,
+    lastCheckAt: Number(s.lastCheckAt) || 0,
+    limitBytes: Number(s.limitBytes) || 0,
+    usedBytes: Number(s.usedBytes) || 0,
+    freeBytes: Number(s.freeBytes) || 0,
+    warnBytes: Number(s.warnBytes) || 0,
+    near: !!s.near,
+    full: !!s.full,
+    error: sanitizeText(s.error, 160),
+  };
+}
+
+function applyStatusPayload(data) {
+  if (!data || typeof data !== 'object') return;
+  const limit = Math.max(0, Number(data.limitBytes) || 0);
+  const used = Math.max(0, Number(data.usedBytes) || 0);
+  const free = data.freeBytes != null ? Math.max(0, Number(data.freeBytes) || 0) : Math.max(0, limit - used);
+  state.siteStatus = {
+    configured: syncConfigured(),
+    online: true,
+    lastCheckAt: Date.now(),
+    limitBytes: limit,
+    usedBytes: used,
+    freeBytes: free,
+    warnBytes: Math.max(0, Number(data.warnBytes) || 0),
+    near: !!data.near || (limit > 0 && used >= Math.max(1, Math.floor(limit * 0.9))),
+    full: !!data.full || free <= 0,
+    error: '',
+  };
+}
+
+function syncDebugState() {
+  return {
+    configured: syncConfigured(),
+    busy: !!state.syncBusy,
+    site: siteStatusPublic(),
+    pending: state.recordings.filter((r) => r.siteState === 'pending' || r.siteState === 'quota_full').length,
+  };
+}
+
+function scheduleSync(delay) {
+  if (!syncConfigured()) return;
+  if (state.syncTimer) clearTimeout(state.syncTimer);
+  state.syncTimer = setTimeout(() => {
+    state.syncTimer = null;
+    syncTick().catch((err) => warn('sync tick failed:', err && err.message ? err.message : err));
+  }, Math.max(500, Number(delay) || 1000));
+  if (state.syncTimer.unref) state.syncTimer.unref();
+}
+
+function syncHeaders() {
+  return {
+    'Authorization': 'Bearer ' + state.syncToken,
+    'X-Fly-Sync-Token': state.syncToken,
+  };
+}
+
+async function refreshSiteStatus() {
+  if (!syncConfigured()) return siteStatusPublic();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = state.syncUrl.replace(/\/+$/, '') + '/api/results/replays_status.php';
+    const res = await fetch(url, { headers: syncHeaders(), signal: controller.signal });
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok || !data || typeof data !== 'object') {
+      throw new Error('HTTP ' + res.status);
+    }
+    applyStatusPayload(data);
+  } catch (err) {
+    state.siteStatus = Object.assign({}, state.siteStatus, {
+      configured: true,
+      online: false,
+      lastCheckAt: Date.now(),
+      error: err && err.message ? err.message : 'network error',
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  return siteStatusPublic();
+}
+
+function saveIndexSoon() {
+  return saveIndex();
+}
+
+async function uploadReplay(entry) {
+  const file = detailPath(entry.id);
+  let buf;
+  try {
+    buf = fs.readFileSync(file);
+  } catch (err) {
+    entry.siteState = 'error';
+    entry.siteError = 'local file missing';
+    return 'error';
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const url = state.syncUrl.replace(/\/+$/, '') + '/api/results/replays_upload.php';
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: Object.assign({
+        'Content-Type': 'application/gzip',
+      }, syncHeaders()),
+      body: buf,
+      signal: controller.signal,
+    });
+    let data = null;
+    const text = await res.text();
+    try { data = text ? JSON.parse(text) : null; } catch (_) {}
+    if (res.ok && data && (data.status === 'accepted' || data.status === 'duplicate')) {
+      entry.siteState = 'uploaded';
+      entry.uploadedAt = Date.now();
+      entry.siteError = '';
+      if (data.limitBytes != null) applyStatusPayload(data);
+      else if (data.statusInfo) applyStatusPayload(data.statusInfo);
+      return 'uploaded';
+    }
+    if (res.status === 507 || (data && data.error === 'quota_exceeded')) {
+      entry.siteState = 'quota_full';
+      entry.siteError = 'quota_exceeded';
+      if (data && (data.limitBytes != null || data.statusInfo)) {
+        applyStatusPayload(data.statusInfo || data);
+      } else {
+        state.siteStatus = Object.assign({}, state.siteStatus, {
+          configured: true, online: true, lastCheckAt: Date.now(), near: true, full: true,
+        });
+      }
+      state.siteStatus.full = true;
+      state.siteStatus.near = true;
+      return 'quota_full';
+    }
+    const errText = (data && data.error ? String(data.error) : ('HTTP ' + res.status)).slice(0, 160);
+    entry.syncAttempts = (Number(entry.syncAttempts) || 0) + 1;
+    entry.siteError = errText;
+    if (res.status === 400 || res.status === 409 || res.status === 413 || res.status === 415 || res.status === 422) {
+      entry.siteState = 'error';
+      return 'error';
+    }
+    if (res.status === 401 || res.status === 403) {
+      state.siteStatus = Object.assign({}, state.siteStatus, {
+        configured: true, online: false, lastCheckAt: Date.now(), error: 'auth',
+      });
+    }
+    entry.siteState = 'pending';
+    return 'transient';
+  } catch (err) {
+    entry.syncAttempts = (Number(entry.syncAttempts) || 0) + 1;
+    entry.siteError = (err && err.message ? err.message : 'network error').slice(0, 160);
+    state.siteStatus = Object.assign({}, state.siteStatus, {
+      configured: true, online: false, lastCheckAt: Date.now(), error: entry.siteError,
+    });
+    return 'transient';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function syncTick() {
+  if (!syncConfigured() || state.syncBusy) return;
+  state.syncBusy = true;
+  let nextDelay = SYNC_POLL_MS;
+  try {
+    const stale = !state.siteStatus.lastCheckAt
+      || Date.now() - state.siteStatus.lastCheckAt > 15000;
+    if (stale || state.siteStatus.full) {
+      await refreshSiteStatus();
+    }
+    if (!state.siteStatus.online && state.siteStatus.lastCheckAt > 0) {
+      nextDelay = 15000;
+      return;
+    }
+    const pending = state.recordings
+      .filter((r) => r.siteState === 'pending' || r.siteState === 'quota_full')
+      .sort((a, b) => (a.startedAt - b.startedAt) || (a.finishedAt - b.finishedAt));
+    let changed = false;
+    for (const rec of pending) {
+      if (state.siteStatus.full) {
+        if (rec.siteState !== 'quota_full') {
+          rec.siteState = 'quota_full';
+          rec.siteError = 'quota_exceeded';
+          changed = true;
+        }
+        nextDelay = SYNC_POLL_MS;
+        break;
+      }
+      const outcome = await uploadReplay(rec);
+      changed = true;
+      if (outcome === 'quota_full') {
+        nextDelay = SYNC_POLL_MS;
+        break;
+      }
+      if (outcome === 'transient') {
+        nextDelay = 15000;
+        break;
+      }
+      if (outcome === 'uploaded') {
+        nextDelay = 1200;
+      }
+    }
+    if (changed) saveIndexSoon();
+    const stillPending = state.recordings.some((r) => r.siteState === 'pending' || r.siteState === 'quota_full');
+    if (stillPending && !state.siteStatus.full && nextDelay > 3000) nextDelay = 3000;
+  } finally {
+    state.syncBusy = false;
+    scheduleSync(nextDelay);
+  }
 }
 
 function initReplays(opts) {
@@ -238,10 +483,34 @@ function initReplays(opts) {
   for (const s of state.active.values()) {
     if (s.timer) clearTimeout(s.timer);
   }
+  if (state.syncTimer) { clearTimeout(state.syncTimer); state.syncTimer = null; }
   state.active = new Map();
+  state.syncBusy = false;
   state.dataDir = dataDir;
   state.dir = path.join(dataDir, 'replays');
   state.indexFile = path.join(state.dir, 'index.json');
+  state.syncUrl = String(
+    o.syncUrl != null ? o.syncUrl : (process.env.FLY_SYNC_URL || 'https://fly.nayanovaacademy.ru')
+  ).trim().replace(/\/+$/, '');
+  let token = String(o.syncToken || '').trim();
+  if (!token) {
+    try {
+      token = fs.readFileSync(path.join(dataDir, 'sync-token'), 'utf8').trim();
+    } catch (_) {}
+  }
+  state.syncToken = token;
+  state.siteStatus = {
+    configured: false,
+    online: false,
+    lastCheckAt: 0,
+    limitBytes: 0,
+    usedBytes: 0,
+    freeBytes: 0,
+    warnBytes: 0,
+    near: false,
+    full: false,
+    error: '',
+  };
   const keep = parseInt(o.maxRecordings != null ? o.maxRecordings : process.env.FLY_REPLAY_KEEP, 10);
   state.maxRecordings = Number.isFinite(keep) ? Math.max(1, Math.min(5000, keep)) : DEFAULT_MAX_RECORDINGS;
   const maxMb = Number(o.maxBytesMb != null ? o.maxBytesMb : process.env.FLY_REPLAY_MAX_MB);
@@ -256,6 +525,8 @@ function initReplays(opts) {
   loadIndex();
   pruneRecordings();
   state.initialized = true;
+  state.siteStatus.configured = syncConfigured();
+  if (syncConfigured()) scheduleSync(1500);
   return state.initialized;
 }
 
@@ -531,6 +802,7 @@ function finish(roomId, opts) {
     state.recordings.push(entry);
     pruneRecordings();
     saveIndex();
+    if (syncConfigured()) scheduleSync(800);
     return entry;
   } catch (err) {
     warn('finish failed:', err && err.message ? err.message : err);
@@ -601,6 +873,7 @@ function handleHttp(req, res, urlObj) {
     writeJson(res, 200, {
       source: 'local',
       updatedAt: state.updatedAt,
+      site: siteStatusPublic(),
       recordings: list({
         limit: urlObj.searchParams.get('limit'),
         kind: urlObj.searchParams.get('kind'),
@@ -633,5 +906,9 @@ module.exports = {
   flushActive,
   list,
   get,
+  siteStatusPublic,
+  refreshSiteStatus,
+  syncDebug: syncDebugState,
+  syncNow: syncTick,
   _state: state,
 };

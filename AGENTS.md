@@ -364,7 +364,7 @@ fly.nayanovaacademy.ru  # nginx-конфиг: 80→301; wildcard cert.pem/key.pe
 deploy.ps1              # public/ → webroot, server/ → app/; staging + swap, см. «Команды»
 tools/                  # офлайн-проверки без сборки: check-levels.mjs,
                         # check-relay-zip.mjs (манифест ZIP), test-gates.mjs,
-                        # test-rating.php, test-signals.php;
+                        # test-log-collider.mjs, test-rating.php, test-signals.php;
                         # build-relay-zip.ps1 — сборка/проверка public/fly-relay.zip
 .env / .env.example     # DEPLOY_SSH_HOST/PORT/USER/KEY/DEPLOY_REMOTE_PATH
 .git/                   # репозиторий: origin = github.com/BesuglovS/fly-web, ветка main
@@ -530,7 +530,10 @@ Git и деплой независимы: `push` обновляет GitHub, пр
    по оси наименьшего проникновения; `addSolid(..., yaw)` задаёт поворот) для
    `lv.obstacles`, `stadiumSolids` и `trackSolids` (дома города/деревни, стены
    и колонны метро), деревья — `resolveForestTrees`, и
-   `resolveGate`. `resolveGate` считает
+   `resolveGate`. У движущихся помех (`levelDyn.solids`) обычно AABB, а у
+   брёвен-препятствий (`kind:'log'`) — цилиндр по стволу
+   (`resolveCylinderObstacle`: ось вдоль X с учётом `yaw`, радиус `1.1·rad`,
+   длина `len + .12`; дрон — сфера `DRONE_R`, у торцов скругление). `resolveGate` считает
    ближайшую точку осевой линии бруса в локальных осях ворот (`-faceYaw`):
    квадрат (гонки) или окружность (кольца); дрон — сфера `DRONE_R`, при
    `dist < barR+DRONE_R` выталкивается на поверхность, скорость отражается
@@ -861,7 +864,7 @@ Git и деплой независимы: `push` обновляет GitHub, пр
 - `relay/supervisor.js` запускается через `npm start` и перезапускает
   `server.js` после аварийного выхода; `npm run start:server` — без supervisor.
 - CI: `.github/workflows/checks.yml` на push/PR запускает `node --check`,
-  `check-levels`, `check-encoding`, `test-gates`, `test-client-logic`,
+  `check-levels`, `check-encoding`, `test-gates`, `test-log-collider`, `test-client-logic`,
   `php -l`, `test-rating`, `test-signals`, `test-results`, `test-records`,
   `test-report`, `test-maintenance`, `test-migration`, `npm audit` и
   `relay/npm test` (Ubuntu, Node 20, PHP 8.1).
@@ -876,6 +879,8 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   обновление совпадает с полным пересчётом (включая приход события не по порядку).
 - Ворота: `node tools/test-gates.mjs` — зачёт по пересечению плоскости
   (центр, зависание перед рамой, пролёт рядом, «туннель» на скорости, телепорт).
+- Коллайдер бревна: `node tools/test-log-collider.mjs` — цилиндр по стволу
+  (бок/торец/кромка, yaw, выход изнутри, отсутствие углов старого AABB).
 - Сигналинг: `php tools/test-signals.php` — SDP с подтверждением (at-least-once):
   сигнал не теряется при первом чтении, выдаётся повторно без ack, удаляется
   по ack получателя и по TTL.

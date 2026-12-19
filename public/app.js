@@ -8431,6 +8431,45 @@ function resolveObstacle(o){
   bounceOff(_colN);
 }
 
+/* отскок от цилиндра (ствол бревна): ось вдоль локальной X, поворот yaw вокруг Y.
+   Дрон — сфера DRONE_R; ближайшая точка ищется на цилиндре (бок/торец), поэтому
+   у круглого бревна нет лишних углов AABB, а у торцов — скругление радиуса дрона. */
+function resolveCylinderObstacle(o){
+  const dx = state.pos.x - o.pos[0], dy = state.pos.y - o.pos[1], dz = state.pos.z - o.pos[2];
+  const yaw = o.yaw || 0, cy = Math.cos(yaw), sy = Math.sin(yaw);
+  /* мировые координаты → локальные: X — ось бревна, Y — вверх, Z — поперёк */
+  const lx = dx*cy - dz*sy, lz = dx*sy + dz*cy;
+  const rad = o.radius, half = o.halfLen;
+  const rr = Math.hypot(dy, lz);
+  const qx = clamp(lx, -half, half);
+  const k = rr > rad ? rad / rr : 1;       /* ближайшая точка на боковой поверхности */
+  const ex = lx - qx, ey = dy*(1 - k), ez = lz*(1 - k);
+  const d2 = ex*ex + ey*ey + ez*ez;
+  let nx, ny, nz, pen;
+  if(d2 > 1e-12){
+    const dist = Math.sqrt(d2);
+    if(dist >= DRONE_R) return;
+    nx = ex/dist; ny = ey/dist; nz = ez/dist;
+    pen = DRONE_R - dist;
+  } else {
+    /* Центр дрона внутри цилиндра: выходим через ближайшую поверхность. */
+    const sidePen = rad - rr, capPen = half - Math.abs(lx);
+    if(sidePen <= capPen){
+      nx = 0;
+      if(rr > 1e-9){ ny = dy/rr; nz = lz/rr; } else { ny = 1; nz = 0; }
+      pen = DRONE_R + sidePen;
+    } else {
+      nx = lx < 0 ? -1 : 1; ny = 0; nz = 0;
+      pen = DRONE_R + capPen;
+    }
+  }
+  /* локальная нормаль → мировые оси */
+  const wnx = nx*cy + nz*sy, wny = ny, wnz = -nx*sy + nz*cy;
+  state.pos.x += wnx*pen; state.pos.y += wny*pen; state.pos.z += wnz*pen;
+  _colN.set(wnx, wny, wnz);
+  bounceOff(_colN);
+}
+
 /* отскок от рамы ворот: квадрат (гонки) или кольцо (упражнения) */
 function resolveGate(g){
   if(g.type !== 'ring' || !g.pos) return;
@@ -8497,12 +8536,17 @@ function resolveCollisions(){
   if(lv.obstacles) for(const o of lv.obstacles) resolveObstacle(o);
   for(const o of stadiumSolids) resolveObstacle(o);   /* борта/трибуны/мачты арены */
   for(const o of trackSolids) resolveObstacle(o);     /* дома городской/деревенской трасс */
-  /* Движущиеся препятствия трасс: каретки, подвесные контейнеры, ковши. */
+  /* Движущиеся препятствия трасс: каретки, подвесные контейнеры, ковши, брёвна. */
   if(levelDyn && levelDyn.solids){
     for(const s of levelDyn.solids){
       s.obj.updateWorldMatrix(true, false);
       s.obj.getWorldPosition(_colP);
-      resolveObstacle({ pos:[_colP.x, _colP.y, _colP.z], size:s.size });
+      const pos = [_colP.x, _colP.y, _colP.z];
+      if(s.shape === 'cylinder'){
+        resolveCylinderObstacle({ pos, yaw:s.yaw, radius:s.radius, halfLen:s.halfLen });
+      } else {
+        resolveObstacle({ pos, size:s.size });
+      }
     }
   }
   resolveForestTrees();                                /* стволы деревьев трасс */
@@ -11763,8 +11807,9 @@ function addShip(x, z, opts, dyn){
 }
 
 /* Подвижная помеха над трассой: направляющая поперёк коридора и тело,
-   которое ходит по ней. Тело — настоящий AABB-коллайдер (levelDyn.solids),
-   поэтому в него можно врезаться; тайминг прохода — часть испытания.
+   которое ходит по ней. Тело — настоящий коллайдер (levelDyn.solids: AABB,
+   для брёвен — цилиндр по стволу), поэтому в него можно врезаться; тайминг
+   прохода — часть испытания.
    opts.motion: swing | shuttle | pass | drop | pendulum | door.
    opts.kind: platform | cargo | ladle | train | bag | press | hook | drone | shutter | billet | log | truck | rock. */
 function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
@@ -11874,6 +11919,7 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
   const car = new THREE.Group();
   let pivot = null;
   let size = null;
+  let solid = null;
   const spinners = [];
   const w = opts.w || 3.4, hh = opts.h || 1.2, dd = opts.d || 2.2;
 
@@ -12017,7 +12063,10 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
       const stub = new THREE.Mesh(new THREE.BoxGeometry(.22, .22, 1.1), barkMat);
       stub.position.set(-len*.2, rad*.8, .3); stub.rotation.x = .4; car.add(stub);
       addBeacon(car, -len*.34, rad + .25, 0);
-      size = sizeFor(len, rad*2 + .3, rad*2 + .5);
+      size = sizeFor(len, rad*2 + .3, rad*2 + .5);   /* запас для pass/drop */
+      /* Точный коллайдер ствола: цилиндр радиуса толстого торца (конус rad…1.1·rad)
+         вдоль оси бревна; длина — с учётом торцевых шайб. */
+      solid = { shape:'cylinder', yaw, radius: rad*1.1, halfLen: len/2 + .06 };
     } else if(kind === 'truck'){
       const v = makeVehicle(opts.variant || 'boxTruck', {
         color: opts.body || 0x4a5560,
@@ -12168,7 +12217,7 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
     beaconMat.color.setHex(blink ? beaconColor : 0x5a1512);
   });
 
-  dynSolids.push({ obj:car, size });
+  dynSolids.push(solid ? Object.assign({ obj:car }, solid) : { obj:car, size });
   return { grp, car };
 }
 

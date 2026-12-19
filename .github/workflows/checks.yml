@@ -39,6 +39,7 @@ jobs:
           node --check public/net-clock.js
           node --check tools/check-relay-zip.mjs
           node --check tools/test-gates.mjs
+          node --check tools/test-log-collider.mjs
           node --check tools/test-client-logic.mjs
           node --check tools/test-browser-smoke.mjs
           node --check tools/test-browser-lan-e2e.mjs
@@ -49,6 +50,7 @@ jobs:
           node tools/check-levels.mjs
           node tools/check-encoding.mjs
           node tools/test-gates.mjs
+          node tools/test-log-collider.mjs
           node tools/test-client-logic.mjs
 
       - uses: shivammathur/setup-php@v2

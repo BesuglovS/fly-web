@@ -9,6 +9,8 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -344,4 +346,51 @@ test('часы релея и общий дедлайн старта заезда
   assert.equal(stationSnap.comp.motor, '2807');
   assert.equal(stationSnap.comp.prop, '5');
   assert.equal(stationSnap.comp.battery, '6s');
+});
+
+test('absolute-form запрос через HTTP-прокси обслуживает статику и WebSocket', async (t) => {
+  const port = PORT + 1500;
+  const relay = await startRelay({ PORT: String(port) });
+  t.after(() => stopRelay(relay));
+
+  const staticResult = await new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'GET',
+      path: `http://127.0.0.1:${port}/app.js`,
+    }, (res) => {
+      res.resume();
+      res.on('end', () => resolve({ status: res.statusCode, type: res.headers['content-type'] }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(staticResult.status, 200, 'absolute-form статика должна отдаваться');
+  assert.match(String(staticResult.type), /javascript/);
+
+  const wsStatus = await new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1', () => {
+      sock.write(
+        `GET http://127.0.0.1:${port}/ws HTTP/1.1\r\n` +
+        `Host: 127.0.0.1:${port}\r\n` +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+        'Sec-WebSocket-Version: 13\r\n\r\n',
+      );
+    });
+    let buf = '';
+    const timer = setTimeout(() => { sock.destroy(); reject(new Error('ws handshake timeout')); }, 3000);
+    sock.on('data', (chunk) => {
+      buf += chunk.toString('latin1');
+      if (buf.includes('\r\n')) {
+        clearTimeout(timer);
+        sock.destroy();
+        resolve(buf.split('\r\n')[0]);
+      }
+    });
+    sock.on('error', (err) => { clearTimeout(timer); reject(err); });
+  });
+  assert.match(wsStatus, / 101 /, 'absolute-form WebSocket должен подниматься');
 });

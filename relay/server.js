@@ -226,13 +226,28 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
+/* Запрос через HTTP-прокси приходит в absolute-form:
+   «GET http://10.12.114.100:8080/style.css HTTP/1.1». Статический сервер и
+   WebSocket-маршрут ждут origin-form «/style.css», поэтому нормализуем цель
+   запроса до разбора пути и до проверки /ws. */
+function normalizeRequestTarget(raw) {
+  const text = String(raw == null ? '/' : raw);
+  if (!/^(?:https?|wss?):\/\//i.test(text)) return text;
+  try {
+    const u = new URL(text);
+    return (u.pathname || '/') + (u.search || '');
+  } catch (_) {
+    return text;
+  }
+}
+
 function serveStatic(req, res) {
   /* decodeURIComponent кидает URIError на битой %-последовательности, а запрос
      приходит от кого угодно: без перехвата один GET /%E0%A4%A ронял релей
      (необработанное исключение → процесс). */
   let rel;
   try {
-    rel = decodeURIComponent((req.url || '/').split('?')[0]);
+    rel = decodeURIComponent((normalizeRequestTarget(req.url) || '/').split('?')[0]);
   } catch (_) {
     res.writeHead(400, withSecurity({ 'Content-Type': 'text/plain; charset=utf-8' }));
     res.end('Bad request');
@@ -273,6 +288,7 @@ function serveStatic(req, res) {
 }
 
 const server = http.createServer((req, res) => {
+  req.url = normalizeRequestTarget(req.url);
   if (req.url === '/healthz') {
     res.writeHead(200, withSecurity({ 'Content-Type': 'text/plain' }));
     res.end('ok');
@@ -3631,6 +3647,12 @@ function welcome(ws, client, room) {
 }
 
 /* ───────────────────────── WebSocket ───────────────────────── */
+/* Нормализуем absolute-form цель запроса до того, как WebSocketServer
+   проверит path === '/ws'. Слушатель должен быть добавлен раньше wss. */
+server.on('upgrade', (req) => {
+  if (req && typeof req.url === 'string') req.url = normalizeRequestTarget(req.url);
+});
+
 /* 256 КБ: comp_create несёт справочник auth-web целиком (до COMP_ROSTER_MAX
    учеников; 64 КБ хватало примерно на 900 записей). */
 /* Большой roster (до 1500 учеников) не помещается в 256 KiB. Общий предел

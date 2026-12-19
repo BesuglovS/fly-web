@@ -2,6 +2,13 @@ import * as THREE from './three.module.min.js';
 import { TRACKS } from './tracks.js';
 import { compassTicks, activeRaceTime } from './fpv-utils.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from './net-clock.js';
+import { sampleAt, replayDuration } from './replay-player.js';
+
+/* Режим 3D-повтора заезда: ?replay=<id> на локальном релее. */
+const REPLAY_QS = new URLSearchParams(location.search);
+const REPLAY_ID = String(REPLAY_QS.get('replay') || '').trim();
+const REPLAY_MODE = !!REPLAY_ID;
+if(REPLAY_MODE) document.body.classList.add('replay-mode');
 
 /* ============================================================
    Константы симуляции
@@ -115,7 +122,7 @@ async function initAuth(){
   try{ if(netModalEl && netModalEl.classList.contains('show')) renderNetBody(); }catch(_){}
 }
 renderAuth();   // немедленно проставляем ссылки входа/название «Гость»
-if(location.protocol === 'http:'){
+if(location.protocol === 'http:' || REPLAY_MODE){
   /* LAN-релей работает без auth-web: не дёргаем портал из http-контекста. */
   authUnavailable = true;
   renderAuth();
@@ -1104,6 +1111,7 @@ function oneShotKeyAllowed(code){
   return !/^Digit/.test(code);
 }
 addEventListener('keydown', e=>{
+  if(REPLAY_MODE) return;
   const tag = e.target && e.target.tagName;
   /* В полях ввода не перехватываем буквы/пробел/стрелки — иначе нельзя
      ввести имя в сетевом окне и случайно улететь/сбросить уровень. */
@@ -2201,6 +2209,7 @@ function openGpFromStart(){
 }
 /* Esc-навигация стартового экрана: шаг 2 → шаг 1 */
 addEventListener('keydown', e=>{
+  if(REPLAY_MODE) return;
   if(e.code === 'Escape' && stStep === 2) showStart(1);
 });
 
@@ -15395,6 +15404,7 @@ function buildLevelScene(lv, gates){
 /* --- загрузка / перезапуск / завершение --- */
 /** Синхронизирует #level=<id>, не мешая ссылкам соревнования (#comp=…). */
 function syncLevelHash(lv){
+  if(REPLAY_MODE) return;
   if(!lv || !lv.id) return;
   if(COMP_ADMIN_PAGE || NET_AUTO_COMP) return;
   if(/(?:^#|&)comp=/.test(String(location.hash || ''))) return;
@@ -15441,7 +15451,7 @@ function loadLevel(sel){
     elapsed:0, wallElapsed:0, warn:false, aligned:false, emergencyAt:null,
     raceStartedAt:0,
   };
-  if(!NET_AUTO_COMP){
+  if(!NET_AUTO_COMP && !REPLAY_MODE){
     try{ localStorage.setItem(LEVEL_KEY, lv.id); }catch(_){}
   }
   syncLevelHash(lv);
@@ -15675,6 +15685,7 @@ function hideOverlay(){
 
 /* Одиночная пауза: Esc, уход со вкладки или открытая модалка. */
 function canPauseGame(){
+  if(REPLAY_MODE) return false;
   return !paused && stStep === 0 && !!levelState && !levelState.done &&
     !netSpectator && !netRace.active && !netRoom.compBlocked &&
     !gpCalOpen && !cfgOpen && !netModalEl.classList.contains('show');
@@ -15940,6 +15951,7 @@ let physAcc = 0;
 function animate(){
   requestAnimationFrame(animate);
   const frameDt = Math.max(0, clock.getDelta());
+  if(REPLAY_MODE){ replayFrame(frameDt); return; }
   /* Симуляция ограничена, а реальное активное время — отдельно: на 10 FPS
      нельзя отбрасывать половину кадра и растягивать заезд по wall-clock. */
   const activeDt = Math.min(0.25, frameDt);
@@ -16024,35 +16036,456 @@ function animate(){
   }
   if(camMode === 3 && !netSpectator && !netRoom.compBlocked) drawFpvHud();
 }
-appInputReady = true;
-loadLevel(bootLevelSelection());
-maybeReportLevelValidation();
-animate();
 
-/* Стартовый экран при загрузке. */
-if(NET_AUTO_COMP){
-  hideStart();
-  if(NET_STATION){
-    document.body.classList.add('comp-station');
-    compStationNotice('Подключение к соревнованию…', false);
+/* ============================================================
+   3D-повтор заезда (?replay=<id>): только чтение телеметрии с релея,
+   без физики, ввода и сетевого подключения. Сцена/трасса/модели бортов
+   переиспользуются из обычной игры.
+   ============================================================ */
+const REPLAY_COLORS = 12;
+const replayState = {
+  data: null,
+  ready: false,
+  pilots: [],
+  durationMs: 0,
+  timeMs: 0,
+  playing: false,
+  speed: 1,
+  view: 'overview',
+  seeking: false,
+  camInit: false,
+  els: {},
+};
+const _replayV = new THREE.Vector3();
+const _replayV2 = new THREE.Vector3();
+const _replayDesired = new THREE.Vector3();
+const _REPLAY_KIND_NAMES = {
+  comp: 'Соревнование',
+  pair: 'Парная гонка 1×1',
+  director: 'Гонка с наблюдателем',
+  room: 'Сетевая игра',
+};
+const _REPLAY_MAP_NAMES = {
+  meadow: 'Луг', city: 'Город', canyon: 'Каньон', forest: 'Лесная дорога',
+};
+
+function replayFmtTime(ms){
+  const sec = Math.max(0, Number(ms) || 0) / 1000;
+  const m = Math.floor(sec / 60);
+  const s = sec - m * 60;
+  if(m > 0) return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1);
+  return s.toFixed(1) + ' с';
+}
+function replayPlaceTitle(data){
+  if(data && data.track) return TRACKS[data.track] || String(data.track).toUpperCase();
+  if(data && data.map) return _REPLAY_MAP_NAMES[data.map] || data.map;
+  return 'Свободный полёт';
+}
+function replayTitle(data){
+  if(!data) return 'Повтор заезда';
+  if(data.kind === 'comp' && data.heatLabel) return (data.title || 'Соревнование') + ' · ' + data.heatLabel;
+  return data.title || _REPLAY_KIND_NAMES[data.kind] || 'Сетевая гонка';
+}
+function replayResultText(r){
+  if(!r) return '—';
+  if(r.dns) return 'не явился';
+  if(r.failed && !r.done) return 'сход';
+  if(r.fin != null && Number.isFinite(Number(r.fin))) return Number(r.fin).toFixed(2) + ' с';
+  if(r.done) return Number(r.time) > 0 ? Number(r.time).toFixed(2) + ' с' : 'финиш';
+  return r.prog ? Number(r.prog) + '%' : '—';
+}
+function replayHudLoading(){
+  const hud = document.getElementById('replayHud');
+  if(!hud) return;
+  hud.innerHTML =
+    '<div class="rp-top"><span></span>' +
+    '<a class="rp-back" href="/replays.html">← Все повторы</a></div>' +
+    '<div class="rp-loading">Загрузка повтора…</div>';
+}
+function replayHudError(message){
+  const hud = document.getElementById('replayHud');
+  if(!hud) return;
+  hud.innerHTML =
+    '<div class="rp-top"><span></span>' +
+    '<a class="rp-back" href="/replays.html">← Все повторы</a></div>' +
+    '<div class="rp-error" role="alert"><b>Не удалось открыть повтор</b><br>' +
+    escapeHtml(message || 'ошибка') +
+    '<p><a href="/replays.html">К списку повторов</a></p></div>';
+}
+
+function replayApplyLevel(data){
+  let index = 0;
+  if(data.track){
+    const found = LEVELS.findIndex(l => l.raceId === data.track);
+    if(found >= 0) index = found;
   } else {
-    document.body.classList.add('comp-admin');
-    compAdminBoot();
+    if(data.map && _REPLAY_MAP_NAMES[data.map]) cfg.map = data.map;
+    const freeIndex = LEVELS.findIndex(l => l.free);
+    if(freeIndex >= 0) index = freeIndex;
   }
-  relayConnect();
+  loadLevel(index);
+  /* Локальный борт игрока в повторе не нужен. */
+  drone.visible = false;
+  shadowBlob.visible = false;
+  guideArrow.visible = false;
+}
+
+function replayBuildDrones(data){
+  for(const p of replayState.pilots){
+    if(p.obj){ scene.remove(p.obj); disposeTree(p.obj); }
+  }
+  replayState.pilots = [];
+  const prevProp = cfg.prop;
+  if(data.prop){
+    const idx = PROP_OPTS.findIndex(o => o.id === String(data.prop));
+    if(idx >= 0) cfg.prop = idx;
+  }
+  const m = DRONE_MODELS.find(x => x.id === data.model) || DRONE_MODELS[0];
+  for(const p of (Array.isArray(data.pilots) ? data.pilots : [])){
+    const built = makeDroneMeshLow(m);
+    const obj = built.group;
+    obj.visible = false;
+    const label = makeNameLabel(p.name + (p.station ? ' · ' + p.station : ''));
+    label.position.set(0, 1.7, 0);
+    obj.add(label);
+    scene.add(obj);
+    replayState.pilots.push({
+      id: Number(p.id) || (replayState.pilots.length + 1),
+      name: String(p.name || 'Пилот'),
+      station: String(p.station || ''),
+      color: Math.max(0, Number(p.color) || replayState.pilots.length) % REPLAY_COLORS,
+      samples: Array.isArray(p.samples) ? p.samples : [],
+      obj,
+      props: built.props || [],
+      label,
+    });
+  }
+  cfg.prop = prevProp;
+}
+
+function replayRenderHud(data){
+  const hud = document.getElementById('replayHud');
+  if(!hud) return;
+  const kind = _REPLAY_KIND_NAMES[data.kind] || _REPLAY_KIND_NAMES.room;
+  const date = new Date(Number(data.startedAt) || 0);
+  const when = Number.isFinite(date.getTime()) && Number(data.startedAt)
+    ? date.toLocaleString('ru-RU', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' })
+    : '';
+  const meta = [];
+  if(when) meta.push(when);
+  if(data.kind === 'comp' && data.className) meta.push('класс ' + data.className);
+  meta.push('трасса: ' + replayPlaceTitle(data));
+  meta.push('режим: ' + (data.mode === 'acro' ? 'Акро' : 'Angle'));
+  meta.push('длительность: ' + replayFmtTime(replayState.durationMs));
+  if(data.interrupted) meta.push('запись прервана');
+
+  const views = ['<button type="button" class="rp-view sel" data-replay-view="overview">Обзор</button>'];
+  for(const p of replayState.pilots){
+    views.push('<button type="button" class="rp-view" data-replay-view="' + p.id + '" title="Следить за бортом">' +
+      '<i class="rp-dot rp-color-' + p.color + '"></i>' + escapeHtml(p.name) + '</button>');
+  }
+
+  const results = Array.isArray(data.results) ? data.results.slice() : [];
+  let sideHtml = '';
+  if(results.length){
+    results.sort((a, b) => (Number(a.place) || 99) - (Number(b.place) || 99));
+    sideHtml = results.map((r) => {
+      const pilot = replayState.pilots.find(p => p.id === Number(r.pilotId));
+      const fail = (r.failed && !r.done) || r.dns;
+      return '<div class="rp-result' + (fail ? ' fail' : '') + '">' +
+        '<b>' + (Number(r.place) || '—') + '</b>' +
+        '<span>' + (pilot ? '<i class="rp-dot rp-color-' + pilot.color + '"></i>' : '') +
+          escapeHtml(r.name || 'Участник') + '</span>' +
+        '<em>' + escapeHtml(replayResultText(r)) + '</em>' +
+      '</div>';
+    }).join('');
+  } else {
+    sideHtml = replayState.pilots.map((p, i) =>
+      '<div class="rp-result">' +
+        '<b>' + (i + 1) + '</b>' +
+        '<span><i class="rp-dot rp-color-' + p.color + '"></i>' + escapeHtml(p.name) +
+          (p.station ? ' · ' + escapeHtml(p.station) : '') + '</span>' +
+        '<em>' + p.samples.length + ' тчк.</em>' +
+      '</div>').join('');
+  }
+
+  const maxMs = Math.max(1, Math.round(replayState.durationMs));
+  hud.innerHTML =
+    '<div class="rp-top">' +
+      '<div class="rp-title-box">' +
+        '<div class="rp-kicker">Повтор заезда · ' + escapeHtml(kind) + '</div>' +
+        '<h1 class="rp-title">' + escapeHtml(replayTitle(data)) + '</h1>' +
+        '<div class="rp-meta">' + escapeHtml(meta.join(' · ')) + '</div>' +
+      '</div>' +
+      '<a class="rp-back" href="/replays.html">← Все повторы</a>' +
+    '</div>' +
+    '<div class="rp-bottom">' +
+      '<div class="rp-controls">' +
+        '<div class="rp-row">' +
+          '<button type="button" class="rp-play" id="rpPlay">⏸ Пауза</button>' +
+          '<select id="rpSpeed" title="Скорость воспроизведения" aria-label="Скорость">' +
+            '<option value="0.25">0.25×</option>' +
+            '<option value="0.5">0.5×</option>' +
+            '<option value="1" selected>1×</option>' +
+            '<option value="2">2×</option>' +
+          '</select>' +
+          '<span class="rp-time" id="rpTime">0.0 с / ' + escapeHtml(replayFmtTime(replayState.durationMs)) + '</span>' +
+          '<span class="rp-hint">Пробел — пауза · ←/→ — 5 с</span>' +
+        '</div>' +
+        '<input type="range" class="rp-seek" id="rpSeek" min="0" max="' + maxMs +
+          '" step="10" value="0" aria-label="Перемотка по заезду">' +
+        '<div class="rp-views" id="rpViews">' + views.join('') + '</div>' +
+      '</div>' +
+      '<div class="rp-side">' +
+        '<h3>' + (results.length ? 'РЕЗУЛЬТАТЫ' : 'УЧАСТНИКИ') + '</h3>' +
+        sideHtml +
+      '</div>' +
+    '</div>';
+
+  replayState.els = {
+    play: document.getElementById('rpPlay'),
+    speed: document.getElementById('rpSpeed'),
+    time: document.getElementById('rpTime'),
+    seek: document.getElementById('rpSeek'),
+    views: document.getElementById('rpViews'),
+  };
+  if(replayState.els.play) replayState.els.play.addEventListener('click', replayTogglePlay);
+  if(replayState.els.speed){
+    replayState.els.speed.addEventListener('change', () => {
+      replayState.speed = Math.max(0.1, Number(replayState.els.speed.value) || 1);
+    });
+  }
+  if(replayState.els.seek){
+    const seek = replayState.els.seek;
+    seek.addEventListener('input', () => {
+      replayState.seeking = true;
+      replaySeekTo(Number(seek.value));
+    });
+    seek.addEventListener('change', () => {
+      replayState.seeking = false;
+      replaySeekTo(Number(seek.value));
+    });
+  }
+  if(replayState.els.views){
+    replayState.els.views.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-replay-view]');
+      if(!b) return;
+      replaySetView(b.dataset.replayView);
+    });
+  }
+}
+
+function replayApplyPoses(timeMs){
+  for(const p of replayState.pilots){
+    const pose = sampleAt(p.samples, timeMs, 2500);
+    if(!pose){
+      if(p.obj) p.obj.visible = false;
+      continue;
+    }
+    if(!p.obj) continue;
+    p.obj.visible = true;
+    p.obj.position.set(pose.x, pose.y, pose.z);
+    p.obj.quaternion.set(pose.qx, pose.qy, pose.qz, pose.qw);
+  }
+}
+function replayUpdateClock(){
+  const els = replayState.els;
+  if(els.time){
+    els.time.textContent = replayFmtTime(replayState.timeMs) + ' / ' + replayFmtTime(replayState.durationMs);
+  }
+  if(els.seek && !replayState.seeking){
+    els.seek.value = String(Math.round(replayState.timeMs));
+  }
+}
+function replayUpdatePlayState(){
+  const els = replayState.els;
+  if(els.play){
+    const atEnd = replayState.durationMs > 0 && replayState.timeMs >= replayState.durationMs - 1;
+    els.play.textContent = replayState.playing ? '⏸ Пауза' : (atEnd ? '↻ Заново' : '▶ Играть');
+  }
+  if(els.speed) els.speed.value = String(replayState.speed);
+  if(els.views){
+    els.views.querySelectorAll('button[data-replay-view]').forEach((b) => {
+      b.classList.toggle('sel', String(b.dataset.replayView) === String(replayState.view));
+    });
+  }
+  replayUpdateClock();
+}
+function replayTogglePlay(){
+  if(!replayState.ready || !(replayState.durationMs > 0)) return;
+  if(!replayState.playing && replayState.timeMs >= replayState.durationMs - 1){
+    replayState.timeMs = 0;
+    replayState.camInit = false;
+    specCamOverview.userData.init = false;
+  }
+  replayState.playing = !replayState.playing;
+  replayState.seeking = false;
+  replayUpdatePlayState();
+}
+function replaySeekTo(ms){
+  if(!replayState.ready) return;
+  replayState.timeMs = Math.max(0, Math.min(replayState.durationMs, Number(ms) || 0));
+  replayState.camInit = false;
+  specCamOverview.userData.init = false;
+  replayApplyPoses(replayState.timeMs);
+  replayUpdateClock();
+}
+function replaySeekBy(deltaMs){
+  replaySeekTo(replayState.timeMs + deltaMs);
+}
+function replaySetView(raw){
+  let view = 'overview';
+  if(raw !== 'overview'){
+    const id = Number(raw) || 0;
+    if(replayState.pilots.some(p => p.id === id)) view = id;
+  }
+  if(view === replayState.view) return;
+  replayState.view = view;
+  replayState.camInit = false;
+  specCamOverview.userData.init = false;
+  replayUpdatePlayState();
+}
+function replayFollowCamera(pilot, dt){
+  const obj = pilot.obj;
+  const pos = obj.position;
+  const q = obj.quaternion;
+  _replayV.set(0.75, 2.1, -5.2).applyQuaternion(q).add(pos);
+  if(!replayState.camInit){
+    camera.position.copy(_replayV);
+    replayState.camInit = true;
+  } else {
+    const k = 1 - Math.exp(-Math.max(0.001, dt) / 0.09);
+    camera.position.lerp(_replayV, k);
+  }
+  _replayV2.set(0, 0.25, 2.4).applyQuaternion(q).add(pos);
+  camera.fov = 65;
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  camera.up.set(0, 1, 0);
+  camera.lookAt(_replayV2.x, _replayV2.y, _replayV2.z);
+  renderer.render(scene, camera);
+}
+function replayFrame(dt){
+  const W = innerWidth, H = innerHeight;
+  if(!W || !H) return;
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, W, H);
+  if(!replayState.ready || !replayState.data){
+    renderer.render(scene, camera);
+    return;
+  }
+  const stepDt = Math.min(0.25, Math.max(0, dt));
+  if(replayState.playing && !replayState.seeking && replayState.durationMs > 0){
+    replayState.timeMs = Math.min(replayState.durationMs,
+      replayState.timeMs + stepDt * 1000 * replayState.speed);
+    if(replayState.timeMs >= replayState.durationMs){
+      replayState.timeMs = replayState.durationMs;
+      replayState.playing = false;
+      replayUpdatePlayState();
+    }
+    replayUpdateClock();
+  }
+  replayApplyPoses(replayState.timeMs);
+  const spinDt = replayState.playing && !replayState.seeking ? Math.min(0.1, stepDt) : 0;
+  if(spinDt > 0){
+    for(const p of replayState.pilots){
+      if(!p.obj || !p.obj.visible) continue;
+      for(const prop of p.props) prop.rotation.y += prop.userData.dir * 10 * spinDt;
+    }
+  }
+  const selected = replayState.view === 'overview'
+    ? null
+    : replayState.pilots.find(p => p.id === replayState.view && p.obj && p.obj.visible);
+  if(selected){
+    replayFollowCamera(selected, stepDt);
+    return;
+  }
+  const cam = specOverviewCamera(replayState.pilots, W / H, stepDt);
+  cam.aspect = W / H;
+  cam.updateProjectionMatrix();
+  renderer.render(scene, cam);
+}
+
+async function replayBoot(){
+  replayHudLoading();
+  try{
+    const res = await fetch('/api/replays/' + encodeURIComponent(REPLAY_ID), {
+      headers: { 'Accept': 'application/json' },
+    });
+    let data = null;
+    try{ data = await res.json(); }catch(_){}
+    if(!res.ok || !data) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    if(!Array.isArray(data.pilots)) throw new Error('повреждённая запись');
+    replayState.data = data;
+    replayState.durationMs = replayDuration(data);
+    replayState.timeMs = 0;
+    replayState.speed = 1;
+    replayState.view = 'overview';
+    replayState.seeking = false;
+    replayState.camInit = false;
+    replayState.ready = false;
+    replayApplyLevel(data);
+    replayBuildDrones(data);
+    replayRenderHud(data);
+    replayApplyPoses(0);
+    replayState.ready = true;
+    replayState.playing = replayState.durationMs > 0;
+    replayUpdatePlayState();
+  }catch(err){
+    replayHudError(err && err.message ? err.message : 'ошибка сети');
+  }
+}
+
+/* Горячие клавиши повтора: пробел — пауза/пуск, стрелки — ±5 с. */
+if(REPLAY_MODE){
+  addEventListener('keydown', (e) => {
+    const tag = e.target && e.target.tagName;
+    if(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if(e.code === 'Space'){ e.preventDefault(); replayTogglePlay(); }
+    else if(e.code === 'ArrowLeft'){ e.preventDefault(); replaySeekBy(-5000); }
+    else if(e.code === 'ArrowRight'){ e.preventDefault(); replaySeekBy(5000); }
+  });
+  addEventListener('pointerup', () => {
+    if(replayState.seeking){
+      replayState.seeking = false;
+    }
+  });
+}
+
+appInputReady = true;
+if(REPLAY_MODE){
+  loadLevel(0);
+  replayBoot();
+  animate();
 } else {
-  showStart(1);
-  /* Переход с сайта в парную гонку на релее: сразу открываем сетевое окно
-     и подключаемся к релею, чтобы ученику не нужно было искать меню. */
-  if(NET_AUTO_PAIR || NET_AUTO_DIRECTOR){
+  loadLevel(bootLevelSelection());
+  maybeReportLevelValidation();
+  animate();
+  /* Стартовый экран при загрузке. */
+  if(NET_AUTO_COMP){
     hideStart();
-    openNetModal();
-  }
-  /* Прямой вход в мастер соревнования с сайта (кнопка пульта NetcDrone):
-     открываем сетевую панель и мастер, не подключаясь к LAN-релею из HTTPS
-     (браузер блокирует ws:// из https-страницы). */
-  if(NET_QS.has('compsetup') && !NET_RELAY){
-    setTimeout(()=>{ openNetModal(); openCompSetup(); }, 0);
+    if(NET_STATION){
+      document.body.classList.add('comp-station');
+      compStationNotice('Подключение к соревнованию…', false);
+    } else {
+      document.body.classList.add('comp-admin');
+      compAdminBoot();
+    }
+    relayConnect();
+  } else {
+    showStart(1);
+    /* Переход с сайта в парную гонку на релее: сразу открываем сетевое окно
+       и подключаемся к релею, чтобы ученику не нужно было искать меню. */
+    if(NET_AUTO_PAIR || NET_AUTO_DIRECTOR){
+      hideStart();
+      openNetModal();
+    }
+    /* Прямой вход в мастер соревнования с сайта (кнопка пульта NetcDrone):
+       открываем сетевую панель и мастер, не подключаясь к LAN-релею из HTTPS
+       (браузер блокирует ws:// из https-страницы). */
+    if(NET_QS.has('compsetup') && !NET_RELAY){
+      setTimeout(()=>{ openNetModal(); openCompSetup(); }, 0);
+    }
   }
 }
 

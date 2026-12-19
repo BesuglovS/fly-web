@@ -1,0 +1,119 @@
+/**
+ * Чистая логика проигрывателя 3D-повтора заезда: выборка позы борта по
+ * времени, интерполяция позиции и кватерниона. Не зависит от DOM/three.js,
+ * поэтому проверяется в tools/test-client-logic.mjs.
+ *
+ * Формат выборки: [t, x, y, z, qx, qy, qz, qw]; t — миллисекунды от старта.
+ */
+
+export function normalizeQuat(qx, qy, qz, qw) {
+  let x = Number(qx) || 0;
+  let y = Number(qy) || 0;
+  let z = Number(qz) || 0;
+  let w = Number(qw) || 0;
+  const len = Math.hypot(x, y, z, w);
+  if (!(len > 1e-6)) return [0, 0, 0, 1];
+  x /= len; y /= len; z /= len; w /= len;
+  return [x, y, z, w];
+}
+
+/** Сферическая интерполяция единичных кватернионов (кратчайшая дуга). */
+export function slerpQuat(a, b, k) {
+  const t = Math.max(0, Math.min(1, Number(k) || 0));
+  let ax = Number(a[0]) || 0, ay = Number(a[1]) || 0;
+  let az = Number(a[2]) || 0, aw = Number(a[3]) || 1;
+  let bx = Number(b[0]) || 0, by = Number(b[1]) || 0;
+  let bz = Number(b[2]) || 0, bw = Number(b[3]) || 1;
+  const la = Math.hypot(ax, ay, az, aw);
+  const lb = Math.hypot(bx, by, bz, bw);
+  if (la > 1e-6) { ax /= la; ay /= la; az /= la; aw /= la; } else { ax = 0; ay = 0; az = 0; aw = 1; }
+  if (lb > 1e-6) { bx /= lb; by /= lb; bz /= lb; bw /= lb; } else { bx = 0; by = 0; bz = 0; bw = 1; }
+  let dot = ax * bx + ay * by + az * bz + aw * bw;
+  if (dot < 0) {
+    bx = -bx; by = -by; bz = -bz; bw = -bw;
+    dot = -dot;
+  }
+  if (dot > 0.9995) {
+    const x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
+    const z = az + (bz - az) * t, w = aw + (bw - aw) * t;
+    const out = normalizeQuat(x, y, z, w);
+    return { x: out[0], y: out[1], z: out[2], w: out[3] };
+  }
+  const clamped = Math.max(-1, Math.min(1, dot));
+  const theta0 = Math.acos(clamped);
+  const sin0 = Math.sin(theta0);
+  const s0 = Math.sin((1 - t) * theta0) / sin0;
+  const s1 = Math.sin(t * theta0) / sin0;
+  const out = normalizeQuat(
+    ax * s0 + bx * s1, ay * s0 + by * s1, az * s0 + bz * s1, aw * s0 + bw * s1
+  );
+  return { x: out[0], y: out[1], z: out[2], w: out[3] };
+}
+
+function validSample(s) {
+  return Array.isArray(s) && s.length >= 8 && Number.isFinite(Number(s[0]));
+}
+
+function samplePose(s) {
+  const q = normalizeQuat(s[4], s[5], s[6], s[7]);
+  return {
+    x: Number(s[1]) || 0, y: Number(s[2]) || 0, z: Number(s[3]) || 0,
+    qx: q[0], qy: q[1], qz: q[2], qw: q[3],
+  };
+}
+
+/**
+ * Поза пилота в момент timeMs. До первой выборки и в длинном разрыве связи
+ * возвращает null (борт ещё не появился / временно пропал), после последней —
+ * последнюю известную позу. Между соседними выборками — линейная позиция и
+ * slerp кватерниона.
+ */
+export function sampleAt(samples, timeMs, gapMs) {
+  if (!Array.isArray(samples) || !samples.length) return null;
+  const t = Number(timeMs);
+  if (!Number.isFinite(t)) return null;
+  const gap = Number.isFinite(Number(gapMs)) && Number(gapMs) > 0 ? Number(gapMs) : 2500;
+
+  const first = samples[0];
+  if (!validSample(first)) return null;
+  if (t < Number(first[0])) return null;
+  if (t === Number(first[0])) return samplePose(first);
+
+  const last = samples[samples.length - 1];
+  if (!validSample(last)) return null;
+  if (t >= Number(last[0])) return samplePose(last);
+
+  /* Двоичный поиск правой границы: samples[lo].t <= t < samples[hi].t. */
+  let lo = 0, hi = samples.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (Number(samples[mid][0]) <= t) lo = mid; else hi = mid;
+  }
+  const a = samples[lo], b = samples[hi];
+  if (!validSample(a) || !validSample(b)) return null;
+  const ta = Number(a[0]), tb = Number(b[0]);
+  if (tb - ta > gap) return null;
+  const k = tb > ta ? (t - ta) / (tb - ta) : 0;
+  const q = slerpQuat([a[4], a[5], a[6], a[7]], [b[4], b[5], b[6], b[7]], k);
+  return {
+    x: (Number(a[1]) || 0) + ((Number(b[1]) || 0) - (Number(a[1]) || 0)) * k,
+    y: (Number(a[2]) || 0) + ((Number(b[2]) || 0) - (Number(a[2]) || 0)) * k,
+    z: (Number(a[3]) || 0) + ((Number(b[3]) || 0) - (Number(a[3]) || 0)) * k,
+    qx: q.x, qy: q.y, qz: q.z, qw: q.w,
+  };
+}
+
+/** Длительность повтора в мс: из метаданных, но не меньше последней выборки. */
+export function replayDuration(data) {
+  let maxT = 0;
+  const pilots = data && Array.isArray(data.pilots) ? data.pilots : [];
+  for (const p of pilots) {
+    const samples = p && Array.isArray(p.samples) ? p.samples : [];
+    if (samples.length) {
+      const last = samples[samples.length - 1];
+      if (validSample(last)) maxT = Math.max(maxT, Number(last[0]));
+    }
+  }
+  const declared = Number(data && data.durationMs) || 0;
+  return Math.max(0, Math.round(Math.max(declared, maxT)));
+}

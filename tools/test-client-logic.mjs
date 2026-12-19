@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { compassTicks, activeRaceTime } from '../public/fpv-utils.js';
 import { escapeHtml, fmtSec, fmtTime } from '../public/ui-format.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from '../public/net-clock.js';
+import { normalizeQuat, slerpQuat, sampleAt, replayDuration } from '../public/replay-player.js';
 
 let failed = 0;
 function check(name, fn) {
@@ -100,8 +101,47 @@ check('общий старт: дедлайн одинаков при разно�
   assert.equal(deadlineFromServer(0, 0), 0);
 });
 
+check('повтор: интерполяция позиции и кватерниона по выборкам', () => {
+  const samples = [
+    [0, 0, 0, 0, 0, 0, 0, 1],
+    [100, 10, 2, -4, 0, 0, 0.7071, 0.7071],
+    [200, 20, 2, -8, 0, 0, 1, 0],
+  ];
+  assert.equal(sampleAt(samples, -1), null, 'до первой выборки борта ещё нет');
+  const mid = sampleAt(samples, 50);
+  assert.ok(mid);
+  assert.ok(Math.abs(mid.x - 5) < 1e-9);
+  assert.ok(Math.abs(mid.y - 1) < 1e-9);
+  assert.ok(Math.abs(mid.z + 2) < 1e-9);
+  const len = Math.hypot(mid.qx, mid.qy, mid.qz, mid.qw);
+  assert.ok(Math.abs(len - 1) < 1e-3, 'кватернион единичный: ' + len);
+  const after = sampleAt(samples, 500);
+  assert.equal(after.x, 20, 'после последней выборки остаётся последняя поза');
+  /* Слишком длинный разрыв — борт временно пропал (не летит сквозь карту). */
+  assert.equal(sampleAt(samples, 150, 40), null);
+  assert.ok(sampleAt([], 10) === null);
+  assert.ok(sampleAt([[0, 1, 2, 3, 0, 0, 0, 1]], 0));
+});
+
+check('повтор: slerp/нормализация и длительность', () => {
+  const q = normalizeQuat(0, 0, 0, 0);
+  assert.deepEqual(q, [0, 0, 0, 1]);
+  const s = slerpQuat([0, 0, 0, 1], [0, 0, 0, -1], 0.5);
+  assert.ok(Math.abs(Math.hypot(s.x, s.y, s.z, s.w) - 1) < 1e-9);
+  const data = {
+    durationMs: 12000,
+    pilots: [
+      { samples: [[0, 0, 0, 0, 0, 0, 0, 1], [13000, 1, 0, 0, 0, 0, 0, 1]] },
+      { samples: [] },
+    ],
+  };
+  assert.equal(replayDuration(data), 13000);
+  assert.equal(replayDuration({ durationMs: 5000, pilots: [] }), 5000);
+  assert.equal(replayDuration({ pilots: [{ samples: [[0]] }] }), 0);
+});
+
 if (failed) {
   console.error(`\nFAILED: ${failed}`);
   process.exit(1);
 }
-console.log('\nOK: клиентская логика FPV и форматтеров.');
+console.log('\nOK: клиентская логика FPV, повтора и форматтеров.');

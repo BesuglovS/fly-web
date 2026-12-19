@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Повторы заездов · fly-web</title>
+  <link rel="stylesheet" href="results.css">
+  <link rel="stylesheet" href="replays.css">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <main class="res-wrap">
+    <header class="res-head">
+      <div>
+        <div class="res-kicker">локальный LAN-релей · симулятор БПЛА</div>
+        <h1>Повторы заездов</h1>
+        <p class="res-sub">Релей автоматически записывает телеметрию всех сетевых заездов:
+          соревнований, парных гонок, гонок с наблюдателем и свободных комнат.
+          Откройте запись, чтобы посмотреть 3D-повтор с обзорной или следящей камерой.</p>
+      </div>
+      <div class="res-head-actions">
+        <button type="button" id="repRefresh" class="res-btn">Обновить</button>
+        <a class="res-btn res-ghost" href="/results.html">Рейтинг</a>
+        <a class="res-btn res-ghost" href="/records.html">Рекорды</a>
+        <a class="res-btn res-ghost" href="/">На симулятор</a>
+      </div>
+    </header>
+
+    <div id="repError" class="res-note res-error" role="alert" hidden></div>
+    <div id="repStatus" class="res-note" role="status" aria-live="polite" hidden></div>
+    <div id="repList" class="rep-list"></div>
+  </main>
+
+  <script type="module" src="replays.js"></script>
+</body>
+</html>

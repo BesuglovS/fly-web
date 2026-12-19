@@ -1,0 +1,395 @@
+'use strict';
+
+/**
+ * Проверки записи заездов и 3D-повтора:
+ *   - модуль relay/replays.js: выборки, переподключение, результаты, ротация;
+ *   - живой релей: обычная комната, парная гонка (наблюдатель не пишется),
+ *     соревнование (заезд с station-клиентами), HTTP API /api/replays.
+ */
+
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const WebSocket = require('ws');
+const replays = require('../replays');
+
+const BASE_PORT = 22000 + Math.floor(Math.random() * 500);
+let portSeq = 0;
+function nextPort() { portSeq += 1; return BASE_PORT + portSeq * 3; }
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function startRelay(port, extraEnv) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-test-'));
+  const env = Object.assign({}, process.env, {
+    PORT: String(port),
+    FLY_DATA_DIR: dataDir,
+    FLY_SYNC_TOKEN: '',
+    FLY_SYNC_URL: '',
+    FLY_EXPORT_TOKEN: '',
+    FLY_REPLAY_KEEP: '100',
+    FLY_REPLAY_MAX_MB: '100',
+  }, extraEnv || {});
+  const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  proc.testDataDir = dataDir;
+  return new Promise((resolve, reject) => {
+    let out = '';
+    const timer = setTimeout(() => {
+      try { proc.kill(); } catch (_) {}
+      try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (_) {}
+      reject(new Error('релей не запустился: ' + out));
+    }, 6000);
+    proc.stdout.on('data', (d) => {
+      out += d;
+      if (out.includes('fly LAN relay')) {
+        clearTimeout(timer);
+        resolve(proc);
+      }
+    });
+    proc.stderr.on('data', (d) => { out += d; });
+    proc.on('exit', (code) => {
+      clearTimeout(timer);
+      if (code !== null && !proc.testStopped) {
+        reject(new Error('релей завершился с кодом ' + code + ': ' + out));
+      }
+    });
+  });
+}
+async function stopRelay(relay) {
+  if (!relay) return;
+  relay.testStopped = true;
+  try { relay.kill(); } catch (_) {}
+  await new Promise((resolve) => {
+    if (relay.exitCode !== null) return resolve();
+    const timer = setTimeout(resolve, 2500);
+    relay.once('exit', () => { clearTimeout(timer); resolve(); });
+  });
+  try { fs.rmSync(relay.testDataDir, { recursive: true, force: true }); } catch (_) {}
+}
+
+function client(port) {
+  const ws = new WebSocket('ws://127.0.0.1:' + port + '/ws');
+  const queue = [];
+  const waiters = [];
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+    const i = waiters.findIndex((w) => w.match(msg));
+    if (i >= 0) {
+      const w = waiters.splice(i, 1)[0];
+      clearTimeout(w.timer);
+      w.resolve(msg);
+    } else {
+      queue.push(msg);
+    }
+  });
+  return {
+    ws,
+    open: new Promise((res, rej) => { ws.once('open', res); ws.once('error', rej); }),
+    send(obj) { ws.send(JSON.stringify(obj)); },
+    wait(match, ms = 3000) {
+      const pre = queue.findIndex(match);
+      if (pre >= 0) return Promise.resolve(queue.splice(pre, 1)[0]);
+      return new Promise((resolve, reject) => {
+        const w = { match, resolve };
+        w.timer = setTimeout(() => {
+          const i = waiters.indexOf(w);
+          if (i >= 0) waiters.splice(i, 1);
+          reject(new Error('не дождались сообщения'));
+        }, ms);
+        waiters.push(w);
+      });
+    },
+    drain() { queue.length = 0; },
+    close() { try { ws.close(); } catch (_) {} },
+  };
+}
+
+async function fetchJson(url, opts) {
+  const res = await fetch(url, opts);
+  let data = null;
+  try { data = await res.json(); } catch (_) {}
+  return { status: res.status, data };
+}
+
+async function waitReplays(port, count, ms = 4000) {
+  const end = Date.now() + ms;
+  let last = null;
+  while (Date.now() < end) {
+    const r = await fetchJson('http://127.0.0.1:' + port + '/api/replays');
+    last = r;
+    if (r.status === 200 && r.data && Array.isArray(r.data.recordings)
+      && r.data.recordings.length >= count) {
+      return r.data.recordings;
+    }
+    await sleep(50);
+  }
+  throw new Error('не дождались записей повторов: ' + JSON.stringify(last));
+}
+
+test('модуль записи: телеметрия, переподключение, результаты и детали', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-unit-'));
+  try {
+    assert.equal(replays.initReplays({ dataDir: dir }), true);
+    const sid = replays.begin({
+      roomId: 7,
+      kind: 'room',
+      title: 'Тестовая комната',
+      track: 'utt1',
+      mode: 'angle',
+      startedAt: 1000,
+      pilots: [
+        { key: 'u:1', userId: 1, clientId: 1, name: 'Аня', station: '' },
+        { key: 'u:2', userId: 2, clientId: 2, name: 'Боря', station: '' },
+      ],
+    });
+    assert.match(sid, /^r[0-9a-z]+-[0-9a-z]+-[0-9a-f]{6}$/);
+    assert.equal(replays.addSample(7, { clientId: 1, name: 'Аня' }, [1, 2, 3], [0, 0, 0, 2], 1200), true);
+    assert.equal(replays.addSample(7, { clientId: 1, name: 'Аня' }, [2, 3, 4], [0, 0, 0, 1], 1250), true);
+    /* Битый пакет не пишется. */
+    assert.equal(replays.addSample(7, { clientId: 1, name: 'Аня' }, [NaN, 0, 0], [0, 0, 0, 1], 1300), false);
+    /* Боря «перезагрузил страницу»: новый clientId, то же имя — трек продолжается. */
+    replays.clientLeft(7, 2);
+    assert.equal(replays.addSample(7, { clientId: 22, name: 'Боря' }, [5, 6, 7], [0, 0, 0, 1], 1400), true);
+    const entry = replays.finish(7, {
+      results: [
+        { user_id: 1, name: 'Аня', place: 1, fin: 12.5, time: 12.5, prog: 10, done: true, failed: false },
+        { user_id: 2, name: 'Боря', place: 2, fin: null, time: 0, prog: 4, done: false, failed: true },
+      ],
+    });
+    assert.ok(entry);
+    assert.equal(entry.id, sid);
+    assert.equal(entry.durationMs, 12500);
+    assert.equal(entry.pilots.length, 2);
+    assert.equal(entry.pilots[0].sampleCount, 2);
+    assert.equal(entry.pilots[1].sampleCount, 1, 'выборка после переподключения попала в тот же трек');
+    assert.equal(entry.results.length, 2);
+    assert.ok(entry.sizeBytes > 0);
+    assert.equal(Object.prototype.hasOwnProperty.call(entry, 'samples'), false);
+
+    const list = replays.list();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].id, sid);
+    const full = replays.get(sid);
+    assert.ok(full);
+    assert.equal(full.pilots[0].samples.length, 2);
+    assert.deepEqual(full.pilots[0].samples[0].slice(0, 4), [200, 1, 2, 3]);
+    assert.equal(full.pilots[0].samples[0][7], 1, 'кватернион нормализован');
+    assert.equal(full.results[0].pilotId, 1);
+    assert.equal(full.results[1].pilotId, 2);
+
+    /* Пустая сессия не создаёт запись. */
+    replays.begin({ roomId: 8, kind: 'room', startedAt: 2000, pilots: [{ key: 'u:9', userId: 9, name: 'Пусто' }] });
+    assert.equal(replays.finish(8, {}), null);
+    assert.equal(replays.list().length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('модуль записи: ротация по числу записей и защита id', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-prune-'));
+  try {
+    replays.initReplays({ dataDir: dir, maxRecordings: 2, maxBytesMb: 100 });
+    const made = [];
+    for (const [roomId, startedAt] of [[1, 1000], [2, 2000], [3, 3000]]) {
+      replays.begin({
+        roomId, kind: 'room', startedAt,
+        pilots: [{ key: 'u:1', userId: 1, clientId: 1, name: 'Пилот' }],
+      });
+      assert.equal(replays.addSample(roomId, { clientId: 1, name: 'Пилот' }, [0, 1, 0], [0, 0, 0, 1], startedAt + 100), true);
+      const e = replays.finish(roomId, { results: [] });
+      made.push(e);
+    }
+    const list = replays.list();
+    assert.equal(list.length, 2);
+    assert.deepEqual(list.map((r) => r.id), [made[2].id, made[1].id]);
+    assert.equal(replays.get(made[0].id), null, 'старая запись удалена');
+    assert.equal(fs.existsSync(path.join(dir, 'replays', made[0].id + '.json.gz')), false);
+    assert.equal(replays.get('../secret'), null);
+    assert.equal(replays.get('unknown-id'), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('живой релей: обычная комната и парная гонка пишутся автоматически', async (t) => {
+  const port = nextPort();
+  const relay = await startRelay(port, { ADMIN_KEY: 'replay-key' });
+  t.after(() => stopRelay(relay));
+
+  const host = client(port);
+  const guest = client(port);
+  const admin = client(port);
+  const r1 = client(port);
+  const r2 = client(port);
+  t.after(() => { for (const c of [host, guest, admin, r1, r2]) c.close(); });
+  await Promise.all([host.open, guest.open, admin.open, r1.open, r2.open]);
+
+  host.send({ t: 'hello', name: 'Хост' });
+  guest.send({ t: 'hello', name: 'Гость' });
+  await host.wait((m) => m.t === 'hello');
+  await guest.wait((m) => m.t === 'hello');
+  host.send({ t: 'create', title: 'Свободная гонка', max: 4 });
+  const welcome = await host.wait((m) => m.t === 'welcome');
+  const roomId = welcome.room.id;
+  guest.send({ t: 'join', roomId });
+  await guest.wait((m) => m.t === 'welcome');
+
+  host.send({ t: 'control', started: true });
+  await host.wait((m) => m.t === 'room' && m.room && m.room.started);
+  host.send({ t: 'control', raceStartedAt: Date.now(), race: 'utt1' });
+  await guest.wait((m) => m.t === 'room' && Number(m.room && m.room.raceStartedAt) > 0);
+  host.send({ t: 'st', p: [0, 1, 0], q: [0, 0, 0, 1] });
+  guest.send({ t: 'st', p: [2, 1, 0], q: [0, 0, 0, 1] });
+  await sleep(60);
+  host.send({ t: 'st', p: [0, 1, 2], q: [0, 0, 0, 1] });
+  await sleep(40);
+  host.send({
+    t: 'race_result',
+    race_key: 'r-test-1',
+    track: 'utt1',
+    rows: [
+      { user_id: welcome.self.id, name: 'Хост', place: 1, fin: null, time: 1, prog: 2, done: false, failed: true, track: 'utt1', mode: 'angle' },
+      { user_id: guest.ws ? 2 : 2, name: 'Гость', place: 2, fin: null, time: 1, prog: 1, done: false, failed: true, track: 'utt1', mode: 'angle' },
+    ],
+  });
+  const list1 = await waitReplays(port, 1);
+  const rec1 = list1[0];
+  assert.equal(rec1.kind, 'room');
+  assert.equal(rec1.track, 'utt1');
+  assert.equal(rec1.title, 'Свободная гонка');
+  const detail1 = await fetchJson('http://127.0.0.1:' + port + '/api/replays/' + rec1.id);
+  assert.equal(detail1.status, 200);
+  assert.equal(detail1.data.pilots.length, 2);
+  assert.ok(detail1.data.pilots.every((p) => p.samples.length >= 1));
+  assert.equal(detail1.data.results.length, 2);
+  /* Гость в race_result пришёл с неверным user_id, но сервер строит строки по roster. */
+  assert.equal(detail1.data.results[0].name, 'Хост');
+
+  /* Вторая попытка: рестарт и сброс дают прерванную запись, не смешиваясь с первой. */
+  host.send({ t: 'control', started: true, startedAt: Date.now() });
+  host.send({ t: 'control', raceStartedAt: Date.now() });
+  await guest.wait((m) => m.t === 'room' && Number(m.room && m.room.raceStartedAt) > 0);
+  host.send({ t: 'st', p: [1, 1, 1], q: [0, 0, 0, 1] });
+  await sleep(50);
+  host.send({ t: 'reset', epoch: 'reset-1' });
+  const list2 = await waitReplays(port, 2);
+  const interrupted = list2.find((r) => r.id !== rec1.id);
+  assert.ok(interrupted);
+  assert.equal(interrupted.interrupted, true);
+  assert.equal(interrupted.reason, 'reset');
+
+  /* Парная гонка: админ-наблюдатель (хост) не летит и не пишется как пилот. */
+  admin.send({ t: 'hello', name: 'Admin', admin: 'replay-key' });
+  await admin.wait((m) => m.t === 'hello');
+  admin.send({ t: 'create', title: 'Парная', pair: true });
+  const pairWelcome = await admin.wait((m) => m.t === 'welcome');
+  const pairId = pairWelcome.room.id;
+  r1.send({ t: 'hello', name: 'Racer1' });
+  r2.send({ t: 'hello', name: 'Racer2' });
+  await r1.wait((m) => m.t === 'hello');
+  await r2.wait((m) => m.t === 'hello');
+  r1.send({ t: 'join', roomId: pairId });
+  const r1w = await r1.wait((m) => m.t === 'welcome');
+  r2.send({ t: 'join', roomId: pairId });
+  const r2w = await r2.wait((m) => m.t === 'welcome');
+  admin.send({ t: 'control', started: true });
+  await admin.wait((m) => m.t === 'room' && m.room && m.room.started);
+  admin.send({ t: 'control', raceStartedAt: Date.now(), race: 'utt1' });
+  await sleep(20);
+  r1.send({ t: 'st', p: [3, 1, 0], q: [0, 0, 0, 1] });
+  r2.send({ t: 'st', p: [4, 1, 0], q: [0, 0, 0, 1] });
+  await sleep(60);
+  admin.send({
+    t: 'race_result',
+    race_key: 'r-pair-1',
+    track: 'utt1',
+    rows: [
+      { user_id: r1w.self.id, name: 'Racer1', place: 1, fin: null, time: 1, prog: 1, done: false, failed: true },
+      { user_id: r2w.self.id, name: 'Racer2', place: 2, fin: null, time: 1, prog: 0, done: false, failed: true },
+    ],
+  });
+  const list3 = await waitReplays(port, 3);
+  const pairRec = list3.find((r) => r.kind === 'pair');
+  assert.ok(pairRec, 'парная гонка записана');
+  const pairDetail = (await fetchJson('http://127.0.0.1:' + port + '/api/replays/' + pairRec.id)).data;
+  assert.deepEqual(pairDetail.pilots.map((p) => p.name).sort(), ['Racer1', 'Racer2']);
+
+  /* HTTP API: 405 на POST, 404 на неизвестную запись. */
+  assert.equal((await fetchJson('http://127.0.0.1:' + port + '/api/replays', { method: 'POST' })).status, 405);
+  assert.equal((await fetchJson('http://127.0.0.1:' + port + '/api/replays/nope-nope')).status, 404);
+  /* Фильтр списка по типу. */
+  const onlyPair = await fetchJson('http://127.0.0.1:' + port + '/api/replays?kind=pair');
+  assert.ok(onlyPair.data.recordings.length >= 1);
+  assert.ok(onlyPair.data.recordings.every((r) => r.kind === 'pair'));
+});
+
+test('живой релей: заезд соревнования пишется и получает результаты', { timeout: 30000 }, async (t) => {
+  const port = nextPort();
+  const relay = await startRelay(port, { ADMIN_KEY: 'comp-replay-key' });
+  t.after(() => stopRelay(relay));
+
+  const admin = client(port);
+  const st1 = client(port);
+  const st2 = client(port);
+  t.after(() => { for (const c of [admin, st1, st2]) c.close(); });
+  await Promise.all([admin.open, st1.open, st2.open]);
+
+  admin.send({ t: 'hello', name: 'Admin', admin: 'comp-replay-key', compadmin: 1 });
+  await admin.wait((m) => m.t === 'hello');
+  admin.send({
+    t: 'comp_create',
+    title: 'Турнир повторов',
+    className: '7 А',
+    track: 'utt1',
+    model: 'racing',
+    motor: '2807',
+    prop: '5',
+    battery: '6s',
+    format: 'heats',
+    students: [{ id: 101, name: 'Первый' }, { id: 102, name: 'Второй' }],
+    stations: ['R109-01', 'R109-02'],
+    roster: [{ id: 101, name: 'Первый' }, { id: 102, name: 'Второй' }],
+  });
+  const created = await admin.wait((m) => m.t === 'comp' && m.comp);
+  assert.equal(created.comp.phase, 'prep');
+  for (const [c, station] of [[st1, 'R109-01'], [st2, 'R109-02']]) {
+    c.send({ t: 'hello', name: station, station });
+    await c.wait((m) => m.t === 'hello');
+  }
+  await admin.wait((m) => m.t === 'comp' && m.comp
+    && (m.comp.activeHeat || m.comp.currentHeat)
+    && (m.comp.activeHeat || m.comp.currentHeat).assignmentsReady);
+
+  admin.send({ t: 'comp_start' });
+  await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'countdown');
+  await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'running', 20000);
+  st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1] });
+  st2.send({ t: 'st', p: [4, 5, 6], q: [0, 0, 0, 1] });
+  await sleep(70);
+  admin.send({ t: 'comp_finish' });
+
+  const list = await waitReplays(port, 1);
+  const rec = list[0];
+  assert.equal(rec.kind, 'comp');
+  assert.equal(rec.heatId > 0, true);
+  assert.equal(rec.title, 'Турнир повторов');
+  assert.equal(rec.track, 'utt1');
+  assert.equal(rec.model, 'racing');
+  assert.equal(rec.prop, '5');
+  assert.equal(rec.battery, '6s');
+  assert.equal(rec.pilots.length, 2);
+  assert.equal(rec.results.length, 2);
+  const detail = (await fetchJson('http://127.0.0.1:' + port + '/api/replays/' + rec.id)).data;
+  assert.equal(detail.pilots.length, 2);
+  assert.ok(detail.pilots.every((p) => p.samples.length >= 1));
+  assert.deepEqual(detail.pilots.map((p) => p.name).sort(), ['Второй', 'Первый']);
+  assert.ok(detail.pilots.every((p) => p.station === 'R109-01' || p.station === 'R109-02'));
+});

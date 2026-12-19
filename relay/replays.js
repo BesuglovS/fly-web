@@ -1,0 +1,637 @@
+'use strict';
+
+/**
+ * Запись сетевых заездов локального LAN-релея и 3D-повтор по телеметрии.
+ *
+ * Формат: по каждому заезду в relay/data/replays/ сохраняется gzip-JSON:
+ *   {
+ *     v: 1, id, kind, title, startedAt, finishedAt, durationMs,
+ *     track, map, mode, model, motor, prop, battery,
+ *     compId, heatId, heatLabel, round, className, interrupted, reason,
+ *     pilots: [{ id, name, station, color, samples: [[t,x,y,z,qx,qy,qz,qw], ...] }],
+ *     results: [{ pilotId, name, place, fin, time, prog, done, failed, dns }]
+ *   }
+ * t — миллисекунды от старта заезда. Позиция округлена до см, кватернион —
+ * до 0.001 (при проигрывании нормализуется). Список записей без телеметрии
+ * лежит в index.json; старые записи вытесняются по числу и суммарному размеру.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
+
+const REPLAYS_VERSION = 1;
+const DEFAULT_MAX_RECORDINGS = 100;
+const DEFAULT_MAX_BYTES = 500 * 1024 * 1024;
+const MAX_RECORD_MS = 20 * 60 * 1000;
+const MAX_SAMPLES_PER_PILOT = 60000;   // 50 Гц × 20 минут с запасом
+const MAX_PILOTS = 12;
+const TRACKS = [
+  'utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village',
+  'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry',
+  'city17', 'ravenholm',
+];
+const MAPS = ['meadow', 'city', 'canyon', 'forest'];
+const MODELS = ['mini2', 'base', 'racing', 'hexa'];
+const MOTORS = ['0802', '2306', '2807'];
+const PROPS = ['2', '3', '5'];
+const BATTERIES = ['2s', '3s', '4s', '6s'];
+const KINDS = ['comp', 'pair', 'director', 'room'];
+
+const state = {
+  initialized: false,
+  dataDir: '',
+  dir: '',
+  indexFile: '',
+  recordings: [],
+  active: new Map(),        // roomId -> активная сессия записи
+  maxRecordings: DEFAULT_MAX_RECORDINGS,
+  maxBytes: DEFAULT_MAX_BYTES,
+  maxRecordMs: MAX_RECORD_MS,
+  updatedAt: 0,
+};
+
+function warn(...args) {
+  try { console.warn('[replays]', ...args); } catch (_) {}
+}
+
+function sanitizeText(v, max) {
+  return String(v == null ? '' : v)
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, max);
+}
+function sanitizeChoice(list, v, fallback) {
+  const s = String(v == null ? '' : v).trim().toLowerCase();
+  return list.includes(s) ? s : (fallback || '');
+}
+function sanitizeKind(v) { return sanitizeChoice(KINDS, v, 'room'); }
+function sanitizeTrack(v) { return sanitizeChoice(TRACKS, v, ''); }
+function sanitizeMap(v) { return sanitizeChoice(MAPS, v, ''); }
+function sanitizeMode(v) { return String(v || '').toLowerCase() === 'acro' ? 'acro' : 'angle'; }
+function sanitizeStation(v) {
+  const s = String(v == null ? '' : v).trim().toUpperCase();
+  return /^R(109|110|114)-\d{1,2}$/.test(s) ? s : '';
+}
+function round(v, mul) {
+  const n = Math.round(Number(v) * mul) / mul;
+  return Number.isFinite(n) ? n : 0;
+}
+function validVec(v, n) {
+  return Array.isArray(v) && v.length >= n
+    && v.slice(0, n).every((x) => typeof x === 'number' && Number.isFinite(x));
+}
+function detailPath(id) {
+  return path.join(state.dir, id + '.json.gz');
+}
+function validId(id) {
+  return /^[a-z0-9_-]{4,80}$/i.test(String(id || ''));
+}
+function makeId(startedAt, roomId) {
+  const ts = Math.max(0, Math.floor(Number(startedAt) || Date.now())).toString(36);
+  const room = Math.max(0, Math.floor(Number(roomId) || 0)).toString(36);
+  const rand = crypto.randomBytes(3).toString('hex');
+  return ('r' + ts + '-' + room + '-' + rand).toLowerCase();
+}
+
+function writeJsonAtomic(file, data) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(data), 'utf8');
+    try {
+      fs.renameSync(tmp, file);
+    } catch (_) {
+      /* На Windows rename может не пройти, если файл на миг занят
+         антивирусом/индексатором: копируем поверх, .tmp оставляем для
+         восстановления при обрыве. */
+      fs.copyFileSync(tmp, file);
+      try { fs.unlinkSync(tmp); } catch (__) {}
+    }
+    return true;
+  } catch (err) {
+    warn('write failed:', file, err && err.message ? err.message : err);
+    return false;
+  }
+}
+
+function readJson(file, fallback) {
+  for (const candidate of [file, file + '.tmp']) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const text = fs.readFileSync(candidate, 'utf8');
+      if (!text.trim()) continue;
+      return JSON.parse(text);
+    } catch (err) {
+      warn('read failed:', candidate, err && err.message ? err.message : err);
+    }
+  }
+  return fallback;
+}
+
+function normalizeEntry(e) {
+  if (!e || typeof e !== 'object' || !validId(e.id)) return null;
+  const startedAt = Number(e.startedAt) || 0;
+  if (!startedAt) return null;
+  return {
+    id: String(e.id),
+    kind: sanitizeKind(e.kind),
+    title: sanitizeText(e.title, 80) || 'Сетевая гонка',
+    startedAt,
+    finishedAt: Number(e.finishedAt) || startedAt,
+    durationMs: Math.max(0, Math.min(state.maxRecordMs, Number(e.durationMs) || 0)),
+    track: sanitizeTrack(e.track),
+    map: sanitizeMap(e.map),
+    mode: sanitizeMode(e.mode),
+    model: sanitizeChoice(MODELS, e.model, ''),
+    motor: sanitizeChoice(MOTORS, e.motor, ''),
+    prop: sanitizeChoice(PROPS, e.prop, ''),
+    battery: sanitizeChoice(BATTERIES, e.battery, ''),
+    compId: sanitizeText(e.compId, 80),
+    heatId: Number(e.heatId) || 0,
+    heatLabel: sanitizeText(e.heatLabel, 40),
+    round: Number(e.round) || 0,
+    className: sanitizeText(e.className, 60),
+    interrupted: !!e.interrupted,
+    reason: sanitizeText(e.reason, 40),
+    pilots: (Array.isArray(e.pilots) ? e.pilots : []).slice(0, MAX_PILOTS).map((p, i) => ({
+      id: Number(p && p.id) || (i + 1),
+      name: sanitizeText(p && p.name, 60) || ('Пилот ' + (i + 1)),
+      station: sanitizeStation(p && p.station),
+      color: Number(p && p.color) || i,
+      sampleCount: Number(p && p.sampleCount) || 0,
+    })),
+    results: normalizePublicResults(e.results),
+    sizeBytes: Math.max(0, Number(e.sizeBytes) || 0),
+  };
+}
+
+function normalizePublicResults(raw) {
+  return (Array.isArray(raw) ? raw : []).slice(0, MAX_PILOTS).map((r) => ({
+    pilotId: Number(r && r.pilotId) || 0,
+    name: sanitizeText(r && r.name, 60) || 'Участник',
+    place: Number(r && r.place) || 0,
+    fin: r && r.fin != null && Number.isFinite(Number(r.fin)) ? Number(r.fin) : null,
+    time: Math.max(0, Number(r && r.time) || 0),
+    prog: Math.max(0, Number(r && r.prog) || 0),
+    done: !!(r && r.done),
+    failed: !!(r && r.failed),
+    dns: !!(r && r.dns),
+  }));
+}
+
+function loadIndex() {
+  const raw = readJson(state.indexFile, null);
+  const list = raw && Array.isArray(raw.recordings) ? raw.recordings : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    const entry = normalizeEntry(item);
+    if (!entry || seen.has(entry.id)) continue;
+    if (!fs.existsSync(detailPath(entry.id))) continue;
+    seen.add(entry.id);
+    out.push(entry);
+  }
+  out.sort((a, b) => (b.startedAt - a.startedAt) || (b.finishedAt - a.finishedAt));
+  state.recordings = out;
+  state.updatedAt = Number(raw && raw.updatedAt) || 0;
+}
+
+function saveIndex() {
+  state.updatedAt = Date.now();
+  return writeJsonAtomic(state.indexFile, {
+    version: REPLAYS_VERSION,
+    updatedAt: state.updatedAt,
+    recordings: state.recordings,
+  });
+}
+
+function removeDetail(id) {
+  for (const f of [detailPath(id), detailPath(id) + '.tmp']) {
+    try { fs.rmSync(f, { force: true }); } catch (_) {}
+  }
+}
+
+function pruneRecordings() {
+  state.recordings.sort((a, b) => (b.startedAt - a.startedAt) || (b.finishedAt - a.finishedAt));
+  const kept = [];
+  let bytes = 0;
+  for (const rec of state.recordings) {
+    const size = Math.max(0, Number(rec.sizeBytes) || 0);
+    const overCount = kept.length >= state.maxRecordings;
+    const overBytes = kept.length > 0 && (bytes + size > state.maxBytes);
+    if (overCount || overBytes) {
+      removeDetail(rec.id);
+      continue;
+    }
+    kept.push(rec);
+    bytes += size;
+  }
+  state.recordings = kept;
+}
+
+function initReplays(opts) {
+  const o = opts || {};
+  const dataDir = path.resolve(String(o.dataDir || process.env.FLY_DATA_DIR || path.join(__dirname, 'data')));
+  /* При повторной инициализации (тесты) не оставляем старые таймеры. */
+  for (const s of state.active.values()) {
+    if (s.timer) clearTimeout(s.timer);
+  }
+  state.active = new Map();
+  state.dataDir = dataDir;
+  state.dir = path.join(dataDir, 'replays');
+  state.indexFile = path.join(state.dir, 'index.json');
+  const keep = parseInt(o.maxRecordings != null ? o.maxRecordings : process.env.FLY_REPLAY_KEEP, 10);
+  state.maxRecordings = Number.isFinite(keep) ? Math.max(1, Math.min(5000, keep)) : DEFAULT_MAX_RECORDINGS;
+  const maxMb = Number(o.maxBytesMb != null ? o.maxBytesMb : process.env.FLY_REPLAY_MAX_MB);
+  state.maxBytes = Number.isFinite(maxMb) && maxMb > 0
+    ? Math.max(1024 * 1024, Math.min(1024 * 1024 * 1024, Math.round(maxMb * 1024 * 1024)))
+    : DEFAULT_MAX_BYTES;
+  const maxMs = Number(o.maxRecordMs);
+  state.maxRecordMs = Number.isFinite(maxMs) && maxMs > 0 ? maxMs : MAX_RECORD_MS;
+  try { fs.mkdirSync(state.dir, { recursive: true }); } catch (err) {
+    warn('mkdir failed:', state.dir, err && err.message ? err.message : err);
+  }
+  loadIndex();
+  pruneRecordings();
+  state.initialized = true;
+  return state.initialized;
+}
+
+function begin(opts) {
+  if (!state.initialized) return null;
+  try {
+    const o = opts || {};
+    const roomId = Number(o.roomId) || 0;
+    if (!roomId) return null;
+    /* Новая попытка в той же комнате закрывает предыдущую запись как
+       прерванную. */
+    if (state.active.has(roomId)) finish(roomId, { reason: 'restart', interrupted: true });
+
+    const pilots = [];
+    const seen = new Set();
+    for (const raw of (Array.isArray(o.pilots) ? o.pilots : [])) {
+      if (!raw || pilots.length >= MAX_PILOTS) continue;
+      const key = sanitizeText(raw.key, 80);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      pilots.push({
+        id: pilots.length + 1,
+        key,
+        sid: Number(raw.sid) || 0,
+        userId: Number(raw.userId || raw.clientId) || 0,
+        name: sanitizeText(raw.name, 60) || ('Пилот ' + (pilots.length + 1)),
+        station: sanitizeStation(raw.station),
+        color: pilots.length,
+        samples: [],
+      });
+    }
+    if (!pilots.length) return null;
+
+    const startedAt = Number(o.startedAt) || Date.now();
+    const session = {
+      id: makeId(startedAt, roomId),
+      roomId,
+      kind: sanitizeKind(o.kind),
+      title: sanitizeText(o.title, 80) || 'Сетевая гонка',
+      compId: sanitizeText(o.compId, 80),
+      heatId: Number(o.heatId) || 0,
+      heatLabel: sanitizeText(o.heatLabel, 40),
+      round: Number(o.round) || 0,
+      className: sanitizeText(o.className, 60),
+      track: sanitizeTrack(o.track),
+      map: sanitizeMap(o.map),
+      mode: sanitizeMode(o.mode),
+      model: sanitizeChoice(MODELS, o.model, ''),
+      motor: sanitizeChoice(MOTORS, o.motor, ''),
+      prop: sanitizeChoice(PROPS, o.prop, ''),
+      battery: sanitizeChoice(BATTERIES, o.battery, ''),
+      startedAt,
+      createdAt: Date.now(),
+      finishedAt: 0,
+      pilots,
+      pilotByKey: new Map(pilots.map((p) => [p.key, p])),
+      clientToPilot: new Map(),
+      maxT: 0,
+      finished: false,
+      timer: null,
+    };
+    /* Для обычных комнат сразу знаем соответствие user_id -> пилот. */
+    for (const p of pilots) {
+      if (p.userId) session.clientToPilot.set(p.userId, p);
+    }
+    state.active.set(roomId, session);
+
+    const capMs = Math.max(1000, Math.min(state.maxRecordMs, 24 * 60 * 60 * 1000));
+    session.timer = setTimeout(() => {
+      if (state.active.get(roomId) === session) {
+        finish(roomId, { reason: 'timeout', interrupted: true });
+      }
+    }, capMs);
+    if (session.timer.unref) session.timer.unref();
+    return session.id;
+  } catch (err) {
+    warn('begin failed:', err && err.message ? err.message : err);
+    return null;
+  }
+}
+
+function resolvePilot(session, info) {
+  const pilotKey = sanitizeText(info && info.pilotKey, 80);
+  if (pilotKey && session.pilotByKey.has(pilotKey)) return session.pilotByKey.get(pilotKey);
+  const clientId = Number(info && info.clientId) || 0;
+  if (clientId && session.clientToPilot.has(clientId)) return session.clientToPilot.get(clientId);
+  if (!clientId) return null;
+  /* Переподключение в обычной комнате: после F5/обрыва у клиента новый id,
+     но имя то же. Подхватываем ещё не занятого пилота с таким именем. */
+  const name = sanitizeText(info && info.name, 60);
+  if (!name) return null;
+  const candidates = session.pilots.filter((p) => p.name === name);
+  if (!candidates.length) return null;
+  const mapped = new Set(session.clientToPilot.values());
+  const pilot = candidates.find((p) => !mapped.has(p)) || null;
+  if (pilot) session.clientToPilot.set(clientId, pilot);
+  return pilot;
+}
+
+function addSample(roomId, info, p, q, now) {
+  if (!state.initialized) return false;
+  try {
+    const session = state.active.get(Number(roomId) || 0);
+    if (!session || session.finished) return false;
+    if (!validVec(p, 3) || !validVec(q, 4)) return false;
+    const pilot = resolvePilot(session, info);
+    if (!pilot) return false;
+    if (pilot.samples.length >= MAX_SAMPLES_PER_PILOT) return false;
+
+    const ts = Number(now) || Date.now();
+    let t = Math.max(0, Math.min(state.maxRecordMs, Math.round(ts - session.startedAt)));
+    const prev = pilot.samples.length ? pilot.samples[pilot.samples.length - 1] : null;
+    if (prev && t < prev[0]) t = prev[0];
+
+    let qx = Number(q[0]) || 0, qy = Number(q[1]) || 0;
+    let qz = Number(q[2]) || 0, qw = Number(q[3]) || 0;
+    const len = Math.hypot(qx, qy, qz, qw);
+    if (len > 1e-6) {
+      qx /= len; qy /= len; qz /= len; qw /= len;
+    } else {
+      qx = 0; qy = 0; qz = 0; qw = 1;
+    }
+    pilot.samples.push([
+      t,
+      round(p[0], 100), round(p[1], 100), round(p[2], 100),
+      round(qx, 1000), round(qy, 1000), round(qz, 1000), round(qw, 1000),
+    ]);
+    if (t > session.maxT) session.maxT = t;
+    return true;
+  } catch (err) {
+    warn('sample failed:', err && err.message ? err.message : err);
+    return false;
+  }
+}
+
+function clientLeft(roomId, clientId) {
+  const session = state.active.get(Number(roomId) || 0);
+  if (!session) return;
+  const cid = Number(clientId) || 0;
+  if (cid) session.clientToPilot.delete(cid);
+}
+
+function finish(roomId, opts) {
+  const rid = Number(roomId) || 0;
+  const session = state.active.get(rid);
+  if (!session) return null;
+  state.active.delete(rid);
+  if (session.timer) { clearTimeout(session.timer); session.timer = null; }
+  if (session.finished) return null;
+  session.finished = true;
+  try {
+    const o = opts || {};
+    const reason = sanitizeText(o.reason, 40);
+    const interrupted = !!o.interrupted;
+    const rawResults = Array.isArray(o.results) ? o.results : [];
+    const results = rawResults.slice(0, MAX_PILOTS).map((r) => {
+      const sid = Number(r && (r.sid != null ? r.sid : r.user_id)) || 0;
+      let pilot = sid ? session.pilots.find((p) => p.sid === sid) : null;
+      if (!pilot && sid) pilot = session.pilots.find((p) => p.userId === sid) || null;
+      if (!pilot) {
+        const name = sanitizeText(r && r.name, 60);
+        if (name) pilot = session.pilots.find((p) => p.name === name) || null;
+      }
+      return {
+        pilotId: pilot ? pilot.id : 0,
+        name: sanitizeText(r && r.name, 60) || (pilot ? pilot.name : 'Участник'),
+        place: Number(r && r.place) || 0,
+        fin: r && r.fin != null && Number.isFinite(Number(r.fin)) ? Number(r.fin) : null,
+        time: Math.max(0, Number(r && r.time) || 0),
+        prog: Math.max(0, Math.min(1000, Number(r && r.prog) || 0)),
+        done: !!(r && r.done),
+        failed: !!(r && r.failed),
+        dns: !!(r && r.dns),
+      };
+    });
+
+    const pilotsOut = [];
+    let totalSamples = 0;
+    let maxT = 0;
+    for (const p of session.pilots) {
+      const samples = p.samples;
+      if (!samples.length) continue;
+      totalSamples += samples.length;
+      const lastT = samples[samples.length - 1][0];
+      if (lastT > maxT) maxT = lastT;
+      pilotsOut.push({
+        id: p.id,
+        name: p.name,
+        station: p.station,
+        color: p.color,
+        samples,
+      });
+    }
+    /* Пустой заезд (bye/технический сбой до старта) не сохраняем. */
+    if (!totalSamples) return null;
+
+    let resultMaxMs = 0;
+    for (const r of results) {
+      const sec = r.fin != null ? Number(r.fin) : (r.done ? Number(r.time) : 0);
+      if (Number.isFinite(sec) && sec > 0) resultMaxMs = Math.max(resultMaxMs, Math.round(sec * 1000));
+    }
+    const durationMs = Math.max(0, Math.min(state.maxRecordMs, Math.max(maxT, resultMaxMs)));
+    const finishedAt = Date.now();
+    const full = {
+      v: REPLAYS_VERSION,
+      id: session.id,
+      kind: session.kind,
+      title: session.title,
+      startedAt: session.startedAt,
+      finishedAt,
+      durationMs,
+      track: session.track,
+      map: session.map,
+      mode: session.mode,
+      model: session.model,
+      motor: session.motor,
+      prop: session.prop,
+      battery: session.battery,
+      compId: session.compId,
+      heatId: session.heatId,
+      heatLabel: session.heatLabel,
+      round: session.round,
+      className: session.className,
+      interrupted,
+      reason,
+      pilots: pilotsOut,
+      results,
+    };
+    const file = detailPath(session.id);
+    fs.mkdirSync(state.dir, { recursive: true });
+    const gz = zlib.gzipSync(Buffer.from(JSON.stringify(full), 'utf8'), { level: 6 });
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, gz);
+    try {
+      fs.renameSync(tmp, file);
+    } catch (_) {
+      fs.copyFileSync(tmp, file);
+      try { fs.unlinkSync(tmp); } catch (__) {}
+    }
+
+    const entry = normalizeEntry({
+      id: full.id,
+      kind: full.kind,
+      title: full.title,
+      startedAt: full.startedAt,
+      finishedAt: full.finishedAt,
+      durationMs: full.durationMs,
+      track: full.track,
+      map: full.map,
+      mode: full.mode,
+      model: full.model,
+      motor: full.motor,
+      prop: full.prop,
+      battery: full.battery,
+      compId: full.compId,
+      heatId: full.heatId,
+      heatLabel: full.heatLabel,
+      round: full.round,
+      className: full.className,
+      interrupted: full.interrupted,
+      reason: full.reason,
+      pilots: pilotsOut.map((p) => ({
+        id: p.id, name: p.name, station: p.station, color: p.color,
+        sampleCount: p.samples.length,
+      })),
+      results: full.results,
+      sizeBytes: gz.length,
+    });
+    if (!entry) {
+      removeDetail(full.id);
+      return null;
+    }
+    state.recordings.push(entry);
+    pruneRecordings();
+    saveIndex();
+    return entry;
+  } catch (err) {
+    warn('finish failed:', err && err.message ? err.message : err);
+    return null;
+  }
+}
+
+/* Завершить все активные записи (штатная остановка релея/тесты). */
+function flushActive(reason) {
+  let ok = true;
+  for (const roomId of [...state.active.keys()]) {
+    const res = finish(roomId, { reason: reason || 'shutdown', interrupted: true });
+    if (res === undefined) ok = false;
+  }
+  if (state.active.size) ok = false;
+  return ok;
+}
+
+function list(opts) {
+  const o = opts || {};
+  const limit = Math.max(1, Math.min(500, Number(o.limit) || 200));
+  const kind = sanitizeChoice(KINDS, o.kind, '');
+  const track = sanitizeTrack(o.track);
+  let items = state.recordings.slice();
+  if (kind) items = items.filter((r) => r.kind === kind);
+  if (track) items = items.filter((r) => r.track === track);
+  return items.slice(0, limit);
+}
+
+function get(id) {
+  const key = String(id || '').toLowerCase();
+  if (!validId(key)) return null;
+  if (!state.recordings.some((r) => r.id === key)) return null;
+  try {
+    const file = detailPath(key);
+    if (!fs.existsSync(file)) return null;
+    const buf = fs.readFileSync(file);
+    const data = JSON.parse(zlib.gunzipSync(buf).toString('utf8'));
+    if (!data || typeof data !== 'object' || !Array.isArray(data.pilots)) return null;
+    return data;
+  } catch (err) {
+    warn('read detail failed:', key, err && err.message ? err.message : err);
+    return null;
+  }
+}
+
+function writeJson(res, code, data) {
+  try {
+    res.writeHead(code, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+    });
+    res.end(JSON.stringify(data));
+  } catch (_) {}
+}
+
+function handleHttp(req, res, urlObj) {
+  const pathname = urlObj.pathname;
+  if (pathname !== '/api/replays' && !pathname.startsWith('/api/replays/')) return false;
+  if (req.method !== 'GET') {
+    writeJson(res, 405, { error: 'Method not allowed' });
+    return true;
+  }
+  if (pathname === '/api/replays' || pathname === '/api/replays/') {
+    writeJson(res, 200, {
+      source: 'local',
+      updatedAt: state.updatedAt,
+      recordings: list({
+        limit: urlObj.searchParams.get('limit'),
+        kind: urlObj.searchParams.get('kind'),
+        track: urlObj.searchParams.get('track'),
+      }),
+    });
+    return true;
+  }
+  const m = /^\/api\/replays\/([a-z0-9_-]{4,80})$/i.exec(pathname);
+  if (!m) {
+    writeJson(res, 404, { error: 'Not found' });
+    return true;
+  }
+  const data = get(m[1]);
+  if (!data) {
+    writeJson(res, 404, { error: 'Replay not found' });
+    return true;
+  }
+  writeJson(res, 200, data);
+  return true;
+}
+
+module.exports = {
+  initReplays,
+  handleHttp,
+  begin,
+  addSample,
+  clientLeft,
+  finish,
+  flushActive,
+  list,
+  get,
+  _state: state,
+};

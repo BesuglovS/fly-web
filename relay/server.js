@@ -39,6 +39,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const results = require('./results');
+const replays = require('./replays');
 
 /* Последняя линия обороны: релей живёт на машине в классе, где падение
    процесса = конец урока. Неизвестное исключение логируем и продолжаем;
@@ -53,9 +54,10 @@ function shutdown(code, reason) {
     if (!relayStarted) {
       process.exit(code);
     }
+    const replaysOk = replays.flushActive('shutdown');
     const flushed = results.flushAll();
-    if (!flushed.archive || !flushed.solo || !flushed.sync) {
-      console.error('[relay] shutdown flush incomplete:', flushed);
+    if (!flushed.archive || !flushed.solo || !flushed.sync || !replaysOk) {
+      console.error('[relay] shutdown flush incomplete:', Object.assign({ replays: replaysOk }, flushed));
       code = 1;
     }
   } catch (err) {
@@ -279,6 +281,7 @@ const server = http.createServer((req, res) => {
   let urlObj = null;
   try { urlObj = new URL(req.url || '/', 'http://relay.local'); } catch (_) {}
   if (urlObj && results.handleHttp(req, res, urlObj)) return;
+  if (urlObj && replays.handleHttp(req, res, urlObj)) return;
   serveStatic(req, res);
 });
 
@@ -2008,6 +2011,7 @@ function compClose(reason, exceptId) {
   }
   results.archiveAllDone(old);
   results.archiveInterrupted(old, 'closed');
+  replays.finish(old.roomId, { reason: 'closed', interrupted: true });
   /* Закрытие удаляет competition.json: результаты должны быть уже на
      диске, иначе следующий запуск не сможет их восстановить. */
   const flushed = results.flushAll();
@@ -2293,6 +2297,30 @@ function compStartHeat(adminClient) {
   room.params.prop = sanitizeCompProp(comp.prop);
   room.params.battery = sanitizeCompBattery(comp.battery);
   room.started = true;
+  replays.begin({
+    roomId: comp.roomId,
+    kind: 'comp',
+    title: comp.title,
+    compId: String(comp.id),
+    heatId: heat.id,
+    heatLabel: heat.label,
+    round: heat.round,
+    className: comp.className || '',
+    track: heatTrack,
+    map: room.map,
+    mode: comp.mode,
+    model: comp.model,
+    motor: comp.motor,
+    prop: comp.prop,
+    battery: comp.battery,
+    startedAt: plannedStartAt,
+    pilots: heat.participants.map((sid) => ({
+      key: 'sid:' + sid,
+      sid: Number(sid),
+      name: compStudentName(sid),
+      station: (assignments && assignments[sid]) || '',
+    })),
+  });
 
   const ownerComp = comp;
   const startToken = heat.startToken;
@@ -2356,6 +2384,20 @@ function compFinalizeHeat(heat, reason) {
   });
   rows.forEach((r, i) => { r.place = i + 1; });
   heat.results = rows;
+  replays.finish(comp.roomId, {
+    reason: reason || heat.finishReason || 'done',
+    results: rows.map((r) => ({
+      sid: r.sid,
+      name: compStudentName(r.sid),
+      place: r.place,
+      fin: r.fin,
+      time: r.time,
+      prog: r.prog,
+      done: r.done,
+      failed: r.failed,
+      dns: r.dns,
+    })),
+  });
   heat.status = 'done';
   heat.finishedAt = Date.now();
   heat.finishReason = reason || '';
@@ -3233,6 +3275,7 @@ function leaveRoom(client) {
   const wasHost = room.hostId === client.id;
   const isComp = !!(room.params && room.params.competition);
   room.members.delete(client.id);
+  replays.clientLeft(room.id, client.id);
 
   /* Парная/директорская гонка: запоминаем имя ушедшего на минуту, чтобы
      после F5 или обрыва Wi-Fi он мог вернуться в идущий заезд. */
@@ -3309,6 +3352,7 @@ function leaveRoom(client) {
 
   /* В комнате с наблюдателем админ обязателен: без него комната закрывается. */
   if ((room.pair || room.director) && wasHost) {
+    replays.finish(room.id, { reason: 'closed', interrupted: true });
     rooms.delete(room.id);
     for (const c of room.members.values()) {
       c.roomId = 0;
@@ -3319,6 +3363,7 @@ function leaveRoom(client) {
     return;
   }
   if (room.members.size === 0) {
+    replays.finish(room.id, { reason: 'closed', interrupted: true });
     rooms.delete(room.id);
   } else {
     if (wasHost) {
@@ -3329,6 +3374,53 @@ function leaveRoom(client) {
   }
   broadcastLobby();
 }
+/* Начать запись 3D-реплея обычной комнаты (не соревнования): старт —
+   фактический момент старта после отсчёта (room.raceStartedAt). */
+function beginRoomReplay(room) {
+  if (!room || !room.started || !(Number(room.raceStartedAt) > 0)) return;
+  if (room.params && room.params.competition) return;
+  const roster = Array.isArray(room.startRoster) && room.startRoster.length
+    ? room.startRoster
+    : [...room.members.values()].map((c) => ({
+      user_id: c.id,
+      name: c.name,
+      role: (room.pair || room.director) && c.id === room.hostId ? 'spectator' : 'racer',
+    }));
+  const pilots = [];
+  const seen = new Set();
+  for (const p of roster) {
+    if (!p || p.role === 'spectator') continue;
+    const uid = Number(p.user_id) || 0;
+    if (!uid || seen.has(uid)) continue;
+    seen.add(uid);
+    const member = room.members.get(uid);
+    pilots.push({
+      key: 'u:' + uid,
+      userId: uid,
+      clientId: uid,
+      name: p.name || (member && member.name) || ('Пилот ' + uid),
+      station: (member && member.station) || '',
+    });
+  }
+  if (!pilots.length) return;
+  const params = room.params || {};
+  replays.begin({
+    roomId: room.id,
+    kind: room.pair ? 'pair' : (room.director ? 'director' : 'room'),
+    title: room.title,
+    // Для лесной карты race не задан, но трасса — лесная.
+    track: sanitizeRace(params.race) || (room.map === 'forest' ? 'forest' : ''),
+    map: room.map,
+    mode: sanitizeMode(params.mode),
+    model: sanitizeDrone(params.model) || '',
+    motor: sanitizeMotor(params.motor) || '',
+    prop: sanitizeProp(params.prop) || '',
+    battery: sanitizeBattery(params.battery) || '',
+    startedAt: room.raceStartedAt,
+    pilots,
+  });
+}
+
 function applyControl(room, client, ctrl) {
   if (room.hostId !== client.id) return;
   if ('map' in ctrl) room.map = sanitizeMap(ctrl.map);
@@ -3356,6 +3448,9 @@ function applyControl(room, client, ctrl) {
        отбрасывался из отчёта. */
     const restarted = next && !!ctrl.startedAt && Number(room.startedAt) > 0;
     if (restarted) {
+      if (!(room.params && room.params.competition)) {
+        replays.finish(room.id, { reason: 'restart', interrupted: true });
+      }
       room.startedAt = Date.now();
       room.raceStartedAt = 0;
     }
@@ -3369,7 +3464,10 @@ function applyControl(room, client, ctrl) {
   }
   /* GO/отсчёт закончился: таймер заезда начинается здесь, а не с момента
      открытия камеры/подготовки. */
-  if ('raceStartedAt' in ctrl && room.started) room.raceStartedAt = Date.now();
+  if ('raceStartedAt' in ctrl && room.started) {
+    room.raceStartedAt = Date.now();
+    beginRoomReplay(room);
+  }
   if ('title' in ctrl) { const t = sanitizeName(ctrl.title, 60); if (t) room.title = t; }
   if ('max' in ctrl && !room.pair && !room.director) {
     const m = sanitizeMax(ctrl.max, client.isAdmin);
@@ -3810,6 +3908,11 @@ wss.on('connection', (ws, req) => {
         if (!room || !validVec(msg.p, 3) || !validVec(msg.q, 4)) break;
         if (room.params && room.params.competition) {
           if (!comp || comp.phase !== 'running' || !compClientActive(client, room)) break;
+          replays.addSample(room.id, {
+            clientId: client.id,
+            pilotKey: client.compSid ? ('sid:' + client.compSid) : '',
+            name: client.name,
+          }, msg.p, msg.q, Date.now());
           const out = { t: 'st', id: client.id, p: msg.p, q: msg.q };
           for (const c of room.members.values()) {
             if (c.ws === ws) continue;
@@ -3817,6 +3920,10 @@ wss.on('connection', (ws, req) => {
           }
           break;
         }
+        replays.addSample(room.id, {
+          clientId: client.id,
+          name: client.name,
+        }, msg.p, msg.q, Date.now());
         const out = { t: 'st', id: client.id, p: msg.p, q: msg.q };
         for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);
         break;
@@ -3832,6 +3939,10 @@ wss.on('connection', (ws, req) => {
         let track = sanitizeRace(room.params && room.params.race);
         if (!track && room.map === 'forest') track = 'forest';
         const rows = netResultRows(room, msg);
+        replays.finish(room.id, {
+          reason: 'finish',
+          results: rows.length ? rows : (Array.isArray(msg.rows) ? msg.rows : []),
+        });
         if (track && rows.length >= 2) {
           results.archiveNetEvent({
             roomId: room.id,
@@ -3903,7 +4014,12 @@ wss.on('connection', (ws, req) => {
         /* «Старт» и «сброс» задаёт только хозяин комнаты: иначе любой гонщик
            мог сбросить чужой заезд или запустить отсчёт всем. */
         if ((msg.t === 'go' || msg.t === 'reset') && room.hostId !== client.id) break;
-        if (msg.t === 'reset') room.raceStartedAt = 0;
+        if (msg.t === 'reset') {
+          room.raceStartedAt = 0;
+          if (!(room.params && room.params.competition)) {
+            replays.finish(room.id, { reason: 'reset', interrupted: true });
+          }
+        }
         /* Поля собираем по allow-list, а не пересылаем всё тело клиента. */
         const out = { t: msg.t, id: client.id };
         if (typeof msg.epoch === 'string') out.epoch = msg.epoch.slice(0, 80);
@@ -3959,6 +4075,9 @@ results.initResults({
   syncUrl: process.env.FLY_SYNC_URL || 'https://fly.nayanovaacademy.ru',
   syncToken: process.env.FLY_SYNC_TOKEN || '',
 });
+
+/* Запись заездов для 3D-повтора (локально, без синхронизации на сайт). */
+replays.initReplays({ dataDir: COMP_STATE_DIR });
 
 /* Ошибка сервера (занятый порт, нет прав) должна завершать процесс:
    иначе окно консоли выглядит живым, а страница не отвечает. */

@@ -5990,8 +5990,9 @@ function updatePeerLabel(p){
   p.obj.add(p.label);
 }
 
-function makeNameLabel(name){
-  const text = (name || 'Пилот').slice(0, 24);
+function makeNameLabel(name, fullText){
+  const raw = name || 'Пилот';
+  const text = fullText ? raw : raw.slice(0, 24);
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   const font = '600 30px system-ui, "Segoe UI", sans-serif';
@@ -16276,7 +16277,10 @@ function replayBuildDrones(data){
     const built = makeDroneMeshLow(m);
     const obj = built.group;
     obj.visible = false;
-    const label = makeNameLabel(p.name + (p.station ? ' · ' + p.station : ''));
+    /* Ограничиваем длину только имени: метка ПК (R114-xx) должна попадать
+       в подпись целиком, а не обрезаться на 24-м символе. */
+    const shortName = String(p.name || 'Пилот').slice(0, 24);
+    const label = makeNameLabel(shortName + (p.station ? ' · ' + p.station : ''), true);
     label.position.set(0, 1.7, 0);
     obj.add(label);
     scene.add(obj);

@@ -6946,7 +6946,11 @@ function specStudioPipPilot(shot, racers){
   if(!shot || shot.kind !== 'battle') return null;
   const ids = studioFocusIds(shot);
   if(!ids.length) return null;
-  return specPilotById(racers, ids[0]);
+  /* В дуэли показываем FPV преследователя (второго в паре), а не лидера:
+     основной вид уже показывает пару снаружи, а в FPV преследователя
+     видно трассу впереди и лидера, к которому он приближается. */
+  const id = ids.length > 1 ? ids[ids.length - 1] : ids[0];
+  return specPilotById(racers, id);
 }
 /* Погоня за бортом: третье лицо, сглаженное по положению/ориентации. */
 function specChaseCamera(p, aspect, dt){
@@ -7157,7 +7161,7 @@ function specHudBuild(){
       '</div>' +
     '</div>' +
     '<div class="studio-pip-label" id="studioPipLabel">' +
-      '<span>FPV</span><b id="studioPipName"></b>' +
+      '<span>FPV · ПРЕСЛЕДОВАТЕЛЬ</span><b id="studioPipName"></b>' +
     '</div>';
   specMapCanvas = document.getElementById('specMap');
   specMapCtx = specMapCanvas ? specMapCanvas.getContext('2d') : null;

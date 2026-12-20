@@ -210,9 +210,8 @@ try {
     guests[1].send({ t: 'st', p: [0.6 + 0.2 * Math.cos(t), 2.6, 5 + 2 * Math.sin(t * 0.5)], q: [0, 0, 0, 1] });
   }, 55);
   raceTimer = setInterval(() => {
-    const prog = 10;
-    guests[0].send({ t: 'race', name: 'Аня', prog, time: 5.0, done: false, failed: false, fin: null, track: 'utt1' });
-    guests[1].send({ t: 'race', name: 'Боря', prog, time: 5.0, done: false, failed: false, fin: null, track: 'utt1' });
+    guests[0].send({ t: 'race', name: 'Аня', prog: 10, time: 5.0, done: false, failed: false, fin: null, track: 'utt1' });
+    guests[1].send({ t: 'race', name: 'Боря', prog: 9, time: 5.0, done: false, failed: false, fin: null, track: 'utt1' });
   }, 160);
 
   const hud = await waitExpr(() => {
@@ -255,6 +254,9 @@ try {
   if (hud.focusRows < 1) throw new Error('в таблице нет подсветки фокуса: ' + JSON.stringify(hud));
   if (!hud.pipShown || !hud.pipName) {
     throw new Error('в дуэли нет PiP-окна FPV: ' + JSON.stringify(hud));
+  }
+  if (hud.pipName !== 'Боря') {
+    throw new Error('PiP должен показывать преследователя (Боря): ' + JSON.stringify(hud));
   }
 
   await evalJs('document.getElementById("specLayoutBtn").click()');

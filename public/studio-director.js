@@ -29,8 +29,15 @@ export const STUDIO_FINISH_FOCUS_MS = 4500;
 export const STUDIO_EVENT_MAX = 4;
 export const STUDIO_BATTLE_GATES = 4;
 export const STUDIO_BATTLE_DIST = 55;
+export const STUDIO_BATTLE_KEEP_GATES = 6;
+export const STUDIO_BATTLE_KEEP_DIST = 70;
 export const STUDIO_LEADER_RADIUS = 28;
+export const STUDIO_LEADER_KEEP = 36;
+export const STUDIO_LEADER_SWAP = 6;
 export const STUDIO_LEADER_MAX = 4;
+export const STUDIO_START_OVERVIEW_MS = 2500;
+export const STUDIO_PLACE_MOVE_TTL_MS = 3000;
+export const STUDIO_EVENT_COOLDOWN_MS = 1100;
 const STUDIO_SWITCH_MARGIN = 0.18;
 
 export function createStudioState() {
@@ -44,7 +51,12 @@ export function createStudioState() {
     nextEventId: 1,
     overrideUntil: 0,
     overrideView: '',
+    overrideLocked: false,
     wasRunning: false,
+    battleKey: '',
+    leadIds: [],
+    placeMoves: new Map(),
+    eventCooldown: new Map(),
   };
 }
 
@@ -58,7 +70,12 @@ export function studioReset(state) {
   state.nextEventId = 1;
   state.overrideUntil = 0;
   state.overrideView = '';
+  state.overrideLocked = false;
   state.wasRunning = false;
+  state.battleKey = '';
+  state.leadIds = [];
+  state.placeMoves = new Map();
+  state.eventCooldown = new Map();
 }
 
 export function studioSetEnabled(state, enabled, now) {
@@ -66,6 +83,7 @@ export function studioSetEnabled(state, enabled, now) {
   state.enabled = !!enabled;
   state.overrideUntil = 0;
   state.overrideView = '';
+  state.overrideLocked = false;
   state.current = null;
   state.currentSince = null;
   state.wasRunning = false;
@@ -74,13 +92,26 @@ export function studioSetEnabled(state, enabled, now) {
     state.prev = new Map();
     state.prevLeader = '';
     state.events = [];
+    state.battleKey = '';
+    state.leadIds = [];
+    state.placeMoves = new Map();
+    state.eventCooldown = new Map();
   }
 }
 
-export function studioManualView(state, view, now) {
+export function studioManualView(state, view, now, lock) {
   if (!state) return;
-  state.overrideUntil = (Number(now) || 0) + STUDIO_OVERRIDE_MS;
   state.overrideView = String(view == null ? '' : view);
+  state.overrideLocked = !!lock;
+  state.overrideUntil = state.overrideLocked
+    ? 0 : (Number(now) || 0) + STUDIO_OVERRIDE_MS;
+}
+
+export function studioClearOverride(state) {
+  if (!state) return;
+  state.overrideUntil = 0;
+  state.overrideView = '';
+  state.overrideLocked = false;
 }
 
 function num(v, fallback) {
@@ -121,36 +152,90 @@ function pilotDistance(a, b) {
   return Math.sqrt(sum);
 }
 
-function leaderGroupIds(active) {
-  if (!active.length) return [];
+function leaderGroupIds(active, state) {
+  if (!active.length) {
+    if (state) state.leadIds = [];
+    return [];
+  }
   const leader = active[0];
-  const lp = leader;
+  const leadId = pid(leader);
+  const held = [];
+  const heldIds = new Set([leadId]);
+  const byId = new Map(active.map((p) => [pid(p), p]));
+  for (const id of (state && state.leadIds) || []) {
+    if (id === leadId || held.length >= STUDIO_LEADER_MAX - 1) continue;
+    const p = byId.get(id);
+    if (!p) continue;
+    const d = pilotDistance(p, leader);
+    if (d == null || d > STUDIO_LEADER_KEEP) continue;
+    held.push({ p, d });
+    heldIds.add(id);
+  }
   const near = [];
-  for (let i = 1; i < active.length; i++) {
-    const p = active[i];
-    const d = pilotDistance(p, lp);
+  for (const p of active) {
+    const id = pid(p);
+    if (id === leadId || heldIds.has(id)) continue;
+    const d = pilotDistance(p, leader);
     if (d != null && d <= STUDIO_LEADER_RADIUS) near.push({ p, d });
   }
   near.sort((a, b) => a.d - b.d);
-  return [pid(leader)].concat(near.slice(0, STUDIO_LEADER_MAX - 1).map((x) => pid(x.p)));
+  for (const cand of near) {
+    if (held.length < STUDIO_LEADER_MAX - 1) {
+      held.push(cand);
+      heldIds.add(pid(cand.p));
+      continue;
+    }
+    let wi = -1;
+    let wd = -1;
+    for (let i = 0; i < held.length; i++) {
+      if (held[i].d > wd) {
+        wd = held[i].d;
+        wi = i;
+      }
+    }
+    if (wi >= 0 && cand.d < wd - STUDIO_LEADER_SWAP) {
+      heldIds.delete(pid(held[wi].p));
+      held[wi] = cand;
+      heldIds.add(pid(cand.p));
+    }
+  }
+  const ids = [leadId].concat(held.map((x) => pid(x.p)));
+  if (state) state.leadIds = ids.slice();
+  return ids;
 }
 
-function battlePairs(active) {
+function pairMetrics(a, b) {
+  const gapGates = Math.abs(num(a.prog, 0) - num(b.prog, 0));
+  const dist = pilotDistance(a, b);
+  return { gapGates, dist };
+}
+
+function battleScore(a, b, gapGates, dist, aheadPlace) {
+  const placeWeight = aheadPlace === 1 ? 1.55
+    : (aheadPlace === 2 ? 1.10 : (aheadPlace === 3 ? 0.78 : 0.45));
+  const gateClose = 1 - Math.min(gapGates, STUDIO_BATTLE_GATES) / (STUDIO_BATTLE_GATES + 1);
+  const distClose = dist == null ? 0.35 : 1 - Math.min(dist, STUDIO_BATTLE_DIST) / STUDIO_BATTLE_DIST;
+  return 1.0 + placeWeight + 0.55 * gateClose + 0.55 * distClose;
+}
+
+function battlePairs(active, heldKey) {
   const out = [];
   for (let i = 0; i + 1 < active.length; i++) {
     const a = active[i];
     const b = active[i + 1];
-    const gapGates = Math.abs(num(a.prog, 0) - num(b.prog, 0));
-    if (gapGates > STUDIO_BATTLE_GATES) continue;
-    const dist = pilotDistance(a, b);
-    if (dist != null && dist > STUDIO_BATTLE_DIST) continue;
+    const key = 'pair:' + pid(a) + ',' + pid(b);
+    const m = pairMetrics(a, b);
+    const strict = m.gapGates <= STUDIO_BATTLE_GATES
+      && (m.dist == null || m.dist <= STUDIO_BATTLE_DIST);
+    const relaxed = m.gapGates <= STUDIO_BATTLE_KEEP_GATES
+      && (m.dist == null || m.dist <= STUDIO_BATTLE_KEEP_DIST);
+    if (!strict && !(relaxed && key === heldKey)) continue;
     const aheadPlace = Math.max(1, num(a.place, i + 1));
-    const placeWeight = aheadPlace === 1 ? 1.55
-      : (aheadPlace === 2 ? 1.10 : (aheadPlace === 3 ? 0.78 : 0.45));
-    const gateClose = 1 - Math.min(gapGates, STUDIO_BATTLE_GATES) / (STUDIO_BATTLE_GATES + 1);
-    const distClose = dist == null ? 0.35 : 1 - Math.min(dist, STUDIO_BATTLE_DIST) / STUDIO_BATTLE_DIST;
-    const score = 1.0 + placeWeight + 0.55 * gateClose + 0.55 * distClose;
-    out.push({ a, b, aheadPlace, gapGates, dist, score });
+    let score = battleScore(a, b, m.gapGates, m.dist, aheadPlace);
+    if (key === heldKey) score += 0.28;
+    out.push({
+      a, b, key, aheadPlace, gapGates: m.gapGates, dist: m.dist, score,
+    });
   }
   out.sort((x, y) => y.score - x.score);
   return out;
@@ -181,11 +266,20 @@ function eventBonus(events, now, idA, idB) {
 }
 
 function addEvent(state, now, clockMs, kind, text, ids) {
+  const list = (ids || []).map(String).filter(Boolean);
+  const cooldownKey = String(kind) + ':' + list.slice().sort().join(':');
+  const cooldown = state.eventCooldown || new Map();
+  if ((cooldown.get(cooldownKey) || 0) > now) return null;
+  if (cooldown.size > 64) {
+    for (const [k, until] of cooldown) if (until <= now) cooldown.delete(k);
+  }
+  cooldown.set(cooldownKey, now + STUDIO_EVENT_COOLDOWN_MS);
+  state.eventCooldown = cooldown;
   const ev = {
     id: state.nextEventId++,
     kind,
     text: String(text || ''),
-    ids: (ids || []).map(String).filter(Boolean),
+    ids: list,
     at: now,
     clockMs: Math.max(0, num(clockMs, 0)),
     expiresAt: now + STUDIO_EVENT_TTL_MS,
@@ -198,6 +292,10 @@ function addEvent(state, now, clockMs, kind, text, ids) {
 function detectEvents(state, snap, now) {
   const pilots = Array.isArray(snap.pilots) ? snap.pilots : [];
   const prev = state.prev;
+  if (!state.placeMoves) state.placeMoves = new Map();
+  for (const [id, move] of state.placeMoves) {
+    if (!move || !(move.until > now)) state.placeMoves.delete(id);
+  }
   const total = Math.max(1, num(snap.totalGates, 1));
   const milestones = [Math.max(1, total - 1), Math.ceil(total / 2)];
   const next = new Map();
@@ -219,6 +317,13 @@ function detectEvents(state, snap, now) {
       const nowFailed = !!p.failed;
       const nowDone = !!p.done;
       if (old) {
+        const newPlace = num(p.place, 0) || 0;
+        if (old.place > 0 && newPlace > 0 && old.place !== newPlace) {
+          state.placeMoves.set(id, {
+            delta: old.place - newPlace,
+            until: now + STUDIO_PLACE_MOVE_TTL_MS,
+          });
+        }
         if (!old.failed && nowFailed && !old.done) {
           addEvent(state, now, snap.clockMs, 'fail', 'Сход: ' + (p.name || 'Гонщик'), [id]);
         }
@@ -357,21 +462,40 @@ function buildCandidates(state, snap, now) {
   }
 
   /* Только что финишировавший — короткий план крупным планом. */
-  let finishFocus = null;
   for (const ev of state.events) {
     if (ev.kind !== 'finish' || !(ev.expiresAt >= now)) continue;
     if (now - ev.at > STUDIO_FINISH_FOCUS_MS) continue;
     const p = pilots.find((x) => x && pid(x) === (ev.ids[0] || ''));
     if (p) {
-      finishFocus = p;
       list.push(makeShot('finish', [pid(p)], pid(p), 'Финиш · ' + (p.name || 'Гонщик'), 'finish',
         4.2 + eventBonus(state.events, now, pid(p), null)));
     }
   }
 
-  const overviewScore = active.length <= 1 ? 1.45 : 0.28;
-  list.push(makeShot('overview', pilots.map(pid), '', active.length <= 1 ? 'Обзор трассы' : 'Общий обзор',
-    'overview', overviewScore));
+  const clockMs = Math.max(0, num(snap.clockMs, 0));
+  let overviewLabel = active.length <= 1 ? 'Обзор трассы' : 'Общий обзор';
+  let overviewReason = 'overview';
+  let overviewScore = active.length <= 1 ? 1.45 : 0.28;
+  if (!active.length) {
+    const winner = pilots.find((p) => p && p.done && num(p.place, 0) === 1)
+      || pilots.find((p) => p && p.done);
+    if (winner) {
+      overviewLabel = 'Победитель · ' + (winner.name || 'Гонщик');
+      overviewReason = 'podium';
+      overviewScore = 5.5;
+    } else {
+      overviewLabel = 'Заезд завершён';
+      overviewReason = 'done';
+      overviewScore = 5;
+    }
+    state.battleKey = '';
+    state.leadIds = [];
+  } else if (active.length > 1 && clockMs < STUDIO_START_OVERVIEW_MS) {
+    overviewLabel = 'Старт заезда';
+    overviewReason = 'start';
+    overviewScore = 6;
+  }
+  list.push(makeShot('overview', pilots.map(pid), '', overviewLabel, overviewReason, overviewScore));
 
   if (active.length) {
     const leader = active[0];
@@ -382,14 +506,15 @@ function buildCandidates(state, snap, now) {
     const leaderLabel = finishRun ? 'Финишный рывок · ' + (leader.name || 'Лидер')
       : 'Лидер · ' + (leader.name || 'Гонщик');
 
-    const groupIds = leaderGroupIds(active);
+    const groupIds = leaderGroupIds(active, state);
     const groupScore = 0.82 + (groupIds.length > 1 ? 0.14 * (groupIds.length - 1) : 0)
       + (finishRun ? 0.35 : 0) + eventBonus(state.events, now, leaderId, null) * 0.35;
     list.push(makeShot('leaders', groupIds, '', groupIds.length > 1 ? 'Группа лидеров' : 'Лидер',
       finishRun ? 'finish-run' : 'leaders', groupScore));
 
-    const battles = battlePairs(active);
+    const battles = battlePairs(active, state.battleKey || '');
     const bestBattle = battles[0] || null;
+    state.battleKey = bestBattle ? bestBattle.key : '';
     const battleByPilot = new Map();
     for (const b of battles) {
       const aId = pid(b.a);
@@ -437,12 +562,6 @@ function buildCandidates(state, snap, now) {
         const bestFpv = Math.max(fpvA ? fpvA.score : 0, fpvB ? fpvB.score : 0);
         if (bestFpv > pair.score + 0.05) pair.score = bestFpv + 0.02;
       }
-    }
-  } else {
-    /* Все финишировали/сошли: держим обзор, пока не начнётся новый заезд. */
-    const failedOnly = pilots.every((p) => p && p.failed);
-    if (failedOnly) {
-      list.push(makeShot('overview', pilots.map(pid), '', 'Заезд завершён', 'done', 5));
     }
   }
 
@@ -527,8 +646,10 @@ export function studioStep(state, snap, now) {
       shot: manualShot(state, safeSnap.pilots, t),
       auto: null,
       manual: false,
+      locked: false,
       overrideLeftMs: 0,
       events: state.events.slice(),
+      placeMoves: {},
     };
   }
   if (safeSnap.running !== !!state.wasRunning) {
@@ -540,19 +661,28 @@ export function studioStep(state, snap, now) {
   const candidates = buildCandidates(state, safeSnap, t);
   const auto = pickShot(state, candidates, t);
   state.events = state.events.filter((ev) => ev.expiresAt > t);
-  if (state.overrideUntil && state.overrideUntil <= t) {
+  if (!state.overrideLocked && state.overrideUntil && state.overrideUntil <= t) {
     state.overrideUntil = 0;
     state.overrideView = '';
   }
-  const left = Math.max(0, (state.overrideUntil || 0) - t);
-  const manual = left > 0 && !!state.overrideView;
+  const manual = !!state.overrideView
+    && (state.overrideLocked || (state.overrideUntil || 0) > t);
+  const locked = !!(manual && state.overrideLocked);
+  const left = manual && !locked
+    ? Math.max(0, (state.overrideUntil || 0) - t) : 0;
   const shot = manual ? manualShot(state, safeSnap.pilots, t) : auto;
+  const placeMoves = {};
+  for (const [id, move] of state.placeMoves || []) {
+    if (move && move.until > t) placeMoves[id] = move.delta;
+  }
   return {
     shot,
     auto,
     manual,
-    overrideLeftMs: manual ? left : 0,
+    locked,
+    overrideLeftMs: left,
     events: state.events.slice(),
+    placeMoves,
   };
 }
 
@@ -561,6 +691,7 @@ export function studioReasonLabel(shot) {
   if (!shot) return '';
   switch (shot.reason) {
     case 'start': return 'СТАРТ';
+    case 'podium': return 'ПОДИУМ';
     case 'done': return 'ЗАЕЗД ЗАВЕРШЁН';
     case 'finish': return 'ФИНИШ';
     case 'finish-run': return 'ФИНИШНЫЙ РЫВОК';

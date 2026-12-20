@@ -234,13 +234,53 @@ try {
       body: bodyText,
       btn: btn.textContent || '',
       focusRows,
+      context: (document.getElementById('studioContext') || {}).textContent || '',
       mapTitle: (document.getElementById('specMapTitle') || {}).textContent || '',
     };
   }, 9000, 'studio HUD');
   if (!hud.badge.includes('СТУДИЯ') || !hud.title.trim() || !hud.body.includes('Ворота')) {
     throw new Error('студийная плашка пустая: ' + JSON.stringify(hud));
   }
+  if (!hud.body.includes('до финиша')) {
+    throw new Error('в карточке фокуса нет прогресса до финиша: ' + JSON.stringify(hud));
+  }
+  if (!hud.context.includes('НАБЛЮДАТЕЛЕМ')) {
+    throw new Error('нет контекста заезда: ' + JSON.stringify(hud));
+  }
   if (hud.focusRows < 1) throw new Error('в таблице нет подсветки фокуса: ' + JSON.stringify(hud));
+
+  await evalJs('document.getElementById("specLayoutBtn").click()');
+  const compactLayout = await waitExpr(() => {
+    const h = document.getElementById('specHud');
+    const b = document.getElementById('specLayoutBtn');
+    if (!h || !b || !h.classList.contains('studio-compact')) return null;
+    return { btn: b.textContent || '' };
+  }, 3000, 'compact layout');
+  await evalJs('document.getElementById("specLayoutBtn").click()');
+  const cleanLayout = await waitExpr(() => {
+    const h = document.getElementById('specHud');
+    if (!h || !h.classList.contains('studio-clean') || h.classList.contains('studio-compact')) return null;
+    return true;
+  }, 3000, 'clean layout');
+  await evalJs('document.getElementById("specLayoutBtn").click()');
+  await waitExpr(() => {
+    const h = document.getElementById('specHud');
+    return !!(h && !h.classList.contains('studio-clean') && !h.classList.contains('studio-compact'));
+  }, 3000, 'full layout');
+
+  await evalJs('window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyB", bubbles: true }))');
+  const hotLayout = await waitExpr(() => {
+    const h = document.getElementById('specHud');
+    const b = document.getElementById('specLayoutBtn');
+    if (!h || !h.classList.contains('studio-compact') || !b) return null;
+    return b.textContent || '';
+  }, 3000, 'hotkey layout');
+  await evalJs('window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyB", bubbles: true }))');
+  await evalJs('window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyB", bubbles: true }))');
+  await waitExpr(() => {
+    const h = document.getElementById('specHud');
+    return !!(h && !h.classList.contains('studio-clean') && !h.classList.contains('studio-compact'));
+  }, 3000, 'hotkey full layout');
 
   clearInterval(raceTimer);
   raceTimer = null;
@@ -259,10 +299,37 @@ try {
     const tag = document.getElementById('studioTag');
     const title = document.getElementById('studioCardTitle');
     const btn = document.querySelector('#specViews .studio-toggle');
+    const lock = document.querySelector('#specViews .studio-lock');
     if (!tag || tag.textContent !== 'РУЧНОЙ ВЫБОР') return null;
-    return { tag: tag.textContent, title: (title && title.textContent) || '', btn: (btn && btn.textContent) || '' };
+    if (!lock || lock.style.display === 'none') return null;
+    return {
+      tag: tag.textContent,
+      title: (title && title.textContent) || '',
+      btn: (btn && btn.textContent) || '',
+      lockShown: true,
+    };
   }, 4000, 'manual override');
   if (!manual.btn.includes('с')) throw new Error('нет отсчёта ручного override: ' + JSON.stringify(manual));
+
+  await evalJs('document.querySelector("#specViews .studio-lock").click()');
+  const locked = await waitExpr(() => {
+    const tag = document.getElementById('studioTag');
+    const btn = document.querySelector('#specViews .studio-toggle');
+    const lock = document.querySelector('#specViews .studio-lock');
+    if (!tag || !tag.textContent.includes('🔒') || !btn || !lock) return null;
+    if (!btn.textContent.includes('🔒') || lock.textContent !== '🔒') return null;
+    return { tag: tag.textContent, btn: btn.textContent, lock: lock.textContent };
+  }, 4000, 'manual lock');
+
+  /* Клик по «Студия» при ручном выборе возвращает авто, не выключая студию. */
+  await evalJs('document.querySelector("#specViews .studio-toggle").click()');
+  const backAuto = await waitExpr(() => {
+    const h = document.getElementById('specHud');
+    const tag = document.getElementById('studioTag');
+    const badge = document.getElementById('specBadge');
+    if (!h || !h.classList.contains('studio') || !tag || tag.textContent !== 'СТУДИЯ') return null;
+    return { badge: (badge && badge.textContent) || '' };
+  }, 4000, 'return to auto');
 
   await evalJs('document.querySelector("#specViews .studio-toggle").click()');
   const off = await waitExpr(() => {
@@ -283,12 +350,15 @@ try {
   console.log(JSON.stringify({
     ok: true,
     room: room.roomId,
-    hud: { badge: hud.badge, title: hud.title, focusRows: hud.focusRows },
+    hud: { badge: hud.badge, title: hud.title, context: hud.context, focusRows: hud.focusRows },
+    layouts: { compact: compactLayout, clean: cleanLayout, hotLayout },
     finish: finished.feed,
     manual,
+    locked,
+    backAuto,
     off,
   }));
-  console.log('OK: режим студии — авто-план, события, таблица, override и выключение');
+  console.log('OK: режим студии — план, события, раскладки, фиксация и возврат к авто');
 } catch (err) {
   console.error('FAIL: ' + (err && err.stack ? err.stack : err));
   process.exitCode = 1;

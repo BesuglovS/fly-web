@@ -6,7 +6,8 @@ import { sampleAt, replayDuration } from './replay-player.js';
 import { replayApiMode, replayGetUrl } from './replay-api.js';
 import {
   createStudioState, studioReset, studioSetEnabled, studioManualView,
-  studioStep, studioFocusIds, studioReasonLabel, STUDIO_OVERRIDE_MS,
+  studioClearOverride, studioStep, studioFocusIds, studioReasonLabel,
+  STUDIO_OVERRIDE_MS,
 } from './studio-director.js';
 
 /* Режим 3D-повтора заезда: ?replay=<id> на локальном релее. */
@@ -1121,6 +1122,14 @@ addEventListener('keydown', e=>{
   /* В полях ввода не перехватываем буквы/пробел/стрелки — иначе нельзя
      ввести имя в сетевом окне и случайно улететь/сбросить уровень. */
   if(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+  /* Горячие клавиши режима студии (только наблюдатель/админ, без модалок). */
+  if(netSpectator && netRoom && netRoom.active && stStep === 0 && !gameModalOpen()
+     && !pauseOverlay && !overlayEl.classList.contains('show')
+     && !e.ctrlKey && !e.metaKey && !e.altKey && specStudioSupported()){
+    if(e.code === 'KeyT' && !e.repeat){ e.preventDefault(); specStudioToggle(); return; }
+    if(e.code === 'KeyB' && !e.repeat){ e.preventDefault(); specStudioCycleLayout(); return; }
+    if(e.code === 'KeyL' && !e.repeat){ e.preventDefault(); specStudioLockToggle(); return; }
+  }
   /* пока открыт стартовый экран — игровые клавиши не работают (кроме Esc) */
   if(stStep !== 0 && e.code !== 'Escape') return;
   /* пауза, результаты и модальные окна блокируют игровые горячие клавиши */
@@ -6178,6 +6187,8 @@ const _specCamDesired = new THREE.Vector3();
 
 /* ---------- режим студии: автовыбор вида и события заезда ---------- */
 const STUDIO_PREF_KEY = 'pioneer-web-fly-studio';
+const STUDIO_LAYOUT_KEY = 'pioneer-web-fly-studio-layout';
+const STUDIO_LAYOUTS = ['full', 'compact', 'clean'];
 const specStudio = createStudioState();
 let specStudioLast = null;      /* последний результат studioStep() */
 let specStudioFocus = [];       /* id бортов в текущем плане студии */
@@ -6195,6 +6206,39 @@ function studioPrefLoad(){
 }
 function studioPrefSave(on){
   try{ localStorage.setItem(STUDIO_PREF_KEY, on ? '1' : '0'); }catch(_){}
+}
+function studioLayoutLoad(){
+  try{
+    const v = localStorage.getItem(STUDIO_LAYOUT_KEY);
+    if(STUDIO_LAYOUTS.indexOf(v) >= 0) return v;
+  }catch(_){}
+  return 'full';
+}
+function studioLayoutSave(v){
+  try{ localStorage.setItem(STUDIO_LAYOUT_KEY, v); }catch(_){}
+}
+function studioLayoutLabel(v){
+  return v === 'compact' ? 'компактный' : (v === 'clean' ? 'эфир' : 'полный');
+}
+let specStudioLayout = studioLayoutLoad();
+function specStudioApplyLayout(){
+  const layout = specStudioLayout;
+  const active = specStudioOn();
+  if(specHudEl){
+    specHudEl.classList.toggle('studio-compact', active && layout === 'compact');
+    specHudEl.classList.toggle('studio-clean', active && layout === 'clean');
+  }
+  const btn = document.getElementById('specLayoutBtn');
+  if(btn){
+    btn.textContent = 'Вид: ' + studioLayoutLabel(layout);
+    btn.title = 'Раскладка студии: полный / компактный / чистый эфир (B)';
+  }
+}
+function specStudioCycleLayout(){
+  const i = STUDIO_LAYOUTS.indexOf(specStudioLayout);
+  specStudioLayout = STUDIO_LAYOUTS[(i + 1) % STUDIO_LAYOUTS.length];
+  studioLayoutSave(specStudioLayout);
+  specStudioApplyLayout();
 }
 function specStudioSupported(){
   return !!(netSpectator && (netIsDirector() || netIsComp()));
@@ -6217,8 +6261,18 @@ function specStudioResetSession(){
 }
 function specStudioToggle(){
   if(!specStudioSupported()) return;
+  const now = performance.now();
+  /* Если сейчас идёт ручной выбор — клик по «Студия» возвращает авто,
+     не выключая режим; выключение — следующим кликом. */
+  if(specStudio.enabled && specStudioLast && specStudioLast.manual){
+    studioClearOverride(specStudio);
+    specStudioHudKey = '';
+    specLastHud = 0;
+    specHudUpdate(now);
+    return;
+  }
   const on = !specStudio.enabled;
-  studioSetEnabled(specStudio, on, performance.now());
+  studioSetEnabled(specStudio, on, now);
   studioPrefSave(on);
   specStudioLast = null;
   specStudioFocus = [];
@@ -6226,17 +6280,31 @@ function specStudioToggle(){
   specRenderedCutKey = '';
   specCamOverview.userData.init = false;
   specLastHud = 0;
-  specHudUpdate(performance.now());
+  specHudUpdate(now);
 }
-function specManualSelect(view){
+function specManualSelect(view, lock){
   const now = performance.now();
   if(specStudioSupported() && specStudio.enabled){
-    studioManualView(specStudio, view, now);
+    const keepLock = !!lock || !!specStudio.overrideLocked;
+    studioManualView(specStudio, view, now, keepLock);
   }
   if(specViewMode !== view) specCamOverview.userData.init = false;
   specViewMode = view;
+  specStudioHudKey = '';
   specLastHud = 0;
   specHudUpdate(performance.now());
+}
+function specStudioLockToggle(){
+  if(!specStudioSupported() || !specStudio.enabled) return;
+  const last = specStudioLast;
+  if(!last || !last.manual) return;
+  const now = performance.now();
+  const view = specStudio.overrideView || specViewMode;
+  const lock = !specStudio.overrideLocked;
+  studioManualView(specStudio, view, now, lock);
+  specStudioHudKey = '';
+  specLastHud = 0;
+  specHudUpdate(now);
 }
 
 function netUpdateSpectator(){
@@ -6631,6 +6699,14 @@ function specPilotById(racers, id){
   for(const p of racers || []) if(p && String(p.userId) === key) return p;
   return null;
 }
+function specPlaceMoveHtml(id){
+  const moves = specStudioLast && specStudioLast.placeMoves;
+  const d = moves ? Number(moves[String(id)]) : 0;
+  if(!d) return '';
+  return d > 0
+    ? '<span class="st-move up">▲' + d + '</span>'
+    : '<span class="st-move down">▼' + Math.abs(d) + '</span>';
+}
 function specPilotGapText(p, racers, rows){
   const r = p ? netRace.results.get(p.userId) : null;
   if(!p) return '—';
@@ -6698,7 +6774,7 @@ function specTableUpdate(racers, rows, total){
     if(focusSet && focusSet.has(String(p.userId))) cls += ' focus';
     return '<div class="st-row' + cls + '">' +
       '<span class="st-num dot' + (i + 1) + '">' + (i + 1) + '</span>' +
-      '<span class="st-name">' + escapeHtml(p.name || 'Гонщик') + '</span>' +
+      '<span class="st-name">' + escapeHtml(p.name || 'Гонщик') + specPlaceMoveHtml(p.userId) + '</span>' +
       '<span class="st-place">' + place + '</span>' +
       '<span class="st-gates">' + prog + '/' + total + '</span>' +
       '<span class="st-time">' + time.toFixed(1) + '</span>' +
@@ -6722,7 +6798,9 @@ function specViewButtonsUpdate(racers){
     el.innerHTML =
       (studioOk
         ? '<button type="button" class="studio-toggle" data-view="__studio" ' +
-          'title="Режим студии: автовыбор самого интересного вида">🎬 Студия</button>'
+          'title="Режим студии: автовыбор вида (T). Ручной клик по виду — временно, Shift+клик — зафиксировать">🎬 Студия</button>' +
+          '<button type="button" class="studio-lock" data-view="__lock" ' +
+          'title="Зафиксировать/снять фиксацию ручного вида (L)" style="display:none">🔓</button>'
         : '') +
       '<button type="button" data-view="overview">Обзор</button>' +
       '<button type="button" data-view="leaders" title="Следить за лидером и ближайшей группой">Лидеры</button>' +
@@ -6730,10 +6808,11 @@ function specViewButtonsUpdate(racers){
         '<button type="button" data-view="' + p.userId + '" title="' +
         escapeHtml(p.name || 'Гонщик') + '">' + (i + 1) + '</button>').join('');
     el.querySelectorAll('button[data-view]').forEach(b => {
-      b.addEventListener('click', () => {
+      b.addEventListener('click', (e) => {
         const view = b.dataset.view;
         if(view === '__studio'){ specStudioToggle(); return; }
-        specManualSelect(view);
+        if(view === '__lock'){ specStudioLockToggle(); return; }
+        specManualSelect(view, !!(e && e.shiftKey));
       });
     });
   }
@@ -6746,20 +6825,34 @@ function specViewButtonsUpdate(racers){
   const last = studioOn ? specStudioLast : null;
   const shot = last ? last.shot : null;
   const override = !!(studioOn && last && last.manual);
+  const locked = !!(override && last && last.locked);
   const studioBtn = el.querySelector('button[data-view="__studio"]');
   if(studioBtn){
-    const leftMs = override ? Math.ceil((last.overrideLeftMs || 0) / 1000) : 0;
+    const leftMs = override && !locked ? Math.ceil((last.overrideLeftMs || 0) / 1000) : 0;
     studioBtn.textContent = studioOn
-      ? (leftMs > 0 ? '🎬 Студия · ' + leftMs + 'с' : '🎬 Студия · авто')
+      ? (locked ? '🎬 Студия · 🔒'
+        : (leftMs > 0 ? '🎬 Студия · ' + leftMs + 'с' : '🎬 Студия · авто'))
       : '🎬 Студия';
     studioBtn.classList.toggle('on', studioOn);
-    studioBtn.classList.toggle('override', override);
-    studioBtn.title = studioOn
-      ? 'Режим студии включён: авторежиссёр. Клик — выключить'
-      : 'Включить режим студии: автовыбор самого интересного вида';
+    studioBtn.classList.toggle('override', override && !locked);
+    studioBtn.classList.toggle('locked', locked);
+    studioBtn.title = !studioOn
+      ? 'Включить режим студии: автовыбор самого интересного вида (T)'
+      : (override
+        ? 'Клик — вернуть автовыбор студии (T)'
+        : 'Режим студии включён: авторежиссёр. Клик — выключить (T)');
+  }
+  const lockBtn = el.querySelector('button[data-view="__lock"]');
+  if(lockBtn){
+    lockBtn.style.display = override ? '' : 'none';
+    lockBtn.textContent = locked ? '🔒' : '🔓';
+    lockBtn.classList.toggle('on', locked);
+    lockBtn.title = locked
+      ? 'Ручной вид зафиксирован — нажмите, чтобы вернуть временный override (L)'
+      : 'Зафиксировать ручной вид (L / Shift+клик по виду)';
   }
   el.querySelectorAll('button[data-view]').forEach(b => {
-    if(b.dataset.view === '__studio') return;
+    if(b.dataset.view === '__studio' || b.dataset.view === '__lock') return;
     let sel;
     if(studioOn && !override && shot){
       const view = b.dataset.view;
@@ -6900,6 +6993,7 @@ function specHudBuild(){
       '<span id="specClock" class="spec-clock">0.0 с</span>' +
       '<span id="specFinish" class="spec-finish">финиш 0/2</span>' +
       '<span class="spec-views" id="specViews"></span>' +
+      '<button type="button" id="specLayoutBtn" class="spec-btn" title="Раскладка студии: полный / компактный / чистый эфир (B)">Вид: полный</button>' +
       '<button type="button" id="specMenuBtn" class="spec-btn">Панель</button>' +
       '<button type="button" id="specLeaveBtn" class="spec-btn spec-exit">Выйти</button>' +
     '</div>' +
@@ -6927,6 +7021,7 @@ function specHudBuild(){
       '<div class="spec-map-legend" id="specMapLegend"></div>' +
     '</div>' +
     '<div class="studio-overlay" id="studioOverlay">' +
+      '<div class="studio-context" id="studioContext"></div>' +
       '<div class="studio-feed" id="studioFeed"></div>' +
       '<div class="studio-card" id="studioCard">' +
         '<div class="studio-card-head">' +
@@ -6945,6 +7040,8 @@ function specHudBuild(){
     if(COMP_ADMIN_PAGE){ compBoardOpen = true; compAdminRender(netRoom.comp, netRoom.compSelf); }
     else openNetModal();
   });
+  const layoutBtn = document.getElementById('specLayoutBtn');
+  if(layoutBtn) layoutBtn.addEventListener('click', specStudioCycleLayout);
   const leave = document.getElementById('specLeaveBtn');
   if(leave) leave.addEventListener('click', ()=>{
     if(COMP_ADMIN_PAGE) compCloseRequest();
@@ -6952,6 +7049,7 @@ function specHudBuild(){
   });
   if(leave && (COMP_VIEWER || (netRoom.compSelf && netRoom.compSelf.observer))) leave.style.display = 'none';
   specHudBuilt = true;
+  specStudioApplyLayout();
 }
 
 function specPaneUpdate(side, p, rows, total){
@@ -7071,6 +7169,7 @@ function specStudioPilotRowHtml(p, racers, rows, total){
     state = 'на старте';
   }
   const prog = r ? Number(r.prog) || 0 : 0;
+  const left = Math.max(0, total - prog);
   const gap = specPilotGapText(p, racers, rows);
   const speed = (Number(p.specSpeed) || 0).toFixed(1);
   const alt = (Number(p.specAlt) || 0).toFixed(1);
@@ -7078,28 +7177,51 @@ function specStudioPilotRowHtml(p, racers, rows, total){
     '<span class="st-num dot' + ((ri % SPEC_COLORS.length) + 1) + '">' + (ri + 1) + '</span>' +
     '<div class="studio-p-main">' +
       '<div class="studio-p-top"><b>' + escapeHtml(p.name || 'Гонщик') + '</b>' +
+        specPlaceMoveHtml(p.userId) +
         '<span class="studio-p-place">' + place + ' · ' + state + '</span></div>' +
       '<div class="studio-p-meta">Ворота ' + prog + '/' + total +
-        ' · Отст. ' + escapeHtml(gap) +
-        ' · ' + speed + ' м/с · ' + alt + ' м</div>' +
+        ' · до финиша ' + left + ' вор. · Отст. ' + escapeHtml(gap) + '</div>' +
+      '<div class="studio-p-meta">' + speed + ' м/с · высота ' + alt + ' м</div>' +
     '</div>' +
   '</div>';
+}
+function specStudioContextText(){
+  const comp = netRoom.comp;
+  if(comp){
+    const heat = comp.activeHeat || comp.currentHeat || null;
+    const parts = ['СОРЕВНОВАНИЕ'];
+    if(comp.title) parts.push(comp.title);
+    if(heat && heat.label) parts.push(heat.label);
+    const trackId = (heat && heat.track) || comp.track || '';
+    if(trackId) parts.push(compTrackName(trackId));
+    return parts.join(' · ');
+  }
+  if(netIsDirector()){
+    const lv = LEVELS[currentLevelIndex] || {};
+    const raceId = (lv && lv.raceId) || netInfoRaceId(netRoom.info) || '';
+    return 'ГОНКА С НАБЛЮДАТЕЛЕМ' + (raceId ? ' · ' + netRaceName(raceId) : '');
+  }
+  return '';
 }
 function specStudioHudUpdate(studio, racers, rows, total, now){
   const tagEl = document.getElementById('studioTag');
   const titleEl = document.getElementById('studioCardTitle');
   const bodyEl = document.getElementById('studioCardBody');
   const feedEl = document.getElementById('studioFeed');
+  const ctxEl = document.getElementById('studioContext');
   if(!tagEl || !titleEl || !bodyEl || !feedEl) return;
   const shot = studio && studio.shot;
   if(!shot) return;
-  const tagText = studio.manual ? 'РУЧНОЙ ВЫБОР' : 'СТУДИЯ';
+  const tagText = studio.manual
+    ? (studio.locked ? 'РУЧНОЙ ВЫБОР · 🔒' : 'РУЧНОЙ ВЫБОР')
+    : 'СТУДИЯ';
   const reason = studioReasonLabel(shot);
   const shotLabel = shot.label || '';
   const prefixReason = !studio.manual && reason && shotLabel
     && !shotLabel.toUpperCase().startsWith(reason) ? reason + ' · ' : '';
   const titleText = (studio.manual ? '' : prefixReason) + shotLabel;
   const focusIds = studioFocusIds(shot).map(String);
+  const contextText = specStudioContextText();
   let bodyHtml = '';
   if(focusIds.length && shot.kind !== 'overview'){
     const limit = shot.kind === 'battle' ? 2 : (shot.kind === 'leaders' ? 4 : 1);
@@ -7126,12 +7248,21 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
     const leadRow = rows[0] || null;
     const leadP = leadRow ? specPilotById(racers, leadRow.id) : null;
     const leadName = leadRow ? (leadRow.name || (leadP && leadP.name) || 'Гонщик') : '';
+    const leadProg = leadRow ? Number(leadRow.prog) || 0 : 0;
+    const leadLeft = Math.max(0, total - leadProg);
     bodyHtml = '<div class="studio-summary">' +
       '<div><span>Лидер</span><b>' + escapeHtml(leadName || '—') + '</b>' +
-        '<em>' + (leadRow ? (Number(leadRow.prog) || 0) + '/' + total : '—') + '</em></div>' +
+        '<em>' + (leadRow
+          ? leadProg + '/' + total + (leadLeft > 0 ? ' · ост. ' + leadLeft : ' · финиш')
+          : '—') + '</em></div>' +
       '<div><span>В гонке</span><b>' + runningCount + ' / ' + racers.length + '</b>' +
         '<em>финиш ' + doneCount + '</em></div>' +
     '</div>';
+    if(!leadRow && racers.length){
+      const names = racers.slice(0, 6).map(p => escapeHtml(p.name || 'Гонщик')).join(' · ');
+      bodyHtml += '<div class="studio-roster">Участники: ' + names +
+        (racers.length > 6 ? ' и ещё ' + (racers.length - 6) : '') + '</div>';
+    }
   }
   const evs = ((studio && studio.events) || [])
     .filter(ev => ev && ev.expiresAt > now)
@@ -7145,13 +7276,17 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
       '<span>' + escapeHtml(ev.text || '') + '</span>' +
     '</div>';
   }).join('');
-  const key = [tagText, titleText, bodyHtml, feedHtml].join('\u0001');
+  const key = [tagText, titleText, bodyHtml, feedHtml, contextText].join('\u0001');
   if(key === specStudioHudKey) return;
   specStudioHudKey = key;
   tagEl.textContent = tagText;
   titleEl.textContent = titleText;
   bodyEl.innerHTML = bodyHtml;
   feedEl.innerHTML = feedHtml;
+  if(ctxEl){
+    ctxEl.textContent = contextText;
+    ctxEl.style.display = contextText ? '' : 'none';
+  }
 }
 
 function specHudUpdate(now){
@@ -7174,12 +7309,16 @@ function specHudUpdate(now){
     specHudEl.classList.toggle('director', directorView);
     specHudEl.classList.toggle('studio', studioOn);
   }
+  specStudioApplyLayout();
+  const layoutBtn = document.getElementById('specLayoutBtn');
+  if(layoutBtn) layoutBtn.style.display = specStudioSupported() ? '' : 'none';
   const badge = document.getElementById('specBadge');
   const observer = !!(COMP_VIEWER || (netRoom.compSelf && netRoom.compSelf.observer));
   let badgeText = director ? 'НАБЛЮДАТЕЛЬ · ГОНКА' : 'НАБЛЮДАТЕЛЬ · ПАРНАЯ ГОНКА';
   if(studioOn && studioShot){
     badgeText += ' · СТУДИЯ · ' + (studio && studio.manual
-      ? 'РУЧНОЙ' + (studioShot.label ? ' · ' + studioShot.label.toUpperCase() : '')
+      ? (studio.locked ? '🔒 ' : '') + 'РУЧНОЙ' +
+        (studioShot.label ? ' · ' + studioShot.label.toUpperCase() : '')
       : studioReasonLabel(studioShot));
   } else if(director && specViewMode === 'leaders'){
     badgeText += ' · ЛИДЕРЫ';

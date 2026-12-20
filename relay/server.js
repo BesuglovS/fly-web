@@ -312,6 +312,12 @@ let compHeatSeq = 0;
 function sanitizeName(v, max = NAME_MAX) {
   return String(v == null ? '' : v).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, max);
 }
+/* Наклон FPV-камеры пилота (рад): игра ограничивает −40°…+60°, в эфире
+   режиссёра применяется в «честном FPV» (DIR-01). */
+function sanitizeCamTilt(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(-0.8, Math.min(1.1, Math.round(n * 1000) / 1000)) : 0;
+}
 function sanitizeResumeToken(v) {
   return String(v == null ? '' : v).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
 }
@@ -391,9 +397,12 @@ function replaySiteWarning() {
     };
   }
   if (s.full) {
+    const mb = Number(s.limitBytes) > 0
+      ? Math.max(1, Math.round(Number(s.limitBytes) / (1024 * 1024)))
+      : 500;
     return {
       code: 'replay_site_full',
-      message: 'На сайте закончилось место для повторов (500 МБ) — этот заезд будет записан только на локальном релее. Скачайте и удалите старые записи на сайте.',
+      message: 'На сайте закончилось место для повторов (' + mb + ' МБ) — этот заезд будет записан только на локальном релее. Скачайте и удалите старые записи на сайте.',
     };
   }
   if (s.near) {
@@ -501,6 +510,7 @@ function compStateSnapshot() {
           skipped: !!h.skipped,
           finishedAt: Number(h.finishedAt) || 0,
           finishReason: String(h.finishReason || ''),
+          replayId: String(h.replayId || ''),
         })),
       })),
       currentHeatId: Number(comp.currentHeatId) || 0,
@@ -659,6 +669,7 @@ function compRestoreState() {
         skipped: !!h.skipped,
         finishedAt: Number(h.finishedAt) || 0,
         finishReason: sanitizeName(h.finishReason, 40),
+        replayId: /^[a-z0-9_-]{4,80}$/i.test(String(h.replayId || '')) ? String(h.replayId) : '',
         finishScheduled: false,
       });
     }
@@ -1698,6 +1709,7 @@ function compHeatPublic(heat) {
     missingStations: preview ? preview.missing : [],
     startToken: heat.startToken,
     startedAt: Number(heat.startedAt) || 0,
+    replayId: String(heat.replayId || ''),
   };
 }
 function compPublic(opts) {
@@ -2344,6 +2356,7 @@ function compStartHeat(adminClient) {
   room.params.prop = sanitizeCompProp(comp.prop);
   room.params.battery = sanitizeCompBattery(comp.battery);
   room.started = true;
+  heat.replayId = '';
   replays.begin({
     roomId: comp.roomId,
     kind: 'comp',
@@ -2435,7 +2448,7 @@ function compFinalizeHeat(heat, reason) {
   });
   rows.forEach((r, i) => { r.place = i + 1; });
   heat.results = rows;
-  replays.finish(comp.roomId, {
+  const replayEntry = replays.finish(comp.roomId, {
     reason: reason || heat.finishReason || 'done',
     results: rows.map((r) => ({
       sid: r.sid,
@@ -2449,6 +2462,9 @@ function compFinalizeHeat(heat, reason) {
       dns: r.dns,
     })),
   });
+  /* Ссылка «▶ Повтор заезда» на доске соревнования: id записи живёт в
+     состоянии турнира и переживает рестарт релея. */
+  heat.replayId = replayEntry && replayEntry.id ? String(replayEntry.id) : '';
   heat.status = 'done';
   heat.finishedAt = Date.now();
   heat.finishReason = reason || '';
@@ -3131,6 +3147,7 @@ function compHandleRace(client, msg) {
   const out = {
     t: 'race',
     id: client.id,
+    sid,
     name: compStudentName(sid),
     prog: rec.prog,
     time: rec.time,
@@ -3450,6 +3467,7 @@ function beginRoomReplay(room) {
       key: 'u:' + uid,
       userId: uid,
       clientId: uid,
+      resume: (member && member.resumeToken) || '',
       name: p.name || (member && member.name) || ('Пилот ' + uid),
       station: (member && member.station) || '',
     });
@@ -3979,7 +3997,10 @@ wss.on('connection', (ws, req) => {
             pilotKey: client.compSid ? ('sid:' + client.compSid) : '',
             name: client.name,
           }, msg.p, msg.q, Date.now());
-          const out = { t: 'st', id: client.id, p: msg.p, q: msg.q };
+          const out = {
+            t: 'st', id: client.id, p: msg.p, q: msg.q,
+            ct: sanitizeCamTilt(msg.ct),
+          };
           for (const c of room.members.values()) {
             if (c.ws === ws) continue;
             if (c.id === room.hostId || compClientActive(c, room) || c.compViewer) send(c.ws, out);
@@ -3988,9 +4009,13 @@ wss.on('connection', (ws, req) => {
         }
         replays.addSample(room.id, {
           clientId: client.id,
+          resumeToken: client.resumeToken,
           name: client.name,
         }, msg.p, msg.q, Date.now());
-        const out = { t: 'st', id: client.id, p: msg.p, q: msg.q };
+        const out = {
+          t: 'st', id: client.id, p: msg.p, q: msg.q,
+          ct: sanitizeCamTilt(msg.ct),
+        };
         for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);
         break;
       }
@@ -4148,6 +4173,18 @@ replays.initReplays({
   dataDir: COMP_STATE_DIR,
   syncUrl: process.env.FLY_SYNC_URL || 'https://fly.nayanovaacademy.ru',
   syncToken: process.env.FLY_SYNC_TOKEN || '',
+  /* NEW-05: ошибка записи повтора на диск релея не теряется молча —
+     доски администраторов получают уведомление. */
+  onError: (err) => {
+    const message = err && err.code === 'replay_write_failed'
+      ? 'Не удалось сохранить запись 3D-повтора на диск релея' + (err.message ? ' (' + err.message + ')' : '')
+      : 'Ошибка записи 3D-повтора';
+    for (const c of clients.values()) {
+      if (c.isAdmin && c.ws && c.ws.readyState === 1) {
+        send(c.ws, { t: 'error', code: 'replay_write_failed', message });
+      }
+    }
+  },
 });
 
 /* Ошибка сервера (занятый порт, нет прав) должна завершать процесс:

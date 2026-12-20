@@ -220,6 +220,70 @@ test('модуль записи: ротация по числу записей �
   }
 });
 
+test('модуль записи: обрыв связи без токена — по имени, с чужим токеном — отказ', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-token-'));
+  try {
+    replays.initReplays({ dataDir: dir });
+    replays.begin({
+      roomId: 31, kind: 'room', startedAt: 1000,
+      pilots: [
+        { key: 'u:1', userId: 1, clientId: 1, name: 'Аня', resume: 'tok-a' },
+        { key: 'u:2', userId: 2, clientId: 2, name: 'Аня', resume: 'tok-b' },
+      ],
+    });
+    replays.clientLeft(31, 2);
+    /* Верный resume-token после F5: выборка в слот именно этого пилота. */
+    assert.equal(replays.addSample(31, { clientId: 13, name: 'Аня', resumeToken: 'tok-b' }, [1, 2, 3], [0, 0, 0, 1], 1200), true);
+    /* Чужой токен: по имени не подхватываем (защита от одноимённого клиента). */
+    assert.equal(replays.addSample(31, { clientId: 14, name: 'Аня', resumeToken: 'tok-x' }, [1, 2, 3], [0, 0, 0, 1], 1250), false);
+    /* Клиент без токена (старая версия) — прежний фолбэк по имени. */
+    replays.clientLeft(31, 1);
+    assert.equal(replays.addSample(31, { clientId: 15, name: 'Аня' }, [4, 5, 6], [0, 0, 0, 1], 1300), true);
+    const entry = replays.finish(31, { results: [] });
+    assert.ok(entry);
+    assert.equal(entry.pilots[0].sampleCount, 1);
+    assert.equal(entry.pilots[1].sampleCount, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('модуль записи: ошибка записи на диск — повтор и уведомление (NEW-05)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-retry-'));
+  try {
+    const errors = [];
+    replays.initReplays({
+      dataDir: dir, maxRecordings: 5, maxBytesMb: 10,
+      onError: (err) => errors.push(err),
+    });
+    replays.begin({
+      roomId: 41, kind: 'room', startedAt: 5000,
+      pilots: [{ key: 'u:1', userId: 1, clientId: 1, name: 'Пилот', resume: '' }],
+    });
+    assert.equal(replays.addSample(41, { clientId: 1, name: 'Пилот' }, [0, 1, 0], [0, 0, 0, 1], 5100), true);
+    /* Ломаем каталог повторов: на его месте файл → запись невозможна. */
+    const repDir = path.join(dir, 'replays');
+    fs.rmSync(repDir, { recursive: true, force: true });
+    fs.writeFileSync(repDir, 'not a dir');
+    const entry = replays.finish(41, { results: [] });
+    assert.ok(entry, 'finish возвращает запись (для replayId на доске) даже при отложенной записи');
+    assert.equal(replays.list().length, 0, 'пока файл не записан, в списке записи нет');
+    assert.equal(replays._state.pendingWrites.length, 1);
+    assert.ok(errors.length >= 1 && errors[0].code === 'replay_write_failed');
+    assert.equal(replays.finish(41, {}), null, 'повторный finish уже завершённой сессии — null');
+    /* Чиним каталог — отложенная запись сохраняется по попытке flush. */
+    fs.unlinkSync(repDir);
+    fs.mkdirSync(repDir, { recursive: true });
+    assert.equal(replays.flushActive('test'), true);
+    assert.equal(replays.list().length, 1);
+    assert.equal(replays._state.pendingWrites.length, 0);
+    const full = replays.get(entry.id);
+    assert.ok(full && full.pilots[0].samples.length === 1, 'файл записан после восстановления диска');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function startMockSite(initial) {
   const site = Object.assign({
     limitBytes: 5000,
@@ -619,9 +683,13 @@ test('живой релей: заезд соревнования пишется 
   admin.send({ t: 'comp_start' });
   await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'countdown');
   await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'running', 20000);
-  st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1] });
+  st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1], ct: 0.5 });
   st2.send({ t: 'st', p: [4, 5, 6], q: [0, 0, 0, 1] });
-  await sleep(70);
+  await sleep(40);
+  /* REP-01: comp-race несёт sid ученика; st — наклон камеры ct (DIR-01). */
+  st1.send({ t: 'race', prog: 5, time: 1.1, done: false, failed: false });
+  const adminRace = await admin.wait((m) => m.t === 'race' && m.sid);
+  assert.equal(Number(adminRace.sid), 101);
   admin.send({ t: 'comp_finish' });
 
   const list = await waitReplays(port, 1);
@@ -635,6 +703,10 @@ test('живой релей: заезд соревнования пишется 
   assert.equal(rec.battery, '6s');
   assert.equal(rec.pilots.length, 2);
   assert.equal(rec.results.length, 2);
+  /* heat.replayId в снимке соревнования — ссылка «▶ Повтор заезда» на доске. */
+  const doneSnap = await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.lastHeat
+    && m.comp.lastHeat.status === 'done');
+  assert.equal(doneSnap.comp.lastHeat.replayId, rec.id);
   const detail = (await fetchJson('http://127.0.0.1:' + port + '/api/replays/' + rec.id)).data;
   assert.equal(detail.pilots.length, 2);
   assert.ok(detail.pilots.every((p) => p.samples.length >= 1));

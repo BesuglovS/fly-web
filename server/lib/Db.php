@@ -59,7 +59,7 @@ class FlyDb
                        иначе оба делают ALTER TABLE, и второй падает с «duplicate
                        column name» (необработанный 500). Внутри immediateTxn второй
                        прочитает уже поднятую user_version и пропустит миграции. */
-                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 13) {
+                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 14) {
                         self::immediateTxn($pdo, static function (PDO $db): void {
                             self::migrate($db);
                         });
@@ -172,6 +172,42 @@ class FlyDb
         if ($version < 13) {
             self::migrateV13($db);
             $db->exec('PRAGMA user_version = 13');
+        }
+        if ($version < 14) {
+            self::migrateV14($db);
+            $db->exec('PRAGMA user_version = 14');
+        }
+    }
+
+    /**
+     * Миграция v14: индекс ключей заездов архива, относящихся к повторам.
+     *
+     * Раньше соответствие «запись архива -> повтор» вычислялось полным
+     * сканом и JSON-декодом всех строк replays на каждый запрос истории,
+     * рекордов и рейтинга. Теперь ключи хранятся отдельно и выбираются по
+     * индексу; существующие записи заполняются один раз.
+     */
+    private static function migrateV14(PDO $db): void
+    {
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS replay_event_keys (
+                replay_id TEXT NOT NULL,
+                event_key TEXT NOT NULL,
+                PRIMARY KEY (replay_id, event_key)
+            );
+        ");
+        $db->exec('CREATE INDEX IF NOT EXISTS idx_replay_event_keys_key ON replay_event_keys(event_key)');
+        require_once __DIR__ . '/replays.php';
+        $ins = $db->prepare('INSERT OR IGNORE INTO replay_event_keys (replay_id, event_key) VALUES (?, ?)');
+        $rows = $db->query('SELECT id, meta_json FROM replays')->fetchAll();
+        foreach ($rows as $row) {
+            $meta = json_decode((string) ($row['meta_json'] ?? ''), true);
+            if (!is_array($meta)) {
+                continue;
+            }
+            foreach (flyReplaysEventKeys($meta) as $key) {
+                $ins->execute([(string) $row['id'], $key]);
+            }
         }
     }
 

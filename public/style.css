@@ -934,3 +934,23 @@
     .station-grid{grid-template-columns:repeat(2,1fr)}
     .station-card{padding:20px}
   }
+
+/* ---------- Студия: лента/тикер/оператор/повтор/«нет связи» ---------- */
+#specHud .studio-feed-tools{display:flex;gap:6px;pointer-events:auto;justify-content:flex-end}
+#specHud.studio-clean .studio-feed-tools,
+#specHud.studio-compact .studio-feed-tools{display:none}
+#specHud .studio-ticker{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);display:flex;flex-direction:column;gap:2px;
+  padding:8px 14px;border-radius:10px;background:rgba(8,12,18,.78);border:1px solid rgba(159,208,255,.28);
+  color:#eaf3ff;font-size:12px;font-weight:600;pointer-events:none;z-index:4;text-align:center}
+#specHud.studio-clean .studio-ticker{bottom:14px;background:rgba(8,12,18,.86)}
+#specHud .studio-ticker[hidden]{display:none}
+#specHud .studio-tick-title{font-size:10px;letter-spacing:1.2px;color:#9fb6cf;margin-bottom:2px}
+#specHud .studio-tick-row b{color:#ffe066;margin-right:4px}
+#specHud .studio-tick-row em{color:#9fb6cf;font-style:normal;font-weight:500}
+#specHud .studio-p.lost{opacity:.72}
+#specHud .studio-p.lost .studio-p-place{color:#ffb3a8}
+#specHud .st-row.lost .st-state{color:#ffb3a8}
+#specHud .studio-feed .studio-event.ev-dropout span{color:#ffb3a8}
+#specHud .studio-feed .studio-event.ev-rejoin span{color:#a8f0c0}
+#specHud .studio-freecam.on,#specHud .studio-instant.on{border-color:rgba(255,224,102,.7);color:#ffe066}
+body.broadcast-mode{cursor:none}

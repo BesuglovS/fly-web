@@ -337,11 +337,55 @@ function flyReplaysEventKeys(array $meta): array
  * Карта «ключ заезда → id повтора». При нескольких записях одного заезда
  * берём самый свежий повтор.
  *
+ * $keys — ключи заездов текущей страницы/выборки: выбираются по индексу
+ * replay_event_keys, без полного скана и JSON-декода таблицы replays.
+ * Без $keys — совместимый полный скан метаданных (если таблицы ключей ещё нет).
+ *
+ * @param list<string>|null $keys
  * @return array<string,string>
  */
-function flyReplaysEventIndex(PDO $db): array
+function flyReplaysEventIndex(PDO $db, ?array $keys = null): array
 {
     $out = [];
+    if ($keys !== null) {
+        $clean = [];
+        foreach ($keys as $k) {
+            $k = flyReplaysKey($k);
+            if ($k !== '' && !isset($clean[$k])) {
+                $clean[$k] = true;
+            }
+        }
+        if (!$clean) {
+            return [];
+        }
+        try {
+            $ph = implode(',', array_fill(0, count($clean), '?'));
+            $stmt = $db->prepare(
+                "SELECT k.event_key, k.replay_id
+                 FROM replay_event_keys k
+                 JOIN replays r ON r.id = k.replay_id
+                 WHERE k.event_key IN ($ph)
+                 ORDER BY r.started_at DESC, r.uploaded_at DESC"
+            );
+            $stmt->execute(array_keys($clean));
+            foreach ($stmt->fetchAll() as $row) {
+                $key = (string) $row['event_key'];
+                if (!isset($out[$key])) {
+                    $out[$key] = (string) $row['replay_id'];
+                }
+            }
+            return $out;
+        } catch (Throwable $e) {
+            /* Таблицы ключей нет (старая БД) — падаем на полный скан. */
+            $full = flyReplaysEventIndex($db, null);
+            foreach (array_keys($clean) as $k) {
+                if (isset($full[$k])) {
+                    $out[$k] = $full[$k];
+                }
+            }
+            return $out;
+        }
+    }
     try {
         $rows = $db->query(
             'SELECT id, meta_json FROM replays ORDER BY started_at DESC, uploaded_at DESC'
@@ -466,6 +510,12 @@ function flyReplaysUpload(PDO $db, string $rawGz): array
                 (int) $meta['startedAt'], (int) $meta['finishedAt'], (int) $meta['durationMs'],
                 $len, $sha, $metaJson, time(),
             ]);
+            $insKey = $db->prepare(
+                'INSERT OR IGNORE INTO replay_event_keys (replay_id, event_key) VALUES (?, ?)'
+            );
+            foreach (flyReplaysEventKeys($meta) as $eventKey) {
+                $insKey->execute([$id, $eventKey]);
+            }
             return ['status' => 'accepted'];
         });
     } catch (Throwable $e) {
@@ -499,6 +549,7 @@ function flyReplaysDelete(PDO $db, array $ids): array
         FlyDb::immediateTxn($db, function (PDO $db) use ($clean, &$removed): void {
             $sel = $db->prepare('SELECT id, size_bytes FROM replays WHERE id = ?');
             $del = $db->prepare('DELETE FROM replays WHERE id = ?');
+            $delKeys = $db->prepare('DELETE FROM replay_event_keys WHERE replay_id = ?');
             foreach ($clean as $id) {
                 $sel->execute([$id]);
                 $row = $sel->fetch();
@@ -510,6 +561,7 @@ function flyReplaysDelete(PDO $db, array $ids): array
                     throw new FlyHttpError('storage_delete_failed', 500);
                 }
                 $del->execute([$id]);
+                $delKeys->execute([$id]);
                 $removed['count']++;
                 $removed['bytes'] += (int) $row['size_bytes'];
                 $removed['ids'][] = $id;

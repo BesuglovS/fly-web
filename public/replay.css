@@ -117,3 +117,14 @@ body.replay-mode #app canvas{touch-action:none}
   #replayHud .rp-side{flex-basis:100%;max-height:24vh}
   #replayHud .rp-controls{flex-basis:100%}
 }
+
+/* Метки финишей на шкале перемотки и кнопка «К финишу» */
+#replayHud .rp-seek-wrap{position:relative;display:flex;flex-direction:column;gap:2px}
+#replayHud .rp-marks{position:relative;height:8px;margin:0 8px}
+#replayHud .rp-mark{position:absolute;top:0;width:2px;height:8px;margin-left:-1px;border-radius:1px;background:#ffe066;
+  box-shadow:0 0 4px rgba(255,224,102,.7);cursor:pointer;pointer-events:auto}
+#replayHud .rp-mark:hover{background:#fff2b0}
+#replayHud .rp-jump{cursor:pointer;font:600 11px/1 system-ui,'Segoe UI',Arial,sans-serif;color:#0b0f14;
+  background:#ffe066;border:none;border-radius:7px;padding:6px 9px;white-space:nowrap}
+#replayHud .rp-jump:hover{background:#fff2b0}
+@media (max-width:760px){ #replayHud .rp-jump{display:none} }

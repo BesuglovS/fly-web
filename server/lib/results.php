@@ -608,9 +608,14 @@ function flyResultsAdminQuery(PDO $db, array $filters): array
     $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
     $stmt->execute();
 
-    $replayIndex = flyReplaysEventIndex($db);
+    $eventRows = $stmt->fetchAll();
+    $eventKeys = [];
+    foreach ($eventRows as $e) {
+        $eventKeys[] = (string) $e['record_key'];
+    }
+    $replayIndex = flyReplaysEventIndex($db, $eventKeys);
     $events = [];
-    foreach ($stmt->fetchAll() as $e) {
+    foreach ($eventRows as $e) {
         $replayId = $replayIndex[(string) $e['record_key']] ?? '';
         $events[] = [
             'key' => (string) $e['record_key'],
@@ -789,6 +794,39 @@ function flyResultsApplyClassMap(array $rows, ?array $classMap): array
     }
     unset($row);
     return $rows;
+}
+
+/**
+ * Разрешение на принудительное (мимо кэша портала) обновление справочников
+ * классов не чаще раза в $minIntervalSec секунд на всю БД.
+ *
+ * Раньше leaderboard.php форсировал обновление на каждый запрос: два
+ * синхронных HTTP-вызова к auth-web на каждый рейтинг (нагрузочная
+ * амлификация и связка задержки рейтинга с доступностью портала).
+ */
+function flyResultsForceClassRefreshAllowed(PDO $db, int $minIntervalSec = 30): bool
+{
+    if ($minIntervalSec <= 0) {
+        return true;
+    }
+    try {
+        return FlyDb::immediateTxn($db, static function (PDO $db) use ($minIntervalSec): bool {
+            $now = time();
+            $stmt = $db->prepare("SELECT value FROM settings WHERE key = 'classes_refresh_at'");
+            $stmt->execute();
+            $last = (int) ($stmt->fetchColumn() ?: 0);
+            if ($last > 0 && ($now - $last) < $minIntervalSec) {
+                return false;
+            }
+            $db->prepare(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('classes_refresh_at', ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+            )->execute([(string) $now, $now]);
+            return true;
+        });
+    } catch (Throwable $e) {
+        return false;
+    }
 }
 
 /**
@@ -1029,7 +1067,7 @@ function flyResultsRecords(PDO $db, array $filters): array
     };
     $candidates = [];
     $summary = ['runs' => 0, 'solo' => 0, 'training' => 0, 'rated' => 0];
-    $replayIndex = $kind === 'solo' ? [] : flyReplaysEventIndex($db);
+    $replayIndex = [];
 
     if ($kind === '' || $kind === 'solo') {
         $sql = "SELECT user_id, name, class_name, track, mode, model, motor, prop, battery,
@@ -1126,7 +1164,13 @@ function flyResultsRecords(PDO $db, array $filters): array
         $stmt = $db->prepare($compSql);
         $bind($stmt, $compSql, $params);
         $stmt->execute();
-        foreach ($stmt->fetchAll() as $row) {
+        $compRows = $stmt->fetchAll();
+        $compKeys = [];
+        foreach ($compRows as $row) {
+            $compKeys[] = (string) ($row['event_key'] ?? '');
+        }
+        $replayIndex = flyReplaysEventIndex($db, $compKeys);
+        foreach ($compRows as $row) {
             $time = (float) $row['time'];
             if ($time <= 0) {
                 continue;
@@ -1270,15 +1314,19 @@ function flyResultsAttachLastReplays(PDO $db, array $rows): array
     }
     $found = [];
     if ($ids) {
-        $index = flyReplaysEventIndex($db);
-        if ($index) {
-            $wanted = array_fill_keys(array_keys($ids), true);
-            $ph = implode(',', array_fill(0, count($wanted), '?'));
+        $wanted = array_fill_keys(array_keys($ids), true);
+        $ph = implode(',', array_fill(0, count($wanted), '?'));
+        try {
+            /* Последний по времени заезд с повтором: соединение с индексом
+               ключей replay_event_keys вместо полного скана replays. */
             $stmt = $db->prepare(
-                "SELECT e.record_key, r.user_id
-                 FROM race_rows r JOIN race_events e ON e.id = r.event_id
+                "SELECT r.user_id, k.replay_id
+                 FROM race_rows r
+                 JOIN race_events e ON e.id = r.event_id
+                 JOIN replay_event_keys k ON k.event_key = e.record_key
+                 JOIN replays rp ON rp.id = k.replay_id
                  WHERE r.user_id IN ($ph)
-                 ORDER BY e.finished_at DESC, e.id DESC"
+                 ORDER BY e.finished_at DESC, e.id DESC, rp.started_at DESC, rp.uploaded_at DESC"
             );
             $stmt->execute(array_keys($wanted));
             while ($hit = $stmt->fetch()) {
@@ -1286,7 +1334,7 @@ function flyResultsAttachLastReplays(PDO $db, array $rows): array
                 if (isset($found[$uid])) {
                     continue;
                 }
-                $rid = $index[(string) $hit['record_key']] ?? '';
+                $rid = (string) ($hit['replay_id'] ?? '');
                 if ($rid === '') {
                     continue;
                 }
@@ -1296,6 +1344,8 @@ function flyResultsAttachLastReplays(PDO $db, array $rows): array
                     break;
                 }
             }
+        } catch (Throwable $e) {
+            $found = [];
         }
     }
     foreach ($rows as &$row) {
@@ -1317,7 +1367,11 @@ function flyResultsHistory(PDO $db, int $limit = 30): array
     $stmt->bindValue(1, $limit, PDO::PARAM_INT);
     $stmt->execute();
     $events = $stmt->fetchAll();
-    $replayIndex = flyReplaysEventIndex($db);
+    $histKeys = [];
+    foreach ($events as $e) {
+        $histKeys[] = (string) ($e['record_key'] ?? '');
+    }
+    $replayIndex = flyReplaysEventIndex($db, $histKeys);
     $rowStmt = $db->prepare(
         'SELECT user_id, name, class_name, model, motor, prop, battery, place, fin, time, prog, done, failed,
                 points, rating_before, rating_after, rating_delta

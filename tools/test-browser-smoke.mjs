@@ -123,21 +123,23 @@ try {
       currentHeat:{ startToken:'browser-smoke' },
       activeHeat:null, stationIds:['R109-01'] };
     window.flyDebugCompBegin(c, { station:'R109-01', sid:1 });
-    let cfgModel = -1, cfgMotor = -1, cfgProp = -1, cfgBattery = -1;
-    try {
-      const saved = JSON.parse(localStorage.getItem('pioneer-web-fly-cfg') || '{}') || {};
-      cfgModel = Number(saved.model); cfgMotor = Number(saved.motor);
-      cfgProp = Number(saved.prop); cfgBattery = Number(saved.battery);
-    } catch (_) {}
+    /* NEW-03: сборка соревнования применяется в памяти, но НЕ пишется в
+       localStorage — личная сборка ученика не затирается. */
+    const mem = window.flyDebugCfg ? window.flyDebugCfg() : {};
+    const savedRaw = localStorage.getItem('pioneer-web-fly-cfg');
+    const saved = savedRaw ? JSON.parse(savedRaw) : null;
     return { ok:true, boot, phase:window.flyDebugRace.phase,
       active:window.flyDebugRace.active, epoch:window.flyDebugRace.epoch,
-      cfgModel, cfgMotor, cfgProp, cfgBattery };
+      memModel: Number(mem.model), memMotor: Number(mem.motor),
+      memProp: Number(mem.prop), memBattery: Number(mem.battery),
+      savedRaw: savedRaw === null ? null : saved };
   } catch (e) { return { ok:false, error:String(e && (e.stack || e)) }; } })()`;
   const out = await cdpCall('Runtime.evaluate', { expression: expr, returnByValue: true });
   const value = out.result?.result?.value;
   console.log('browser=' + JSON.stringify(value));
   if (!value || !value.ok || !value.active || value.epoch !== 'browser-smoke'
-    || value.cfgModel !== 2 || value.cfgMotor !== 2 || value.cfgProp !== 2 || value.cfgBattery !== 3
+    || value.memModel !== 2 || value.memMotor !== 2 || value.memProp !== 2 || value.memBattery !== 3
+    || value.savedRaw !== null
     || /Загрузка/.test(value.boot) || cdpState.exceptions.length) {
     if (cdpState.exceptions.length) {
       console.error('exceptions=' + JSON.stringify(cdpState.exceptions.map(

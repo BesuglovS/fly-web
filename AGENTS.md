@@ -1009,3 +1009,12 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   5.1 читает файл без BOM как ANSI, и типографское тире (`—`) в строке превращается
   в «умную кавычку», ломая разбор (`MissingEndParenthesisInExpression`). Так уже
   один раз падал `deploy.ps1` после правки строки с `—`; BOM лечит.
+
+## 🔄 Реализация аудита 20.12.2026
+
+- Миграция SQLite **v14**: `replay_event_keys(replay_id, event_key)` — связи повторов с заездами архива без скана `replays` (бэкфилл из `meta_json`); upload/delete поддерживают таблицу. `leaderboard.php` форсит справочники auth-web не чаще раза в 30 с (settings `classes_refresh_at`).
+- Повторы: `replays.finish` при сбое диска кладёт запись в `pendingWrites` (ретрай + админам `replay_write_failed`), возвращает `entry`; атрибуция в обычных комнатах — по `resumeToken`, имя — только без токена; `replayFrame` драйвит `levelDyn.update(dt, replayTime)`.
+- Соревнование: comp `race` несёт `sid`; наблюдатель сливает строки по `sid`, обрыв = `disconnected` («нет связи») + события `dropout`/`rejoin`; `heat.replayId` и «▶ 3D-повтор заезда»; фазы `prep`/`done` различаются, часы в `done` заморожены (`doneClock`); «Победитель» из `heat.results`.
+- `st` несёт `ct` (camTilt) — FPV режиссёра/пары учитывает наклон камеры пилота; chase-камера — от yaw; единая `leaderGroupIds` (studio-director.js).
+- Студия: `V` — freecam оператора (WASD/QE/мышь/колесо, T — назад), `X` — повтор −10 с, клик по мини-карте (ворота/пилот), план «Решающие ворота», тикер топ-3 в «эфире», фильтр ленты/звук, `CustomEvent 'fly-studio'`, `?broadcast=1` (раскладка «эфир» + скрытый курсор).
+- Клиент: `compApplyDrone` не пишет в localStorage и восстанавливает личную сборку (`compRestoreDrone`); повтор — метки финишей и «⏱ К финишу»; `tools/test-browser-studio.mjs` подключён в CI и preflight `deploy.ps1`; новые проверки в test-client-logic/test-report/test-replays/test-migration/relay tests/test-browser-smoke.

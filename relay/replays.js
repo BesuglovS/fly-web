@@ -49,6 +49,8 @@ const state = {
   indexFile: '',
   recordings: [],
   active: new Map(),        // roomId -> активная сессия записи
+  pendingWrites: [],        // несохранённые повторы: ждут повтора записи на диск
+  onError: null,            // уведомление доски админа об ошибке записи (NEW-05)
   maxRecordings: DEFAULT_MAX_RECORDINGS,
   maxBytes: DEFAULT_MAX_BYTES,
   maxRecordMs: MAX_RECORD_MS,
@@ -97,6 +99,9 @@ function sanitizeMode(v) { return String(v || '').toLowerCase() === 'acro' ? 'ac
 function sanitizeStation(v) {
   const s = String(v == null ? '' : v).trim().toUpperCase();
   return /^R(109|110|114)-\d{1,2}$/.test(s) ? s : '';
+}
+function sanitizeResume(v) {
+  return String(v == null ? '' : v).replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 80);
 }
 function round(v, mul) {
   const n = Math.round(Number(v) * mul) / mul;
@@ -493,9 +498,15 @@ function initReplays(opts) {
   /* При повторной инициализации (тесты) не оставляем старые таймеры. */
   for (const s of state.active.values()) {
     if (s.timer) clearTimeout(s.timer);
+    if (s.retryTimer) clearTimeout(s.retryTimer);
+  }
+  for (const pw of state.pendingWrites) {
+    if (pw.timer) clearTimeout(pw.timer);
   }
   if (state.syncTimer) { clearTimeout(state.syncTimer); state.syncTimer = null; }
   state.active = new Map();
+  state.pendingWrites = [];
+  state.onError = typeof o.onError === 'function' ? o.onError : null;
   state.syncBusy = false;
   state.dataDir = dataDir;
   state.dir = path.join(dataDir, 'replays');
@@ -563,6 +574,7 @@ function begin(opts) {
         key,
         sid: Number(raw.sid) || 0,
         userId: Number(raw.userId || raw.clientId) || 0,
+        resume: sanitizeResume(raw.resume),
         name: sanitizeText(raw.name, 60) || ('Пилот ' + (pilots.length + 1)),
         station: sanitizeStation(raw.station),
         color: pilots.length,
@@ -626,13 +638,22 @@ function resolvePilot(session, info) {
   const clientId = Number(info && info.clientId) || 0;
   if (clientId && session.clientToPilot.has(clientId)) return session.clientToPilot.get(clientId);
   if (!clientId) return null;
-  /* Переподключение в обычной комнате: после F5/обрыва у клиента новый id,
-     но имя то же. Подхватываем ещё не занятого пилота с таким именем. */
+  /* Переподключение в обычной комнате: resume-token (тот же, что сервер
+     использует для замены полуоткрытого сокета) надёжнее имени. Если токен
+     передан, но никому не подошёл — по имени не подхватываем: иначе
+     одноимённый клиент «унаследовал» бы чужой слот (NEW-04). */
+  const mapped = new Set(session.clientToPilot.values());
+  const token = sanitizeResume(info && info.resumeToken);
+  if (token) {
+    const byToken = session.pilots.filter((p) => p.resume && p.resume === token);
+    const pilot = byToken.find((p) => !mapped.has(p)) || byToken[0] || null;
+    if (pilot) session.clientToPilot.set(clientId, pilot);
+    return pilot;
+  }
   const name = sanitizeText(info && info.name, 60);
   if (!name) return null;
   const candidates = session.pilots.filter((p) => p.name === name);
   if (!candidates.length) return null;
-  const mapped = new Set(session.clientToPilot.values());
   const pilot = candidates.find((p) => !mapped.has(p)) || null;
   if (pilot) session.clientToPilot.set(clientId, pilot);
   return pilot;
@@ -681,13 +702,91 @@ function clientLeft(roomId, clientId) {
   if (cid) session.clientToPilot.delete(cid);
 }
 
+const WRITE_RETRY_MS = 4000;
+const WRITE_MAX_ATTEMPTS = 30;
+
+function writeReplayFile(id, gz) {
+  const file = detailPath(id);
+  fs.mkdirSync(state.dir, { recursive: true });
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, gz);
+  try {
+    fs.renameSync(tmp, file);
+  } catch (_) {
+    fs.copyFileSync(tmp, file);
+    try { fs.unlinkSync(tmp); } catch (__) {}
+  }
+  return gz.length;
+}
+
+function reportWriteError(message) {
+  warn('replay write failed:', message);
+  try {
+    if (typeof state.onError === 'function') {
+      state.onError({
+        code: 'replay_write_failed',
+        message: String(message || 'replay_write_failed').slice(0, 160),
+      });
+    }
+  } catch (_) {}
+}
+
+function schedulePendingWrite(pw) {
+  if (pw.timer) clearTimeout(pw.timer);
+  if (pw.attempts >= WRITE_MAX_ATTEMPTS) {
+    state.pendingWrites = state.pendingWrites.filter((x) => x !== pw);
+    reportWriteError('replay_write_failed: ' + pw.attempts + ' attempts');
+    return;
+  }
+  const delay = Math.min(30000, WRITE_RETRY_MS * Math.pow(1.5, Math.min(6, pw.attempts - 1)));
+  pw.timer = setTimeout(() => {
+    pw.timer = null;
+    if (state.pendingWrites.indexOf(pw) >= 0) persistPendingWrite(pw);
+  }, delay);
+  if (pw.timer.unref) pw.timer.unref();
+}
+
+function persistPendingWrite(pw) {
+  pw.attempts = (pw.attempts || 0) + 1;
+  try {
+    writeReplayFile(pw.entry.id, pw.gz);
+  } catch (err) {
+    if (pw.attempts === 1 || pw.attempts % 5 === 0) {
+      reportWriteError(err && err.message ? err.message : 'disk write failed');
+    }
+    schedulePendingWrite(pw);
+    return false;
+  }
+  state.pendingWrites = state.pendingWrites.filter((x) => x !== pw);
+  if (pw.timer) { clearTimeout(pw.timer); pw.timer = null; }
+  state.recordings.push(pw.entry);
+  pruneRecordings();
+  saveIndex();
+  if (syncConfigured()) scheduleSync(800);
+  return true;
+}
+
+function scheduleFinishRetry(rid, session, opts) {
+  if (session.retryTimer) clearTimeout(session.retryTimer);
+  session.retryCount = (session.retryCount || 0) + 1;
+  if (session.retryCount > 5) {
+    state.active.delete(rid);
+    reportWriteError('replay finalize failed: ' + session.retryCount + ' attempts');
+    return;
+  }
+  session.retryTimer = setTimeout(() => {
+    session.retryTimer = null;
+    if (state.active.get(rid) !== session) return;
+    finish(rid, opts);
+  }, 3000 * session.retryCount);
+  if (session.retryTimer.unref) session.retryTimer.unref();
+}
+
 function finish(roomId, opts) {
   const rid = Number(roomId) || 0;
   const session = state.active.get(rid);
-  if (!session) return null;
-  state.active.delete(rid);
+  if (!session || session.finished) return null;
   if (session.timer) { clearTimeout(session.timer); session.timer = null; }
-  if (session.finished) return null;
   session.finished = true;
   try {
     const o = opts || {};
@@ -734,7 +833,10 @@ function finish(roomId, opts) {
       });
     }
     /* Пустой заезд (bye/технический сбой до старта) не сохраняем. */
-    if (!totalSamples) return null;
+    if (!totalSamples) {
+      state.active.delete(rid);
+      return null;
+    }
 
     let resultMaxMs = 0;
     for (const r of results) {
@@ -770,18 +872,7 @@ function finish(roomId, opts) {
       pilots: pilotsOut,
       results,
     };
-    const file = detailPath(session.id);
-    fs.mkdirSync(state.dir, { recursive: true });
     const gz = zlib.gzipSync(Buffer.from(JSON.stringify(full), 'utf8'), { level: 6 });
-    const tmp = file + '.tmp';
-    fs.writeFileSync(tmp, gz);
-    try {
-      fs.renameSync(tmp, file);
-    } catch (_) {
-      fs.copyFileSync(tmp, file);
-      try { fs.unlinkSync(tmp); } catch (__) {}
-    }
-
     const entry = normalizeEntry({
       id: full.id,
       kind: full.kind,
@@ -814,15 +905,22 @@ function finish(roomId, opts) {
     });
     if (!entry) {
       removeDetail(full.id);
+      state.active.delete(rid);
       return null;
     }
-    state.recordings.push(entry);
-    pruneRecordings();
-    saveIndex();
-    if (syncConfigured()) scheduleSync(800);
+    /* Сборка удалась: сессия больше не принимает выборки. Файл пишем без
+       потери записи при сбое диска — с повтором и уведомлением доски (NEW-05);
+       entry возвращаем сразу, чтобы доска соревнования получила replayId. */
+    state.active.delete(rid);
+    const pw = { entry, gz, attempts: 0, timer: null };
+    state.pendingWrites.push(pw);
+    persistPendingWrite(pw);
     return entry;
   } catch (err) {
-    warn('finish failed:', err && err.message ? err.message : err);
+    /* Сбой сборки/сериализации: сессию не теряем, пробуем ещё раз позже. */
+    session.finished = false;
+    scheduleFinishRetry(rid, session, opts);
+    reportWriteError(err && err.message ? err.message : 'finish failed');
     return null;
   }
 }
@@ -832,9 +930,13 @@ function flushActive(reason) {
   let ok = true;
   for (const roomId of [...state.active.keys()]) {
     const res = finish(roomId, { reason: reason || 'shutdown', interrupted: true });
-    if (res === undefined) ok = false;
+    if (!res) ok = false;
   }
-  if (state.active.size) ok = false;
+  for (const pw of [...state.pendingWrites]) {
+    if (pw.timer) { clearTimeout(pw.timer); pw.timer = null; }
+    if (!persistPendingWrite(pw)) ok = false;
+  }
+  if (state.active.size || state.pendingWrites.length) ok = false;
   return ok;
 }
 

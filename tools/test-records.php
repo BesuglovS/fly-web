@@ -227,6 +227,10 @@ $db->prepare(
     'r-link-0001', 'comp', 'Link replay', $now,
     json_encode(['id' => 'r-link-0001', 'compId' => '777', 'heatId' => 9], JSON_UNESCAPED_UNICODE),
 ]);
+/* Индекс ключей заезда ведёт flyReplaysUpload; здесь вставляем напрямую. */
+$db->prepare(
+    'INSERT OR IGNORE INTO replay_event_keys (replay_id, event_key) VALUES (?, ?)'
+)->execute(['r-link-0001', 'comp:777:9']);
 $histLink = 0;
 foreach (flyResultsHistory($db, 100) as $he) {
     if ($he['key'] === 'comp:777:9') {

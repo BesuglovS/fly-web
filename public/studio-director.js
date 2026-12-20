@@ -143,6 +143,7 @@ function pilotDistance(a, b) {
   const coords = ['x', 'y', 'z'];
   let sum = 0;
   for (const k of coords) {
+    if (a[k] == null || b[k] == null) return null;
     const av = Number(a[k]);
     const bv = Number(b[k]);
     if (!Number.isFinite(av) || !Number.isFinite(bv)) return null;
@@ -152,7 +153,15 @@ function pilotDistance(a, b) {
   return Math.sqrt(sum);
 }
 
-function leaderGroupIds(active, state) {
+/* Единая гистерезисная группа вокруг лидера: используется и ручным видом
+   «Лидеры», и авто-планом студии, и повтором (DIR-02) — одна копия логики и
+   константы по умолчанию STUDIO_LEADER_* (при желании переопределяются opts). */
+export function leaderGroupIds(active, state, opts) {
+  const o = opts || {};
+  const radius = num(o.radius, STUDIO_LEADER_RADIUS);
+  const keep = num(o.keep, STUDIO_LEADER_KEEP);
+  const swap = num(o.swap, STUDIO_LEADER_SWAP);
+  const max = Math.max(1, Math.round(num(o.max, STUDIO_LEADER_MAX)));
   if (!active.length) {
     if (state) state.leadIds = [];
     return [];
@@ -162,12 +171,13 @@ function leaderGroupIds(active, state) {
   const held = [];
   const heldIds = new Set([leadId]);
   const byId = new Map(active.map((p) => [pid(p), p]));
-  for (const id of (state && state.leadIds) || []) {
-    if (id === leadId || held.length >= STUDIO_LEADER_MAX - 1) continue;
+  for (const rawId of (state && state.leadIds) || []) {
+    const id = String(rawId);
+    if (id === leadId || held.length >= max - 1) continue;
     const p = byId.get(id);
     if (!p) continue;
     const d = pilotDistance(p, leader);
-    if (d == null || d > STUDIO_LEADER_KEEP) continue;
+    if (d == null || d > keep) continue;
     held.push({ p, d });
     heldIds.add(id);
   }
@@ -176,11 +186,11 @@ function leaderGroupIds(active, state) {
     const id = pid(p);
     if (id === leadId || heldIds.has(id)) continue;
     const d = pilotDistance(p, leader);
-    if (d != null && d <= STUDIO_LEADER_RADIUS) near.push({ p, d });
+    if (d != null && d <= radius) near.push({ p, d });
   }
   near.sort((a, b) => a.d - b.d);
   for (const cand of near) {
-    if (held.length < STUDIO_LEADER_MAX - 1) {
+    if (held.length < max - 1) {
       held.push(cand);
       heldIds.add(pid(cand.p));
       continue;
@@ -193,7 +203,7 @@ function leaderGroupIds(active, state) {
         wi = i;
       }
     }
-    if (wi >= 0 && cand.d < wd - STUDIO_LEADER_SWAP) {
+    if (wi >= 0 && cand.d < wd - swap) {
       heldIds.delete(pid(held[wi].p));
       held[wi] = cand;
       heldIds.add(pid(cand.p));
@@ -220,9 +230,16 @@ function battleScore(a, b, gapGates, dist, aheadPlace) {
 
 function battlePairs(active, heldKey) {
   const out = [];
+  const hasCoords = (p) => p
+    && p.x != null && p.y != null && p.z != null
+    && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))
+    && Number.isFinite(Number(p.z));
   for (let i = 0; i + 1 < active.length; i++) {
     const a = active[i];
     const b = active[i + 1];
+    /* Борт без координат (обрыв связи, только строка таблицы) в дуэли
+       не участвует: иначе расстояние «неизвестно» считалось бы близким. */
+    if (!hasCoords(a) || !hasCoords(b)) continue;
     const key = 'pair:' + pid(a) + ',' + pid(b);
     const m = pairMetrics(a, b);
     const strict = m.gapGates <= STUDIO_BATTLE_GATES
@@ -327,6 +344,15 @@ function detectEvents(state, snap, now) {
         if (!old.failed && nowFailed && !old.done) {
           addEvent(state, now, snap.clockMs, 'fail', 'Сход: ' + (p.name || 'Гонщик'), [id]);
         }
+        /* Обрыв и возврат связи станции (REP-01): строка ученика остаётся
+           в таблице, а лента трансляции сообщает зрителю, что случилось. */
+        const nowDisc = !!p.disconnected;
+        const oldDisc = !!old.disconnected;
+        if (!oldDisc && nowDisc && !nowDone && !nowFailed) {
+          addEvent(state, now, snap.clockMs, 'dropout', 'Нет связи: ' + (p.name || 'Гонщик'), [id]);
+        } else if (oldDisc && !nowDisc) {
+          addEvent(state, now, snap.clockMs, 'rejoin', 'Вернулся: ' + (p.name || 'Гонщик'), [id]);
+        }
         if (!old.done && nowDone && !nowFailed) {
           const t = num(p.fin, num(p.time, 0));
           addEvent(state, now, snap.clockMs, 'finish',
@@ -354,6 +380,7 @@ function detectEvents(state, snap, now) {
         prog: num(p.prog, 0),
         done: nowDone,
         failed: nowFailed,
+        disconnected: !!p.disconnected,
       });
     }
 
@@ -402,6 +429,7 @@ function detectEvents(state, snap, now) {
         prog: num(p.prog, 0),
         done: !!p.done,
         failed: !!p.failed,
+        disconnected: !!p.disconnected,
       });
     }
   }
@@ -422,15 +450,24 @@ function detectEvents(state, snap, now) {
 
 function manualShot(state, pilots, now) {
   const view = String(state.overrideView || '');
+  const activeSorted = pilots
+    .filter((p) => p && !p.done && !p.failed && num(p.place, 0) > 0)
+    .slice()
+    .sort((a, b) => num(a.place, 999) - num(b.place, 999));
+  if (/^gate:\d+$/.test(view)) {
+    const idx = Math.max(0, Number(view.slice(5)) || 0);
+    const leader = activeSorted[0] || pilots.find((p) => p) || null;
+    const lid = leader ? pid(leader) : '';
+    const shot = makeShot('gate', lid ? [lid] : [], lid, 'Ворота ' + (idx + 1), 'manual', 0);
+    shot.gateIndex = idx;
+    return shot;
+  }
   if (!view || view === 'overview') {
     return makeShot('overview', [], '', 'Обзор', 'manual', 0);
   }
   if (view === 'leaders') {
-    const active = pilots
-      .filter((p) => p && !p.done && !p.failed && num(p.place, 0) > 0)
-      .slice()
-      .sort((a, b) => num(a.place, 999) - num(b.place, 999));
-    return makeShot('leaders', leaderGroupIds(active), '', 'Лидеры', 'manual', 0);
+    const active = activeSorted;
+    return makeShot('leaders', leaderGroupIds(active, null), '', 'Лидеры', 'manual', 0);
   }
   const p = pilots.find((x) => x && pid(x) === view);
   if (p) {
@@ -450,8 +487,22 @@ function buildCandidates(state, snap, now) {
 
   if (!snap.running) {
     const phase = String(snap.phase || '');
-    const label = phase === 'done' ? 'Заезд завершён' : (phase === 'countdown' || phase === 'waiting' ? 'Старт' : 'Ожидание');
-    const reason = phase === 'done' ? 'done' : (phase === 'countdown' || phase === 'waiting' ? 'start' : 'idle');
+    let label = phase === 'done' ? 'Заезд завершён'
+      : (phase === 'prep' ? 'Ожидание заезда'
+        : (phase === 'countdown' || phase === 'waiting' ? 'Старт' : 'Ожидание'));
+    let reason = phase === 'done' ? 'done'
+      : (phase === 'prep' ? 'idle'
+        : (phase === 'countdown' || phase === 'waiting' ? 'start' : 'idle'));
+    /* В фазе завершённого заезда (heat_done/finished) показываем победителя:
+       места приходят с сервера (heat.results), а не из локальной сортировки. */
+    if (phase === 'done') {
+      const winner = pilots.find((p) => p && p.done && num(p.place, 0) === 1)
+        || pilots.find((p) => p && p.done);
+      if (winner) {
+        label = 'Победитель · ' + (winner.name || 'Гонщик');
+        reason = 'podium';
+      }
+    }
     list.push(makeShot('overview', pilots.map(pid), '', label, reason, 5));
     return { list, active, pilots };
   }
@@ -512,6 +563,21 @@ function buildCandidates(state, snap, now) {
         2.45 + eventBonus(state.events, now, leaderId, null) * 0.8);
       gateShot.gateIndex = gateIdx;
       list.push(gateShot);
+    } else if (active.length > 1) {
+      /* Решающие ворота дуэли за 1-е место: преследователь вплотную подошёл
+         к финишу, но впереди ещё 3–4 ворот — борт у ворот крупным планом. */
+      const second = active[1];
+      const secondProg = num(second.prog, 0);
+      const gap = Math.max(0, leaderProg - secondProg);
+      const leftSecond = Math.max(0, total - secondProg);
+      if (gap <= 3 && leftSecond <= 4 && total > 4) {
+        const gateIdx = Math.min(total - 1, Math.max(0, Math.round(leaderProg)));
+        const gateShot = makeShot('gate', [leaderId], leaderId,
+          'Решающие ворота ' + (gateIdx + 1) + ' · ' + (leader.name || 'Лидер'), 'gate',
+          3.9 + eventBonus(state.events, now, leaderId, null) * 0.7);
+        gateShot.gateIndex = gateIdx;
+        list.push(gateShot);
+      }
     }
 
     const groupIds = leaderGroupIds(active, state);

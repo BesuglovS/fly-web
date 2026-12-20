@@ -11,7 +11,7 @@ import { normalizeQuat, slerpQuat, sampleAt, replayDuration } from '../public/re
 import { replayApiMode, replayListUrl, replayGetUrl, replayDownloadUrl, replayDownloadZipUrl, replayDeleteUrl } from '../public/replay-api.js';
 import {
   createStudioState, studioSetEnabled, studioManualView, studioClearOverride,
-  studioStep, studioFocusIds, studioReasonLabel,
+  studioStep, studioFocusIds, studioReasonLabel, leaderGroupIds,
   STUDIO_MAX_HOLD_MS, STUDIO_OVERRIDE_MS, STUDIO_PLACE_MOVE_TTL_MS,
 } from '../public/studio-director.js';
 
@@ -379,6 +379,99 @@ check('студия: ручной вид можно зафиксировать �
   assert.equal(auto.manual, false);
   assert.equal(auto.locked, false);
   assert.equal(auto.shot.kind, 'fpv');
+});
+
+check('студия: фаза подготовки — «Ожидание заезда», не «Заезд завершён»', () => {
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const prep = studioStep(s, {
+    running: false, phase: 'prep', totalGates: 40, clockMs: 0,
+    pilots: [
+      { id: 1, name: 'Аня', place: 0, prog: 0 },
+      { id: 2, name: 'Боря', place: 0, prog: 0 },
+    ],
+  }, 1000);
+  assert.equal(prep.shot.kind, 'overview');
+  assert.equal(prep.shot.reason, 'idle');
+  assert.match(prep.shot.label, /Ожидание заезда/);
+  const done = studioStep(s, {
+    running: false, phase: 'done', totalGates: 40, clockMs: 0,
+    pilots: [{ id: 1, name: 'Аня', place: 1, prog: 40, done: true, fin: 45 }],
+  }, 2000);
+  assert.match(done.shot.label, /Победитель/);
+});
+
+check('студия: обрыв связи — событие «Нет связи», строка не считается сходом', () => {
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const p = (id, place, prog, z, extra) => Object.assign({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z, speed: 5, alt: 2,
+  }, extra || {});
+  const snap = (pilots, clock) => ({ running: true, phase: 'running', totalGates: 40, clockMs: clock, pilots });
+  studioStep(s, snap([p(1, 1, 10, 0), p(2, 2, 8, 20)], 5000), 1000);
+  const drop = studioStep(s, snap([p(1, 1, 10, 0), p(2, 2, 8, 20, { disconnected: true })], 6000), 2000);
+  assert.ok(drop.events.some(ev => ev.kind === 'dropout' && /Нет связи/.test(ev.text)));
+  assert.ok(!drop.events.some(ev => ev.kind === 'fail'));
+  const back = studioStep(s, snap([p(1, 1, 10, 0), p(2, 2, 8, 22)], 7000), 3200);
+  assert.ok(back.events.some(ev => ev.kind === 'rejoin' && /Вернулся/.test(ev.text)));
+});
+
+check('студия: борт без координат (нет связи) не участвует в дуэли', () => {
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const snap = {
+    running: true, phase: 'running', totalGates: 40, clockMs: 5000,
+    pilots: [
+      { id: 1, name: 'Аня', place: 1, prog: 10, x: 0, y: 1, z: 0 },
+      { id: 2, name: 'Боря', place: 2, prog: 10, disconnected: true, x: null, y: null, z: null },
+    ],
+  };
+  const res = studioStep(s, snap, 1000);
+  assert.notEqual(res.shot.kind, 'battle');
+});
+
+check('студия: ручной план «ворота» и решающие ворота дуэли', () => {
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const leader = (id, place, prog, z) => ({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z, speed: 5, alt: 2,
+  });
+  const snap = {
+    running: true, phase: 'running', totalGates: 40, clockMs: 5000,
+    pilots: [leader(1, 1, 37, 0), leader(2, 2, 36, 10)],
+  };
+  studioStep(s, snap, 1000);
+  studioManualView(s, 'gate:12', 2000, true);
+  const gate = studioStep(s, snap, 2500);
+  assert.equal(gate.manual, true);
+  assert.equal(gate.shot.kind, 'gate');
+  assert.equal(gate.shot.gateIndex, 12);
+  assert.equal(gate.shot.pilotId, '1');
+  studioClearOverride(s);
+  /* После снятия фиксации авто-режиссёр снова видит решающие ворота дуэли. */
+  let sawGate = false;
+  for (let t = 5000; t <= 20000; t += 300) {
+    const r = studioStep(s, snap, t);
+    if (r.shot.kind === 'gate') { sawGate = true; break; }
+  }
+  assert.ok(sawGate, 'план «Решающие ворота» появляется у близкой дуэли перед финишем');
+});
+
+check('лидер-группа: единая функция с гистерезисом и параметрами', () => {
+  const active = [
+    { id: 1, x: 0, y: 1, z: 0 },
+    { id: 2, x: 0, y: 1, z: 10 },
+    { id: 3, x: 0, y: 1, z: 50 },
+  ];
+  const state = { leadIds: [] };
+  assert.deepEqual(leaderGroupIds(active, state), ['1', '2']);
+  assert.deepEqual(state.leadIds, ['1', '2']);
+  const wide = leaderGroupIds(active, { leadIds: [] }, { radius: 60 });
+  assert.deepEqual(wide, ['1', '2', '3']);
+  const single = leaderGroupIds(active, { leadIds: [] }, { max: 1 });
+  assert.deepEqual(single, ['1']);
 });
 
 if (failed) {

@@ -31,7 +31,7 @@ $check = static function (string $name, $got, $want) use (&$fail): void {
     }
 };
 
-function replayPayload(string $id, int $startedAt = 1700000000000, string $title = 'Тест'): array
+function replayPayload(string $id, int $startedAt = 1700000000000, string $title = 'Тест', string $compId = '123', int $heatId = 7): array
 {
     return [
         'v' => 1,
@@ -48,8 +48,8 @@ function replayPayload(string $id, int $startedAt = 1700000000000, string $title
         'motor' => '2807',
         'prop' => '5',
         'battery' => '6s',
-        'compId' => '123',
-        'heatId' => 7,
+        'compId' => $compId,
+        'heatId' => $heatId,
         'roomId' => 42,
         'raceKey' => 'r42:test',
         'heatLabel' => 'Заезд 1',
@@ -84,15 +84,18 @@ function replayGz(array $payload): string
     return gzencode($json, 6);
 }
 
-/* Миграция v13: таблица replays создаётся. */
+/* Миграция v13/v14: таблицы replays и индекса ключей создаются. */
 $db = FlyDb::getInstance();
-$check('v13: user_version = 13', (int) $db->query('PRAGMA user_version')->fetchColumn(), 13);
+$check('v13: user_version = 14', (int) $db->query('PRAGMA user_version')->fetchColumn(), 14);
 $check('v13: replays table exists', (int) $db->query(
     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'replays'"
 )->fetchColumn(), 1);
+$check('v14: replay_event_keys table exists', (int) $db->query(
+    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'replay_event_keys'"
+)->fetchColumn(), 1);
 
 $gzA = replayGz(replayPayload('r-test-0001', 1700000000000, 'Первый заезд'));
-$gzB = replayGz(replayPayload('r-test-0002', 1700000100000, 'Второй заезд'));
+$gzB = replayGz(replayPayload('r-test-0002', 1700000100000, 'Второй заезд', '124', 8));
 $gzC = replayGz(replayPayload('r-test-0003', 1700000200000, 'Третий заезд'));
 
 /* Лимит ровно под две записи: третья должна получить 507 без удаления старых. */
@@ -111,6 +114,9 @@ $check('upload A accepted', $resA['status'], 'accepted');
 $check('upload A id', $resA['id'], 'r-test-0001');
 $check('upload A size', $resA['sizeBytes'], strlen($gzA));
 $check('status used after A', flyReplaysStatus($db)['usedBytes'], strlen($gzA));
+$check('replay keys indexed', flyReplaysEventIndex($db, ['comp:123:7']), ['comp:123:7' => 'r-test-0001']);
+$check('replay keys index ignores unknown', flyReplaysEventIndex($db, ['comp:999:99']), []);
+$check('replay keys fallback full scan', flyReplaysEventIndex($db, null), ['comp:123:7' => 'r-test-0001']);
 
 $dup = flyReplaysUpload($db, $gzA);
 $check('duplicate upload is idempotent', $dup['status'], 'duplicate');
@@ -195,6 +201,7 @@ $del = flyReplaysDelete($db, ['r-test-0001']);
 $check('delete removed count 1', $del['removedCount'], 1);
 $check('delete removed bytes', $del['removedBytes'], strlen($gzA));
 $check('delete removed file', is_file(flyReplaysFilePath('r-test-0001')), false);
+$check('delete removed replay keys', flyReplaysEventIndex($db, ['comp:123:7']), []);
 $check('delete keeps other file', is_file(flyReplaysFilePath('r-test-0002')), true);
 $st = flyReplaysStatus($db);
 $check('used decreased after delete', $st['usedBytes'], strlen($gzB));
@@ -205,6 +212,7 @@ $check('delete unknown/unsafe ids -> 0', $delUnknown['removedCount'], 0);
 putenv('FLY_REPLAYS_MAX_BYTES=' . (strlen($gzB) + strlen($gzC)));
 $resC = flyReplaysUpload($db, $gzC);
 $check('upload C accepted after freeing space', $resC['status'], 'accepted');
+$check('replay key points to newest replay', flyReplaysEventIndex($db, ['comp:123:7']), ['comp:123:7' => 'r-test-0003']);
 
 /* cleanup */
 putenv('FLY_REPLAYS_MAX_BYTES');

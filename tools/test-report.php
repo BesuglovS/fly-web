@@ -337,8 +337,14 @@ foreach (['signaling.db', 'signaling.db-wal', 'signaling.db-shm'] as $f) {
 @unlink($goFile);
 @rmdir($tmp);
 
+/* NEW-01: форс-обновление справочников классов — не чаще раза в 30 с. */
+$forceFirst = flyResultsForceClassRefreshAllowed($db, 30);
+$check('classes force: first refresh allowed', $forceFirst, true);
+$check('classes force: second throttled', flyResultsForceClassRefreshAllowed($db, 30), false);
+$check('classes force: zero interval always', flyResultsForceClassRefreshAllowed($db, 0), true);
+
 if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");
     exit(1);
 }
-echo "\nOK: отчёт атомарен (в т.ч. параллельно), инвариант done/failed и порядок турнирных заездов соблюдены.\n";
+echo "\nOK: отчёт атомарен (в т.ч. параллельно), инвариант done/failed, порядок турнирных заездов и троттлинг обновления классов соблюдены.\n";

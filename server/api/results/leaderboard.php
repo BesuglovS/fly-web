@@ -38,7 +38,9 @@ if ($me !== null) {
 }
 if ($rows) {
     $lbCount = count($leaderboard);
-    $rows = flyResultsApplyLiveClasses($rows, true);
+    /* Форс-обновление справочников не чаще раза в 30 с: остальные запросы
+       довольствуются 5-минутным кэшем сессии портала (NEW-01). */
+    $rows = flyResultsApplyLiveClasses($rows, flyResultsForceClassRefreshAllowed($db, 30));
     $leaderboard = array_slice($rows, 0, $lbCount);
     if ($me !== null) {
         $me = $rows[$lbCount];

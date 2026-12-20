@@ -7,8 +7,12 @@ import { replayApiMode, replayGetUrl } from './replay-api.js';
 import {
   createStudioState, studioReset, studioSetEnabled, studioManualView,
   studioClearOverride, studioStep, studioFocusIds, studioReasonLabel,
-  STUDIO_OVERRIDE_MS,
+  STUDIO_OVERRIDE_MS, leaderGroupIds,
 } from './studio-director.js';
+/* Виртуальный «сборник» возможностей трансляции: ?broadcast=1 включает
+   раскладку «эфир» и скрывает курсор для захвата окна OBS. */
+const BROADCAST_MODE = new URLSearchParams(location.search).has('broadcast');
+if(BROADCAST_MODE) document.body.classList.add('broadcast-mode');
 
 /* Режим 3D-повтора заезда: ?replay=<id> на локальном релее. */
 const REPLAY_QS = new URLSearchParams(location.search);
@@ -396,7 +400,10 @@ function droneModelIndexById(id){
   return DRONE_MODELS.findIndex(m => m && m.id === s);
 }
 /* Сборка на соревновании задаётся только соревнованием, а не локальными
-   настройками ПК: одинаковая модель и оборудование у всех. */
+   настройками ПК: одинаковая модель и оборудование у всех. Личная сборка
+   ученика при этом НЕ перезаписывается в localStorage (NEW-03): сохраняем
+   её снимок в памяти и возвращаем после выхода из соревнования. */
+let compCfgBackup = null;
 function compApplyDrone(c){
   const idx = droneModelIndexById(c && c.model);
   if(idx < 0) return false;
@@ -405,11 +412,24 @@ function compApplyDrone(c){
   const batteryIdx = droneOptIndexById(BATTERY_OPTS, c.battery, droneOptIndexById(BATTERY_OPTS, COMP_STANDARD_EQUIP.battery, 2));
   if((cfg.model|0) === idx && (cfg.motor|0) === motorIdx
     && (cfg.prop|0) === propIdx && (cfg.battery|0) === batteryIdx) return false;
+  if(!compCfgBackup){
+    compCfgBackup = { model: cfg.model|0, motor: cfg.motor|0, prop: cfg.prop|0, battery: cfg.battery|0 };
+  }
   cfg.model = idx;
   cfg.motor = motorIdx;
   cfg.prop = propIdx;
   cfg.battery = batteryIdx;
-  saveCfg();
+  updatePerf();
+  rebuildDroneModel();
+  return true;
+}
+function compRestoreDrone(){
+  if(!compCfgBackup) return false;
+  cfg.model = compCfgBackup.model;
+  cfg.motor = compCfgBackup.motor;
+  cfg.prop = compCfgBackup.prop;
+  cfg.battery = compCfgBackup.battery;
+  compCfgBackup = null;
   updatePerf();
   rebuildDroneModel();
   return true;
@@ -1129,6 +1149,8 @@ addEventListener('keydown', e=>{
     if(e.code === 'KeyT' && !e.repeat){ e.preventDefault(); specStudioToggle(); return; }
     if(e.code === 'KeyB' && !e.repeat){ e.preventDefault(); specStudioCycleLayout(); return; }
     if(e.code === 'KeyL' && !e.repeat){ e.preventDefault(); specStudioLockToggle(); return; }
+    if(e.code === 'KeyV' && !e.repeat){ e.preventDefault(); specFreecamToggle(); return; }
+    if(e.code === 'KeyX' && !e.repeat){ e.preventDefault(); specInstantToggle(); return; }
   }
   /* пока открыт стартовый экран — игровые клавиши не работают (кроме Esc) */
   if(stStep !== 0 && e.code !== 'Escape') return;
@@ -2814,12 +2836,17 @@ function relayOnMessage(data){
     if(p && Array.isArray(m.p) && Array.isArray(m.q)){
       p.targetPos.set(m.p[0], m.p[1], m.p[2]);
       p.targetQuat.set(m.q[0], m.q[1], m.q[2], m.q[3]);
+      p.camTilt = Math.max(-0.8, Math.min(1.1, Number(m.ct) || 0));
     }
     return;
   }
   if(m.t === 'ready' || m.t === 'go' || m.t === 'reset' || m.t === 'race' || m.t === 'tournament'){ netRaceHandle(m.id, m); return; }
   if(m.t === 'error'){
     relayRejoinPending = false;
+    if(m.code === 'replay_write_failed'){
+      setReplayWarning(m.message || 'Ошибка записи 3D-повтора на диск релея', 15000, 'replay_write_failed', false);
+      return;
+    }
     if(m.code === 'comp_closed'){
       compHandleClosed(m.message || 'Соревнование закрыто');
       return;
@@ -5170,20 +5197,48 @@ function netRaceHandle(fromId, m){
   }
   if(netIsComp()){
     if(m.t === 'race' && compIsAdminPage()){
-      netRace.results.set(Number(fromId), {
+      const fromKey = Number(fromId);
+      const sid = Number(m.sid) || 0;
+      const sidMap = netRace.compSidMap || (netRace.compSidMap = new Map());
+      let prevRow = null;
+      if(sid){
+        const prevId = sidMap.get(sid);
+        if(prevId && prevId !== fromKey){
+          prevRow = netRace.results.get(prevId) || null;
+          netRace.results.delete(prevId);
+        }
+        sidMap.set(sid, fromKey);
+      }
+      const next = {
         name: String(m.name || 'Ученик').slice(0, 60),
         prog: Number(m.prog) || 0,
         time: Number(m.time) || 0,
         done: !!m.done,
         failed: !!m.failed,
-        fin: m.fin != null ? Number(m.fin) : null,
+        fin: m.fin != null && Number.isFinite(Number(m.fin)) ? Number(m.fin) : null,
         track: String(m.track || ''),
         mode: String(m.mode || ''),
         model: String(m.model || ''),
         motor: String(m.motor || ''),
         prop: String(m.prop || ''),
         battery: String(m.battery || ''),
-      });
+        sid,
+        disconnected: false,
+      };
+      if(prevRow){
+        /* Станция переподключилась (новый clientId, тот же sid): не теряем
+           терминальный финиш и уже пройденные ворота (REP-01). */
+        if(prevRow.done){
+          next.done = true;
+          next.failed = false;
+          if(prevRow.fin != null) next.fin = Number(prevRow.fin);
+          next.time = Math.max(next.time, Number(prevRow.time) || 0);
+        }
+        next.prog = Math.max(next.prog, Number(prevRow.prog) || 0);
+        if(prevRow.name) next.name = prevRow.name;
+        if(prevRow.sid && !next.sid) next.sid = prevRow.sid;
+      }
+      netRace.results.set(fromKey, next);
       updateRaceBoard();
     }
     return;
@@ -5898,6 +5953,7 @@ function wirePeerChannel(p, dc){
       }else if(m.t === 'st'){
         p.targetPos.set(m.p[0], m.p[1], m.p[2]);
         p.targetQuat.set(m.q[0], m.q[1], m.q[2], m.q[3]);
+        p.camTilt = Math.max(-0.8, Math.min(1.1, Number(m.ct) || 0));
       }else if(m.t === 'ready' || m.t === 'go' || m.t === 'reset' || m.t === 'race' || m.t === 'tournament'){
         netRaceHandle(p.userId, m);
       }
@@ -6057,7 +6113,16 @@ function removePeer(userId){
   try{ if(p.pc) p.pc.close(); }catch(_){}
   netRoom.peers.delete(userId);
   netRace.ready.delete(userId);
-  if(netRace.active && netRace.roster.has(userId)){
+  if(netIsComp()){
+    /* Соревнование: строка ученика НЕ удаляется при обрыве связи — помечается
+       «нет связи»; после переподключения станции новый clientId сольётся по
+       sid в netRaceHandle, и строка продолжится (REP-01). */
+    const prevComp = netRace.results.get(userId);
+    if(prevComp){
+      prevComp.disconnected = true;
+      prevComp.disconnectedAt = Date.now();
+    }
+  } else if(netRace.active && netRace.roster.has(userId)){
     /* Участник стартового roster не исчезает из итогов: обрыв связи — DNF,
        а не повод пересобрать гонку только из оставшихся. */
     const prev = netRace.results.get(userId) || {};
@@ -6099,14 +6164,14 @@ setInterval(()=>{
   if(NET_RELAY){
     if(!netRoom.active || !relayReady) return;
     const qr = state.quat;
-    relaySend({ t:'st', p:[state.pos.x, state.pos.y, state.pos.z], q:[qr.x, qr.y, qr.z, qr.w] });
+    relaySend({ t:'st', p:[state.pos.x, state.pos.y, state.pos.z], q:[qr.x, qr.y, qr.z, qr.w], ct: Math.round(camTilt * 1000) / 1000 });
     return;
   }
   if(netRoom.peers.size === 0) return;
   const q = state.quat;
   const payload = JSON.stringify({
     t:'st', p:[state.pos.x, state.pos.y, state.pos.z],
-    q:[q.x, q.y, q.z, q.w]
+    q:[q.x, q.y, q.z, q.w], ct: Math.round(camTilt * 1000) / 1000
   });
   for(const p of netRoom.peers.values()){
     if(p.open && p.dc && p.dc.readyState === 'open'){
@@ -6161,10 +6226,6 @@ let netSpectator = false;
 let specHudBuilt = false;
 let specLastHud = 0;
 const SPEC_FOV = 105;
-const SPEC_LEADER_RADIUS = 28;   // ближайшая группа вокруг лидера, м
-const SPEC_LEADER_KEEP = 40;     // гистерезис: участник держится до этого радиуса
-const SPEC_LEADER_SWAP = 6;      // замена участника — только если новый ближе на 6 м
-const SPEC_LEADER_MAX = 4;       // лидер + до трёх ближайших
 const specCamL = new THREE.PerspectiveCamera(SPEC_FOV, 1, 0.1, 1200);
 const specCamR = new THREE.PerspectiveCamera(SPEC_FOV, 1, 0.1, 1200);
 const specCamIdle = new THREE.PerspectiveCamera(62, 1, 0.1, 1200);
@@ -6184,10 +6245,19 @@ const specCamDirector = new THREE.PerspectiveCamera(105, 1, 0.1, 1200);
 const specCamChase = new THREE.PerspectiveCamera(72, 1, 0.1, 1500);
 const specCamGate = new THREE.PerspectiveCamera(52, 1, 0.1, 2500);
 const specCamPip = new THREE.PerspectiveCamera(SPEC_FOV, 1, 0.1, 1200);
+/* Свободная камера оператора и мгновенный повтор последних 10 с (трансляция). */
+const specCamFree = new THREE.PerspectiveCamera(70, 1, 0.1, 2500);
+const specFreecam = { on: false, yaw: 0, pitch: -0.25, fov: 70 };
+const SPEC_INSTANT_MS = 10000;
+const specInstant = { active: false, fromMs: 0, toMs: 0, startWall: 0, snaps: null, savedVis: null };
+const specRing = new Map();
+let specFreecamDrag = null;
 const _specMapV = new THREE.Vector3();
 const _specCamV = new THREE.Vector3();
 const _specCamDesired = new THREE.Vector3();
 const _specChasePos = new THREE.Vector3();
+const _specChaseYawQ = new THREE.Quaternion();
+const _specChaseAxisY = new THREE.Vector3(0, 1, 0);
 const _specChaseTarget = new THREE.Vector3();
 const _specGateTarget = new THREE.Vector3();
 const STUDIO_PIP_W = 240;
@@ -6230,7 +6300,7 @@ function studioLayoutSave(v){
 function studioLayoutLabel(v){
   return v === 'compact' ? 'компактный' : (v === 'clean' ? 'эфир' : 'полный');
 }
-let specStudioLayout = studioLayoutLoad();
+let specStudioLayout = BROADCAST_MODE ? 'clean' : studioLayoutLoad();
 function specStudioApplyLayout(){
   const layout = specStudioLayout;
   const active = specStudioOn();
@@ -6268,9 +6338,14 @@ function specStudioResetSession(){
   specStudioRaceKey = '';
   specStudioHudKey = '';
   specRenderedCutKey = '';
+  specStudioLastShotKey = '';
+  specStudioLastEventSig = '';
+  specStudioLastEventId = 0;
 }
 function specStudioToggle(){
   if(!specStudioSupported()) return;
+  /* T при свободной камере оператора возвращает к авто-режиссёру. */
+  if(specFreecam.on){ specFreecamToggle(); return; }
   const now = performance.now();
   /* Если сейчас идёт ручной выбор — клик по «Студия» возвращает авто,
      не выключая режим; выключение — следующим кликом. */
@@ -6327,8 +6402,11 @@ function netUpdateSpectator(){
     drone.visible = false;
     shadowBlob.visible = false;
     guideArrow.visible = false;
-    if(changed){
-      specHudBuilt = false;
+  if(changed){
+    if(specFreecam.on){ specFreecam.on = false; specFreecamDrag = null; }
+    if(specInstant.active){ specInstant.active = false; specInstantRestore(); }
+    specRing.clear();
+    specHudBuilt = false;
       specViewMode = 'leaders';
       specViewKey = '';
       specLeadIds = [];
@@ -6353,54 +6431,38 @@ function specRacers(){
     .sort((a, b) => (a.slot || 0) - (b.slot || 0) || a.userId - b.userId);
 }
 
-/* Группа лидеров текущего заезда: первый в живом порядке + ближайшие к нему
-   борта. Состав с гистерезисом: участник держится, пока не уйдёт за
-   SPEC_LEADER_KEEP, а новый занимает место только если заметно ближе —
-   иначе «четвёртый» мигал на границе радиуса и камера дёргалась. */
+/* Группа лидеров — одна реализация для ручного вида, студии и повтора
+   (leaderGroupIds из studio-director.js, DIR-02). Здесь — только адаптер
+   «борта с three.js-объектами → чистые данные». */
+function leaderGroupForPilots(orderedPilots, prevIds){
+  const active = [];
+  const byId = new Map();
+  const seen = new Set();
+  for(const p of orderedPilots || []){
+    if(!p) continue;
+    const id = p.userId != null ? String(p.userId) : String(p.id);
+    if(seen.has(id) || !p.obj) continue;
+    seen.add(id);
+    active.push({ id: p.id != null ? p.id : id, x: p.obj.position.x, y: p.obj.position.y, z: p.obj.position.z });
+    byId.set(id, p);
+  }
+  const stub = { leadIds: (prevIds || []).slice() };
+  const ids = leaderGroupIds(active, stub).map(String);
+  return { ids, nextPrev: stub.leadIds.slice(), byId };
+}
 function specLeaderGroup(racers){
   const rows = netRaceSortRows();
   if(!rows.length){ specLeadIds = []; return []; }
   const byId = new Map(racers.map(p => [String(p.userId), p]));
-  const leader = rows.map(r => byId.get(String(r.id))).find(p => p && p.obj);
-  if(!leader){ specLeadIds = []; return []; }
-  const lp = leader.obj.position;
-  const leaderId = String(leader.userId);
-
-  /* Оставляем прежних участников, пока они рядом. */
-  const held = [];
-  const heldIds = new Set([leaderId]);
-  for(const id of specLeadIds){
-    if(id === leaderId || held.length >= SPEC_LEADER_MAX - 1) continue;
-    const p = byId.get(id);
-    if(!p || !p.obj) continue;
-    const d = p.obj.position.distanceTo(lp);
-    if(d > SPEC_LEADER_KEEP) continue;
-    held.push({ p, d });
-    heldIds.add(id);
+  const ordered = [];
+  for(const r of rows){
+    const p = byId.get(String(r.id));
+    if(p && p.obj) ordered.push(p);
   }
-
-  /* Добираем ближайших в обычном радиусе; на полном составе — с запасом. */
-  const near = [];
-  for(const p of racers){
-    if(!p || !p.obj) continue;
-    const id = String(p.userId);
-    if(id === leaderId || heldIds.has(id)) continue;
-    const d = p.obj.position.distanceTo(lp);
-    if(d <= SPEC_LEADER_RADIUS) near.push({ p, d });
-  }
-  near.sort((a, b) => a.d - b.d);
-  for(const cand of near){
-    if(held.length < SPEC_LEADER_MAX - 1){ held.push(cand); continue; }
-    let wi = -1, wd = -1;
-    for(let i = 0; i < held.length; i++){
-      if(held[i].d > wd){ wd = held[i].d; wi = i; }
-    }
-    if(wi >= 0 && cand.d < wd - SPEC_LEADER_SWAP) held[wi] = cand;
-  }
-
-  const group = [leader, ...held.map(h => h.p)];
-  specLeadIds = group.map(p => String(p.userId));
-  return group;
+  if(!ordered.length){ specLeadIds = []; return []; }
+  const res = leaderGroupForPilots(ordered, specLeadIds);
+  specLeadIds = res.nextPrev;
+  return res.ids.map(id => res.byId.get(id)).filter(Boolean);
 }
 
 function specTelemetry(p, now){
@@ -6424,6 +6486,7 @@ function specTelemetry(p, now){
     p.specSpeed = 0;
   }
   p.specAlt = Math.max(0, pos.y - GROUND_REST - groundHeightAt(pos.x, pos.z));
+  specRingRecord(p, now);
 }
 
 function specApplyCamera(cam, p){
@@ -6435,7 +6498,9 @@ function specApplyCamera(cam, p){
   cam.position.add(_specV.set(0, 0.22, 0.55).applyQuaternion(quat));
   cam.quaternion.copy(quat);
   cam.rotateY(Math.PI);
-  cam.rotateX(0.08);
+  /* Честный FPV (DIR-01): наклон реальной камеры пилота (Shift+↑/↓) едет в
+     st полем ct; без него — прежние 4,6°. */
+  cam.rotateX(0.08 + (Number(p.camTilt) || 0));
   cam.updateMatrixWorld(true);
   return true;
 }
@@ -6512,6 +6577,30 @@ function specMapXY(x, z, m){
   const pad = 14;
   const s = (SPEC_MAP_PX - pad * 2) / m.span;
   return { x: pad + (x - m.minX) * s, y: pad + (z - m.minZ) * s };
+}
+/* Клик по мини-карте: по воротам — ручной план «ворота», по метке борта — его FPV. */
+function specMapClickAt(cx, cy){
+  if(!specStudioSupported()) return;
+  const m = specMapPrepare();
+  let bestGate = -1, bestD = 16;
+  for(let i = 0; i < m.gates.length; i++){
+    const q = specMapXY(m.gates[i].x, m.gates[i].z, m);
+    const d = Math.hypot(q.x - cx, q.y - cy);
+    if(d < bestD){ bestD = d; bestGate = i; }
+  }
+  if(bestGate >= 0){
+    specManualSelect('gate:' + bestGate, false);
+    return;
+  }
+  let bestId = '', bestP = 16;
+  for(const p of specRacers()){
+    const pos = p.obj ? p.obj.position : null;
+    if(!pos) continue;
+    const q = specMapXY(pos.x, pos.z, m);
+    const d = Math.hypot(q.x - cx, q.y - cy);
+    if(d < bestP){ bestP = d; bestId = String(p.userId); }
+  }
+  if(bestId) specManualSelect(bestId, false);
 }
 function specMapDraw(racers){
   if(!specMapCtx || !specMapCanvas) return;
@@ -6709,6 +6798,15 @@ function specPilotById(racers, id){
   for(const p of racers || []) if(p && String(p.userId) === key) return p;
   return null;
 }
+/* Пилот для плашки/таблицы: живой борт или строка результата соревнования
+   без объекта (обрыв связи — REP-01). */
+function specPilotOrResult(racers, id){
+  const p = specPilotById(racers, id);
+  if(p) return p;
+  const r = netRace.results.get(Number(id));
+  if(!r) return null;
+  return { userId: Number(id), name: r.name || 'Гонщик', obj: null, specSpeed: 0, specAlt: 0 };
+}
 function specPlaceMoveHtml(id){
   const moves = specStudioLast && specStudioLast.placeMoves;
   const d = moves ? Number(moves[String(id)]) : 0;
@@ -6744,6 +6842,17 @@ function specPilotGapText(p, racers, rows){
 function specTableUpdate(racers, rows, total){
   const body = document.getElementById('specTableBody');
   if(!body) return;
+  let racersView = racers;
+  if(netIsComp()){
+    const extra = [];
+    for(const [rid, rr] of netRace.results.entries()){
+      if(!rr) continue;
+      if(!racers.some(p => String(p.userId) === String(rid))){
+        extra.push({ userId: Number(rid), name: rr.name || 'Гонщик', obj: null, specSpeed: 0, specAlt: 0 });
+      }
+    }
+    if(extra.length) racersView = racers.concat(extra);
+  }
   const studioShot = specStudioEffectiveShot();
   let leadSet = null;
   let leaderId = '';
@@ -6760,20 +6869,21 @@ function specTableUpdate(racers, rows, total){
   const title = document.querySelector('#specTable .spec-table-title');
   if(title) title.textContent = (studioShot ? 'ГОНЩИКИ · СТУДИЯ' :
     (specViewMode === 'leaders' ? 'ГОНЩИКИ · ЛИДЕРЫ' : 'ГОНЩИКИ')) +
-    ' · ' + racers.length + ' / ' + (netRacerLimit() || 6);
-  if(!racers.length){
+    ' · ' + racersView.length + ' / ' + (netRacerLimit() || 6);
+  if(!racersView.length){
     body.innerHTML = '<div class="st-empty">Ожидание гонщиков…</div>';
     return;
   }
-  body.innerHTML = racers.map((p, i) => {
-    const r = netRace.results.get(p.userId);
-    const idx = rows.findIndex(x => x.id === p.userId);
+  body.innerHTML = racersView.map((p, i) => {
+    const r = netRace.results.get(Number(p.userId));
+    const idx = rows.findIndex(x => String(x.id) === String(p.userId));
     const placeVisible = netRace.phase === 'running' || (r && (r.done || r.failed));
     const place = (placeVisible && idx >= 0) ? (idx + 1) : '—';
     let state = 'старт';
     if(r){
       if(r.done) state = 'финиш';
       else if(r.failed) state = 'сход';
+      else if(r.disconnected) state = 'нет связи';
       else state = 'в гонке';
     } else if(netRace.phase === 'running') state = 'в гонке';
     const prog = r ? r.prog : 0;
@@ -6782,13 +6892,14 @@ function specTableUpdate(racers, rows, total){
     if(String(p.userId) === leaderId) cls += ' leader';
     else if(!studioShot && leadSet && leadSet.has(String(p.userId))) cls += ' lead';
     if(focusSet && focusSet.has(String(p.userId))) cls += ' focus';
+    if(r && r.disconnected && !r.done && !r.failed) cls += ' lost';
     return '<div class="st-row' + cls + '">' +
       '<span class="st-num dot' + (i + 1) + '">' + (i + 1) + '</span>' +
       '<span class="st-name">' + escapeHtml(p.name || 'Гонщик') + specPlaceMoveHtml(p.userId) + '</span>' +
       '<span class="st-place">' + place + '</span>' +
       '<span class="st-gates">' + prog + '/' + total + '</span>' +
       '<span class="st-time">' + time.toFixed(1) + '</span>' +
-      '<span class="st-gap">' + escapeHtml(specPilotGapText(p, racers, rows)) + '</span>' +
+      '<span class="st-gap">' + escapeHtml(specPilotGapText(p, racersView, rows)) + '</span>' +
       '<span class="st-speed">' + (p.specSpeed || 0).toFixed(1) + '</span>' +
       '<span class="st-alt">' + (p.specAlt || 0).toFixed(1) + '</span>' +
       '<span class="st-state">' + state + '</span>' +
@@ -6810,7 +6921,11 @@ function specViewButtonsUpdate(racers){
         ? '<button type="button" class="studio-toggle" data-view="__studio" ' +
           'title="Режим студии: автовыбор вида (T). Ручной клик по виду — временно, Shift+клик — зафиксировать">🎬 Студия</button>' +
           '<button type="button" class="studio-lock" data-view="__lock" ' +
-          'title="Зафиксировать/снять фиксацию ручного вида (L)" style="display:none">🔓</button>'
+          'title="Зафиксировать/снять фиксацию ручного вида (L)" style="display:none">🔓</button>' +
+          '<button type="button" class="studio-freecam" data-view="__freecam" ' +
+          'title="Свободная камера оператора (V): WASD/QE — полёт, мышь — обзор, колесо — зум; T — назад к авто">🎥 Оператор</button>' +
+          '<button type="button" class="studio-instant" data-view="__instant" ' +
+          'title="Мгновенный повтор последних 10 секунд (X)">⟲ −10 с</button>'
         : '') +
       '<button type="button" data-view="overview">Обзор</button>' +
       '<button type="button" data-view="leaders" title="Следить за лидером и ближайшей группой">Лидеры</button>' +
@@ -6822,11 +6937,14 @@ function specViewButtonsUpdate(racers){
         const view = b.dataset.view;
         if(view === '__studio'){ specStudioToggle(); return; }
         if(view === '__lock'){ specStudioLockToggle(); return; }
+        if(view === '__freecam'){ specFreecamToggle(); return; }
+        if(view === '__instant'){ specInstantToggle(); return; }
         specManualSelect(view, !!(e && e.shiftKey));
       });
     });
   }
   if(specViewMode !== 'overview' && specViewMode !== 'leaders' &&
+     !/^gate:\d+$/.test(String(specViewMode)) &&
      !racers.some(p => String(p.userId) === String(specViewMode))){
     specViewMode = 'leaders';
     specCamOverview.userData.init = false;
@@ -6861,6 +6979,16 @@ function specViewButtonsUpdate(racers){
       ? 'Ручной вид зафиксирован — нажмите, чтобы вернуть временный override (L)'
       : 'Зафиксировать ручной вид (L / Shift+клик по виду)';
   }
+  const freeBtn = el.querySelector('button[data-view="__freecam"]');
+  if(freeBtn){
+    freeBtn.classList.toggle('on', !!specFreecam.on);
+    freeBtn.textContent = specFreecam.on ? '🎥 Оператор · вкл' : '🎥 Оператор';
+  }
+  const instBtn = el.querySelector('button[data-view="__instant"]');
+  if(instBtn){
+    instBtn.classList.toggle('on', !!specInstant.active);
+    instBtn.textContent = specInstant.active ? '⟲ повтор…' : '⟲ −10 с';
+  }
   el.querySelectorAll('button[data-view]').forEach(b => {
     if(b.dataset.view === '__studio' || b.dataset.view === '__lock') return;
     let sel;
@@ -6888,6 +7016,12 @@ function specViewButtonsUpdate(racers){
 const SPEC_CAM_AIM_TAU = 0.11;     /* с; точка взгляда */
 const SPEC_CAM_RADIUS_TAU = 0.30;  /* с; масштаб группы (без «зума») */
 const SPEC_CAM_POS_TAU = 0.09;     /* с; позиция камеры */
+/* Медленный орбитальный дрейф обзорной камеры (±20° от диагонали): длинные
+   обзорные планы не статичны, но направление остаётся предсказуемым. */
+function specOverviewOfferDir(out, timeSec){
+  const az = Math.PI / 4 + Math.sin(timeSec * 0.12) * 0.35;
+  return out.set(Math.cos(az) * 0.778, 0.9, Math.sin(az) * 0.778);
+}
 
 function specOverviewCamera(racers, aspect, dt){
   const st = specCamOverview.userData;
@@ -6916,7 +7050,7 @@ function specOverviewCamera(racers, aspect, dt){
   if(!st.init){
     st.center.set(cx, cy, cz);
     st.radius = radius;
-    _specCamV.set(0.55, 0.9, 0.55).normalize().multiplyScalar(dist);
+    specOverviewOfferDir(_specCamV, performance.now() / 1000).normalize().multiplyScalar(dist);
     _specCamDesired.copy(st.center).add(_specCamV);
     specCamOverview.position.copy(_specCamDesired);
     st.init = true;
@@ -6927,7 +7061,7 @@ function specOverviewCamera(racers, aspect, dt){
     st.center.z += (cz - st.center.z) * aC;
     const aR = 1 - Math.exp(-step / SPEC_CAM_RADIUS_TAU);
     st.radius += (radius - st.radius) * aR;
-    _specCamV.set(0.55, 0.9, 0.55).normalize().multiplyScalar(st.radius * 2.25);
+    specOverviewOfferDir(_specCamV, performance.now() / 1000).normalize().multiplyScalar(st.radius * 2.25);
     _specCamDesired.copy(st.center).add(_specCamV);
     const aP = 1 - Math.exp(-step / SPEC_CAM_POS_TAU);
     specCamOverview.position.lerp(_specCamDesired, aP);
@@ -6943,7 +7077,13 @@ function specStudioPipVisible(W, H){
   return W >= 900 && H >= 620 && specStudioLayout !== 'clean';
 }
 function specStudioPipPilot(shot, racers){
-  if(!shot || shot.kind !== 'battle') return null;
+  if(!shot) return null;
+  if(shot.kind === 'gate'){
+    /* ПиП у ворот — FPV лидера, проходящего решающие ворота. */
+    const gid = String(shot.pilotId || (shot.ids && shot.ids[0]) || '');
+    return gid ? specPilotById(racers, gid) : null;
+  }
+  if(shot.kind !== 'battle') return null;
   const ids = studioFocusIds(shot);
   if(!ids.length) return null;
   /* В дуэли показываем FPV преследователя (второго в паре), а не лидера:
@@ -6956,8 +7096,14 @@ function specStudioPipPilot(shot, racers){
 function specChaseCamera(p, aspect, dt){
   if(!p || !p.obj) return null;
   const obj = p.obj;
-  _specChasePos.set(0, 2.05, -6.2).applyQuaternion(obj.quaternion).add(obj.position);
-  _specChaseTarget.set(0, 0.35, 2.8).applyQuaternion(obj.quaternion).add(obj.position);
+  /* Смещение «погони» — от путевого угла (рыскания), а не от полной
+     ориентации: кувырки и бочки Acro больше не вращают камеру вокруг
+     борта (DIR-03). */
+  const q = obj.quaternion;
+  const yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.z * q.z));
+  _specChaseYawQ.setFromAxisAngle(_specChaseAxisY, yaw);
+  _specChasePos.set(0, 2.05, -6.2).applyQuaternion(_specChaseYawQ).add(obj.position);
+  _specChaseTarget.set(0, 0.35, 2.8).applyQuaternion(_specChaseYawQ).add(obj.position);
   const st = specCamChase.userData;
   const id = String(p.userId);
   if(!st.target) st.target = new THREE.Vector3();
@@ -7015,7 +7161,7 @@ function specGateCamera(gateIndex, targetPilot, aspect){
 /* Картинка-в-картинке: FPV лидера дуэли поверх основного обзора пары. */
 function renderStudioPip(shot, racers){
   const W = innerWidth, H = innerHeight;
-  if(!specStudioPipVisible(W, H) || !shot || shot.kind !== 'battle') return;
+  if(!specStudioPipVisible(W, H) || !shot || (shot.kind !== 'battle' && shot.kind !== 'gate')) return;
   const p = specStudioPipPilot(shot, racers);
   if(!p || !p.obj) return;
   if(!specApplyCamera(specCamPip, p)) return;
@@ -7037,6 +7183,11 @@ function renderDirector(dt){
   const W = innerWidth, H = innerHeight;
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, W, H);
+  /* Свободная камера оператора (V): рендер с ручной камеры, студия ждёт. */
+  if(specFreecam.on){ renderFreecam(dt); return; }
+  /* Мгновенный повтор −10 с: подменяем позы на записанные из кольцевого
+     буфера (чисто клиентски), камеры/планы работают по этим позам. */
+  specInstantApply();
   const racers = specRacers();
   const shot = specStudioEffectiveShot();
   let fpvPilot = null;
@@ -7080,6 +7231,13 @@ function renderDirector(dt){
     if(specViewMode === 'leaders'){
       const g = specLeaderGroup(racers);
       group = g.length ? g : racers;
+    } else if(/^gate:\d+$/.test(String(specViewMode))){
+      const gi = Number(String(specViewMode).slice(5)) || 0;
+      const rows = netRaceSortRows();
+      const lead = rows.map(r => racers.find(p => String(p.userId) === String(r.id))).find(Boolean) || null;
+      const cam = specGateCamera(gi, lead, W / H);
+      if(cam){ gateShot = { kind: 'gate', gateIndex: gi, pilotId: lead ? String(lead.userId) : '' }; gateCam = cam; }
+      else group = racers;
     } else {
       const selected = (specViewMode !== 'overview')
         ? racers.find(p => String(p.userId) === String(specViewMode))
@@ -7107,10 +7265,148 @@ function renderDirector(dt){
   }
   if(gateShot && gateCam){
     renderer.render(scene, gateCam);
+    if(shot && shot.kind === 'gate') renderStudioPip(shot, racers);
     return;
   }
   renderer.render(scene, specOverviewCamera(group && group.length ? group : racers, W / H, dt));
-  if(shot && shot.kind === 'battle') renderStudioPip(shot, racers);
+  if(shot && (shot.kind === 'battle' || shot.kind === 'gate')) renderStudioPip(shot, racers);
+}
+
+/* ---------- свободная камера оператора и мгновенный повтор ---------- */
+function specFreecamToggle(){
+  if(!specStudioSupported()) return;
+  const on = !specFreecam.on;
+  specFreecam.on = on;
+  if(on){
+    specCamFree.position.copy(camera.position);
+    const dir = new THREE.Vector3();
+    camera.getWorldDirection(dir);
+    specFreecam.yaw = Math.atan2(-dir.x, -dir.z);
+    specFreecam.pitch = Math.asin(Math.max(-1, Math.min(1, dir.y)));
+    specFreecam.fov = 70;
+    specFreecamDrag = null;
+    studioManualView(specStudio, '__freecam', performance.now(), false);
+  } else {
+    studioClearOverride(specStudio);
+    specFreecamDrag = null;
+  }
+  specStudioHudKey = '';
+  specLastHud = 0;
+  specHudUpdate(performance.now());
+}
+function renderFreecam(dt){
+  const step = (dt > 0 && dt < 0.25) ? dt : (1 / 60);
+  const speed = ((keys['ShiftLeft'] || keys['ShiftRight']) ? 30 : 11) * step;
+  const f = (keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0);
+  const s = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0);
+  const v = (keys['KeyE'] ? 1 : 0) - (keys['KeyQ'] ? 1 : 0);
+  const cy = Math.cos(specFreecam.yaw), sy = Math.sin(specFreecam.yaw);
+  const cp = Math.cos(specFreecam.pitch), sp = Math.sin(specFreecam.pitch);
+  specCamFree.position.x += (-sy * f + cy * s) * speed;
+  specCamFree.position.z += (-cy * f - sy * s) * speed;
+  specCamFree.position.y += (sp * f + v) * speed;
+  const gy = groundHeightAt(specCamFree.position.x, specCamFree.position.z);
+  if(specCamFree.position.y < gy + 0.5) specCamFree.position.y = gy + 0.5;
+  specCamFree.rotation.order = 'YXZ';
+  specCamFree.rotation.set(specFreecam.pitch, specFreecam.yaw, 0);
+  specCamFree.fov = specFreecam.fov;
+  specCamFree.aspect = innerWidth / Math.max(1, innerHeight);
+  specCamFree.updateProjectionMatrix();
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, innerWidth, innerHeight);
+  renderer.render(scene, specCamFree);
+}
+addEventListener('pointerdown', (e) => {
+  if(!specFreecam.on) return;
+  if(e.target && e.target.closest && e.target.closest('#specHud, #studioOverlay, #hud, #legend')) return;
+  specFreecamDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+});
+addEventListener('pointermove', (e) => {
+  if(!specFreecam.on || !specFreecamDrag || e.pointerId !== specFreecamDrag.id) return;
+  const dx = e.clientX - specFreecamDrag.x;
+  const dy = e.clientY - specFreecamDrag.y;
+  specFreecamDrag.x = e.clientX;
+  specFreecamDrag.y = e.clientY;
+  specFreecam.yaw -= dx * 0.0032;
+  specFreecam.pitch = Math.max(-1.35, Math.min(1.35, specFreecam.pitch - dy * 0.0032));
+});
+addEventListener('pointerup', (e) => {
+  if(specFreecamDrag && e.pointerId === specFreecamDrag.id) specFreecamDrag = null;
+});
+addEventListener('wheel', (e) => {
+  if(!specFreecam.on) return;
+  if(e.target && e.target.closest && e.target.closest('#specHud, #studioOverlay, #hud, #legend')) return;
+  specFreecam.fov = Math.max(30, Math.min(100, specFreecam.fov + Math.sign(e.deltaY) * 4));
+}, { passive: true });
+
+function specRingRecord(p, now){
+  if(!p || !p.obj) return;
+  const key = String(p.userId);
+  let ring = specRing.get(key);
+  if(!ring){ ring = []; specRing.set(key, ring); }
+  const pos = p.obj.position, q = p.obj.quaternion;
+  ring.push([
+    now,
+    Math.round(pos.x * 100) / 100, Math.round(pos.y * 100) / 100, Math.round(pos.z * 100) / 100,
+    Math.round(q.x * 1000) / 1000, Math.round(q.y * 1000) / 1000,
+    Math.round(q.z * 1000) / 1000, Math.round(q.w * 1000) / 1000,
+  ]);
+  while(ring.length && ring[0][0] < now - SPEC_INSTANT_MS - 500) ring.shift();
+  if(ring.length > 2000) ring.splice(0, ring.length - 2000);
+}
+function specInstantRestore(){
+  if(specInstant.savedVis){
+    for(const p of specRacers()){
+      const was = specInstant.savedVis.get(String(p.userId));
+      if(p.obj && was != null) p.obj.visible = was;
+    }
+  }
+  specInstant.snaps = null;
+  specInstant.savedVis = null;
+}
+function specInstantToggle(){
+  if(!specStudioSupported()) return;
+  if(specInstant.active){
+    specInstant.active = false;
+    specInstantRestore();
+    specLastHud = 0;
+    return;
+  }
+  const nowMs = performance.now();
+  const snaps = new Map();
+  for(const p of specRacers()){
+    const ring = specRing.get(String(p.userId));
+    if(ring && ring.length >= 2) snaps.set(String(p.userId), ring.slice());
+  }
+  if(!snaps.size) return;
+  specInstant.active = true;
+  specInstant.fromMs = Math.max(0, nowMs - SPEC_INSTANT_MS);
+  specInstant.toMs = nowMs;
+  specInstant.startWall = nowMs;
+  specInstant.snaps = snaps;
+  specInstant.savedVis = new Map();
+  for(const p of specRacers()) specInstant.savedVis.set(String(p.userId), !!(p.obj && p.obj.visible));
+  specLastHud = 0;
+}
+function specInstantApply(){
+  if(!specInstant.active) return;
+  const wall = performance.now();
+  const tPlay = specInstant.fromMs + (wall - specInstant.startWall);
+  if(tPlay >= specInstant.toMs){
+    specInstant.active = false;
+    specInstantRestore();
+    specLastHud = 0;
+    return;
+  }
+  for(const p of specRacers()){
+    const snap = specInstant.snaps && specInstant.snaps.get(String(p.userId));
+    if(!snap || !p.obj) continue;
+    const pose = sampleAt(snap, tPlay, 900);
+    if(!pose){ p.obj.visible = false; continue; }
+    p.obj.visible = true;
+    p.obj.position.set(pose.x, pose.y, pose.z);
+    p.obj.quaternion.set(pose.qx, pose.qy, pose.qz, pose.qw);
+  }
 }
 
 function specHudBuild(){
@@ -7151,7 +7447,12 @@ function specHudBuild(){
     '</div>' +
     '<div class="studio-overlay" id="studioOverlay">' +
       '<div class="studio-context" id="studioContext"></div>' +
+      '<div class="studio-feed-tools">' +
+        '<button type="button" class="spec-btn" id="studioFeedBtn" title="Фильтр ленты событий: все / только крупные">Лента: все</button>' +
+        '<button type="button" class="spec-btn" id="studioSoundBtn" title="Звуковые сигналы событий (по клику включаются)">🔇 Звук</button>' +
+      '</div>' +
       '<div class="studio-feed" id="studioFeed"></div>' +
+      '<div class="studio-ticker" id="studioTicker" hidden></div>' +
       '<div class="studio-card" id="studioCard">' +
         '<div class="studio-card-head">' +
           '<span class="studio-card-tag" id="studioTag">СТУДИЯ</span>' +
@@ -7165,6 +7466,13 @@ function specHudBuild(){
     '</div>';
   specMapCanvas = document.getElementById('specMap');
   specMapCtx = specMapCanvas ? specMapCanvas.getContext('2d') : null;
+  if(specMapCanvas) specMapCanvas.addEventListener('click', (e) => {
+    const rect = specMapCanvas.getBoundingClientRect();
+    if(!rect.width || !rect.height) return;
+    const x = (e.clientX - rect.left) * (SPEC_MAP_PX / rect.width);
+    const y = (e.clientY - rect.top) * (SPEC_MAP_PX / rect.height);
+    specMapClickAt(x, y);
+  });
   specMapLegendKey = '';
   specViewKey = '';
   const menu = document.getElementById('specMenuBtn');
@@ -7174,6 +7482,19 @@ function specHudBuild(){
   });
   const layoutBtn = document.getElementById('specLayoutBtn');
   if(layoutBtn) layoutBtn.addEventListener('click', specStudioCycleLayout);
+  const feedBtn = document.getElementById('studioFeedBtn');
+  if(feedBtn) feedBtn.addEventListener('click', ()=>{
+    specFeedMajorOnly = !specFeedMajorOnly;
+    feedBtn.textContent = specFeedMajorOnly ? 'Лента: крупные' : 'Лента: все';
+    specStudioHudKey = '';
+    specLastHud = 0;
+  });
+  const soundBtn = document.getElementById('studioSoundBtn');
+  if(soundBtn) soundBtn.addEventListener('click', ()=>{
+    specSoundOn = !specSoundOn;
+    soundBtn.textContent = specSoundOn ? '🔊 Звук' : '🔇 Звук';
+    if(specSoundOn) specSoundBeep('lead');
+  });
   const leave = document.getElementById('specLeaveBtn');
   if(leave) leave.addEventListener('click', ()=>{
     if(COMP_ADMIN_PAGE) compCloseRequest();
@@ -7253,13 +7574,28 @@ function specStudioTick(now, racers, rows, total){
     ? Math.max(0, (performance.now() - netRace.startedAt) / 1000) : 0;
   const running = !!(netRace.active && netRace.phase === 'running');
   let phase = 'waiting';
-  if(netRace.phase === 'countdown') phase = 'countdown';
+  if(netRace.phase === 'prep') phase = 'prep';
+  else if(netRace.phase === 'countdown') phase = 'countdown';
   else if(netRace.phase === 'running') phase = 'running';
   else if(netRace.phase === 'done') phase = 'done';
-  const pilots = racers.map((p) => {
+  /* В соревновании к живым бортам добавляем строки учеников без объекта
+     (обрыв связи): они остаются в таблице/планах как «нет связи» (REP-01). */
+  const pilotList = racers.slice();
+  if(netIsComp()){
+    for(const [rid, rr] of netRace.results.entries()){
+      if(!rr) continue;
+      if(!pilotList.some(p => String(p.userId) === String(rid))){
+        pilotList.push({
+          userId: Number(rid), name: rr.name || 'Гонщик', obj: null,
+          targetPos: null, targetQuat: null, specSpeed: 0, specAlt: 0,
+        });
+      }
+    }
+  }
+  const pilots = pilotList.map((p) => {
     const id = String(p.userId);
-    const r = netRace.results.get(p.userId);
-    const pos = p.obj ? p.obj.position : p.targetPos;
+    const r = netRace.results.get(Number(p.userId)) || netRace.results.get(p.userId);
+    const pos = p.obj ? p.obj.position : (p.targetPos || null);
     return {
       id,
       name: p.name || 'Гонщик',
@@ -7267,6 +7603,7 @@ function specStudioTick(now, racers, rows, total){
       prog: r ? Number(r.prog) || 0 : 0,
       done: !!(r && r.done),
       failed: !!(r && r.failed),
+      disconnected: !!(r && r.disconnected),
       fin: r && r.fin != null ? Number(r.fin) : null,
       time: r ? Number(r.time) || 0 : 0,
       x: pos ? pos.x : null,
@@ -7276,6 +7613,36 @@ function specStudioTick(now, racers, rows, total){
       alt: Number(p.specAlt) || 0,
     };
   });
+  /* В фазе завершённого заезда места/статусы — из серверного heat.results
+     (истина сервера, а не локальная сортировка строк). */
+  if(!running && netIsComp() && netRoom.comp
+     && (netRoom.comp.phase === 'heat_done' || netRoom.comp.phase === 'finished')){
+    const srvHeat = netRoom.comp.lastHeat || netRoom.comp.currentHeat || null;
+    if(srvHeat && Array.isArray(srvHeat.results) && srvHeat.results.length){
+      const nameById = new Map((netRoom.comp.students || []).map(s => [Number(s.id), s.name]));
+      const srvRows = srvHeat.results.slice()
+        .sort((a, b) => (Number(a.place) || 99) - (Number(b.place) || 99));
+      const used = new Set();
+      const serverPilots = srvRows.map((r) => {
+        const name = nameById.get(Number(r.sid)) || ('Ученик ' + r.sid);
+        const peer = pilots.find(p => !used.has(p.id) && p.name === name);
+        if(peer) used.add(peer.id);
+        const base = peer || { id: 'sid:' + r.sid, name, x: null, y: null, z: null, speed: 0, alt: 0 };
+        return Object.assign({}, base, {
+          name,
+          place: Number(r.place) || 0,
+          prog: Number(r.prog) || 0,
+          done: !!r.done,
+          failed: !!r.failed,
+          disconnected: false,
+          fin: r.fin != null ? Number(r.fin) : null,
+          time: Number(r.time) || 0,
+        });
+      });
+      pilots.length = 0;
+      for(const sp of serverPilots) pilots.push(sp);
+    }
+  }
   const res = studioStep(specStudio, {
     running, phase, totalGates: total, clockMs: clock * 1000, pilots,
   }, now);
@@ -7296,6 +7663,8 @@ function specStudioPilotRowHtml(p, racers, rows, total){
       state = 'финиш' + (r.fin != null ? ' · ' + Number(r.fin).toFixed(1) + ' с' : '');
     } else if(r.failed){
       state = 'сход';
+    } else if(r.disconnected){
+      state = 'нет связи';
     }
   } else {
     state = 'на старте';
@@ -7305,7 +7674,10 @@ function specStudioPilotRowHtml(p, racers, rows, total){
   const gap = specPilotGapText(p, racers, rows);
   const speed = (Number(p.specSpeed) || 0).toFixed(1);
   const alt = (Number(p.specAlt) || 0).toFixed(1);
-  return '<div class="studio-p">' +
+  const ct = Number(p.camTilt) || 0;
+  const camTag = Math.abs(ct) > 0.005
+    ? ' · КАМ ' + (ct > 0 ? '+' : '') + Math.round(ct * 180 / Math.PI) + '°' : '';
+  return '<div class="studio-p' + (r && r.disconnected && !r.done && !r.failed ? ' lost' : '') + '">' +
     '<span class="st-num dot' + ((ri % SPEC_COLORS.length) + 1) + '">' + (ri + 1) + '</span>' +
     '<div class="studio-p-main">' +
       '<div class="studio-p-top"><b>' + escapeHtml(p.name || 'Гонщик') + '</b>' +
@@ -7313,9 +7685,35 @@ function specStudioPilotRowHtml(p, racers, rows, total){
         '<span class="studio-p-place">' + place + ' · ' + state + '</span></div>' +
       '<div class="studio-p-meta">Ворота ' + prog + '/' + total +
         ' · до финиша ' + left + ' вор. · Отст. ' + escapeHtml(gap) + '</div>' +
-      '<div class="studio-p-meta">' + speed + ' м/с · высота ' + alt + ' м</div>' +
+      '<div class="studio-p-meta">' + speed + ' м/с · высота ' + alt + ' м' + camTag + '</div>' +
     '</div>' +
   '</div>';
+}
+function specCompTournamentParts(comp){
+  const parts = [];
+  const rounds = Array.isArray(comp.rounds) ? comp.rounds : [];
+  const ids = [];
+  for(const rd of rounds){
+    for(const h of (rd && rd.heats) || []) ids.push(h && h.id);
+  }
+  const heat = comp.activeHeat || comp.currentHeat || null;
+  const total = ids.length;
+  if(total > 0){
+    const idx = heat ? ids.indexOf(heat.id) : -1;
+    if(idx >= 0) parts.push('Заезд ' + (idx + 1) + ' из ' + total);
+    else if(!comp.startedOnce) parts.push('Заездов: ' + total);
+  }
+  const st = Array.isArray(comp.standings) ? comp.standings : [];
+  const leader = st.find(r => r && Number(r.place) === 1) || st[0];
+  if(leader && comp.startedOnce) parts.push('лидер турнира: ' + (leader.name || '—'));
+  const next = comp.nextHeat;
+  if(next && next.status === 'pending' && next.assignments){
+    const stations = Object.values(next.assignments).filter(Boolean);
+    if(stations.length){
+      parts.push('следующий: ' + stations.slice(0, 3).join(', ') + (stations.length > 3 ? '…' : ''));
+    }
+  }
+  return parts;
 }
 function specStudioContextText(){
   const comp = netRoom.comp;
@@ -7326,6 +7724,7 @@ function specStudioContextText(){
     if(heat && heat.label) parts.push(heat.label);
     const trackId = (heat && heat.track) || comp.track || '';
     if(trackId) parts.push(compTrackName(trackId));
+    for(const part of specCompTournamentParts(comp)) parts.push(part);
     return parts.join(' · ');
   }
   if(netIsDirector()){
@@ -7334,6 +7733,84 @@ function specStudioContextText(){
     return 'ГОНКА С НАБЛЮДАТЕЛЕМ' + (raceId ? ' · ' + netRaceName(raceId) : '');
   }
   return '';
+}
+/* ── Лента событий режиссёра: фильтр «крупные», звуковые cue и внешний хук ── */
+const SPEC_MAJOR_EVENTS = ['finish', 'lead', 'overtake', 'fail', 'dropout', 'rejoin'];
+let specFeedMajorOnly = false;
+let specSoundOn = false;
+let specAudioCtx = null;
+let specStudioLastShotKey = '';
+let specStudioLastEventSig = '';
+let specStudioLastEventId = 0;
+function specSoundBeep(kind){
+  if(!specSoundOn) return;
+  try{
+    specAudioCtx = specAudioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const ctx = specAudioCtx;
+    if(ctx.state === 'suspended'){ const p = ctx.resume(); if(p && p.catch) p.catch(()=>{}); }
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = kind === 'finish' ? 880
+      : (kind === 'lead' || kind === 'overtake' ? 660
+        : (kind === 'fail' || kind === 'dropout' ? 220 : 520));
+    gain.gain.value = 0.05;
+    osc.connect(gain); gain.connect(ctx.destination);
+    const t0 = ctx.currentTime;
+    osc.start(t0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+    osc.stop(t0 + 0.18);
+  }catch(_){}
+}
+/* Тикер топ-3 в раскладке «эфир» на завершённом заезде/финале турнира. */
+function specCompTickerHtml(){
+  if(!netIsComp() || !netRoom.comp) return '';
+  if(specStudioLayout !== 'clean' && !BROADCAST_MODE) return '';
+  const comp = netRoom.comp;
+  if(comp.phase !== 'heat_done' && comp.phase !== 'finished') return '';
+  const st = Array.isArray(comp.standings) ? comp.standings.slice() : [];
+  if(!st.length) return '';
+  return '<div class="studio-tick-title">' + (comp.phase === 'finished' ? 'ИТОГ ТУРНИРА' : 'ПОЛОЖЕНИЕ') + '</div>' +
+    st.sort((a, b) => (Number(a.place) || 99) - (Number(b.place) || 99)).slice(0, 3).map(r =>
+      '<span class="studio-tick-row"><b>' + escapeHtml(compPlaceText(r.place)) + '</b> ' +
+      escapeHtml(r.name || 'Ученик') + (r.note ? ' <em>' + escapeHtml(r.note) + '</em>' : '') + '</span>').join('');
+}
+/* Уведомление внешних оверлеев (OBS/титры): CustomEvent 'fly-studio' при
+   смене плана; звуковой cue — только на новые события после первого снимка. */
+function specStudioEventHook(studio, evsAll){
+  const shot = studio && studio.shot;
+  const shotKey = shot ? String(shot.key || '') + '|' + String(shot.reason || '') + '|' + (studio && studio.manual ? 1 : 0) + '|' + (studio && studio.locked ? 1 : 0) : '';
+  if(shotKey !== specStudioLastShotKey){
+    specStudioLastShotKey = shotKey;
+    if(shot){
+      try{
+        const detailShot = {
+          key: String(shot.key || ''), kind: String(shot.kind || ''),
+          ids: (shot.ids || []).map(String), pilotId: String(shot.pilotId || ''),
+          label: String(shot.label || ''), reason: String(shot.reason || ''),
+        };
+        if(shot.gateIndex != null) detailShot.gateIndex = Number(shot.gateIndex);
+        dispatchEvent(new CustomEvent('fly-studio', { detail: {
+          shot: detailShot,
+          manual: !!(studio && studio.manual),
+          locked: !!(studio && studio.locked),
+          events: ((studio && studio.events) || []).slice(-4).map(ev => ({
+            id: ev.id, kind: ev.kind, text: ev.text, clockMs: ev.clockMs,
+          })),
+        } }));
+      }catch(_){}
+    }
+  }
+  const maxId = evsAll.reduce((m, ev) => Math.max(m, Number(ev.id) || 0), 0);
+  if(maxId !== specStudioLastEventId){
+    const prevId = specStudioLastEventId;
+    specStudioLastEventId = maxId;
+    if(prevId > 0 && maxId > prevId){
+      for(const ev of evsAll){
+        if((Number(ev.id) || 0) > prevId) specSoundBeep(String(ev.kind || ''));
+      }
+    }
+  }
 }
 function specStudioHudUpdate(studio, racers, rows, total, now){
   const tagEl = document.getElementById('studioTag');
@@ -7362,7 +7839,7 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
   let bodyHtml = '';
   if(focusIds.length && shot.kind !== 'overview'){
     const limit = shot.kind === 'battle' ? 2 : (shot.kind === 'leaders' ? 4 : 1);
-    const list = focusIds.map(id => specPilotById(racers, id)).filter(Boolean).slice(0, limit);
+    const list = focusIds.map(id => specPilotOrResult(racers, id)).filter(Boolean).slice(0, limit);
     bodyHtml = list.map(p => specStudioPilotRowHtml(p, racers, rows, total)).join('');
     if(shot.kind === 'battle' && list.length >= 2){
       const rA = netRace.results.get(list[0].userId);
@@ -7375,12 +7852,12 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
     }
   } else {
     const doneCount = racers.filter(p => {
-      const r = netRace.results.get(p.userId);
+      const r = netRace.results.get(Number(p.userId));
       return !!(r && r.done);
     }).length;
     const runningCount = racers.filter(p => {
-      const r = netRace.results.get(p.userId);
-      return !!(r && !r.done && !r.failed);
+      const r = netRace.results.get(Number(p.userId));
+      return !!(r && !r.done && !r.failed && !r.disconnected);
     }).length;
     const leadRow = rows[0] || null;
     const leadP = leadRow ? specPilotById(racers, leadRow.id) : null;
@@ -7401,8 +7878,10 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
         (racers.length > 6 ? ' и ещё ' + (racers.length - 6) : '') + '</div>';
     }
   }
-  const evs = ((studio && studio.events) || [])
-    .filter(ev => ev && ev.expiresAt > now)
+  const evsAll = ((studio && studio.events) || [])
+    .filter(ev => ev && ev.expiresAt > now);
+  const evs = evsAll
+    .filter(ev => !specFeedMajorOnly || SPEC_MAJOR_EVENTS.indexOf(String(ev.kind || '')) >= 0)
     .slice(-3)
     .reverse();
   const feedHtml = evs.map(ev => {
@@ -7413,19 +7892,29 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
       '<span>' + escapeHtml(ev.text || '') + '</span>' +
     '</div>';
   }).join('');
-  const key = [tagText, titleText, bodyHtml, feedHtml, contextText, pipShown ? pipLabel : ''].join('\u0001');
+  const tickerHtml = specCompTickerHtml();
+  const pipTitle = shot.kind === 'gate' ? 'FPV · ЛИДЕР' : 'FPV · ПРЕДСЛЕДОВАТЕЛЬ';
+  specStudioEventHook(studio, evsAll);
+  const key = [tagText, titleText, bodyHtml, feedHtml, contextText, pipShown ? pipLabel : '', pipShown ? pipTitle : '', tickerHtml].join('\u0001');
   if(key === specStudioHudKey) return;
   specStudioHudKey = key;
   tagEl.textContent = tagText;
   titleEl.textContent = titleText;
   bodyEl.innerHTML = bodyHtml;
   feedEl.innerHTML = feedHtml;
+  const tickEl = document.getElementById('studioTicker');
+  if(tickEl){
+    if(tickerHtml){ tickEl.innerHTML = tickerHtml; tickEl.hidden = false; }
+    else { tickEl.innerHTML = ''; tickEl.hidden = true; }
+  }
   if(ctxEl){
     ctxEl.textContent = contextText;
     ctxEl.style.display = contextText ? '' : 'none';
   }
   if(pipEl){
     pipEl.classList.toggle('show', pipShown);
+    const pipSpan = pipEl.querySelector('span');
+    if(pipSpan) pipSpan.textContent = pipTitle;
     if(pipNameEl) pipNameEl.textContent = pipLabel;
   }
 }
@@ -7464,6 +7953,8 @@ function specHudUpdate(now){
   } else if(director && specViewMode === 'leaders'){
     badgeText += ' · ЛИДЕРЫ';
   }
+  if(specFreecam.on) badgeText += ' · ОПЕРАТОР';
+  if(specInstant.active) badgeText += ' · ⟲ ПОВТОР −10 с';
   badgeText += (observer ? ' · ТОЛЬКО ПРОСМОТР' : '');
   if(badge) badge.textContent = badgeText;
   const leaveBtn = document.getElementById('specLeaveBtn');
@@ -7483,7 +7974,9 @@ function specHudUpdate(now){
   const finishEl = document.getElementById('specFinish');
   const lv = LEVELS[currentLevelIndex] || {};
   if(trackEl) trackEl.textContent = lv.name || '';
-  const clock = netRace.startedAt ? (performance.now() - netRace.startedAt) / 1000 : 0;
+  const clock = netRace.startedAt
+    ? (performance.now() - netRace.startedAt) / 1000
+    : (netRace.phase === 'done' ? Math.max(0, Number(netRace.doneClock) || 0) : 0);
   if(clockEl) clockEl.textContent = clock.toFixed(1) + ' с';
   if(finishEl){
     const fin = rows.filter(r => r.done).length;
@@ -7856,12 +8349,16 @@ function compAssignGrid(c, heat, opts){
 }
 function compResultsHtml(c, heat){
   if(!heat || !heat.results || !heat.results.length) return '<p class="cp-muted">Результатов пока нет.</p>';
+  const replay = heat.replayId
+    ? '<div class="cp-replay-link"><a class="cp-linkbtn" href="/?replay=' + encodeURIComponent(String(heat.replayId)) +
+      '" target="_blank" rel="noopener">▶ 3D-повтор заезда</a></div>'
+    : '';
   return '<div class="cp-results">' + heat.results.map(r =>
     '<div class="cp-res-row' + (r.failed ? ' fail' : '') + '">' +
       '<b>' + compPlaceText(r.place) + '</b>' +
       '<span>' + escapeHtml(compStudentNameById(c, r.sid)) + '</span>' +
       '<em>' + (r.failed ? 'сход' : (r.fin != null ? Number(r.fin).toFixed(2) + ' с' : '—')) + '</em>' +
-    '</div>').join('') + '</div>';
+    '</div>').join('') + '</div>' + replay;
 }
 function compBracketHtml(c){
   if(!c || !c.rounds) return '';
@@ -7964,6 +8461,8 @@ function compAdminRender(c, self){
     c.nextHeat && c.nextHeat.id, c.nextHeat && c.nextHeat.track,
     c.nextHeat && (c.nextHeat.participants || []).join(','),
     c.lastHeat && c.lastHeat.id, c.lastHeat && c.lastHeat.track,
+    c.lastHeat && c.lastHeat.replayId,
+    c.currentHeat && c.currentHeat.replayId, c.activeHeat && c.activeHeat.replayId,
     (c.students || []).map(s => s.id + ':' + s.name + ':' + (s.className || '')).join(','),
     c.rated ? 1 : 0,
     c.standings && c.standings.map(r => r.place + ':' + r.sid + ':' + (r.note || '') + ':' + (r.fin == null ? '' : r.fin)).join(','),
@@ -8429,6 +8928,7 @@ function compOnState(m){
     netRoom.compLocalDone = false;
     netRoom.compActive = false;
     netRoom.compBlocked = true;
+    compRestoreDrone();
   } else if (Number(c.id) !== netRoom.compId){
     netRoom.compId = Number(c.id) || 0;
     netRoom.compToken = '';
@@ -8463,6 +8963,7 @@ function compAdminOnState(c, self){
   if(!netRoom.compToken || (c.activeHeat && c.activeHeat.startToken && c.activeHeat.startToken !== netRoom.compToken)){
     netRoom.compToken = c.activeHeat ? c.activeHeat.startToken : '';
     netRace.results.clear();
+    netRace.compSidMap = new Map();
     netRace.ready.clear();
     netRace.selfFailed = false;
     netRace.spectatorResultShown = true;
@@ -8477,6 +8978,7 @@ function compAdminOnState(c, self){
     netRace.active = true;
     netRace.phase = 'countdown';
     netRace.spectatorResultShown = true;
+    netRace.doneClock = 0;
     /* Дедлайн абсолютный (часы релея), чтобы отсчёт на доске не откатывался
        к «15 с» на каждом снимке и совпадал со станциями. */
     const deadline = compStartDeadline(c);
@@ -8497,8 +8999,21 @@ function compAdminOnState(c, self){
     const elapsed = compServerElapsed(c);
     if(!netRace.startedAt) netRace.startedAt = compLocalStart(c, elapsed);
     if(countdownEl) countdownEl.classList.remove('show', 'pick', 'wait');
+  } else if(c.phase === 'prep'){
+    /* Подготовка следующего заезда (STU-03): это не «заезд завершён» —
+       студия показывает «Ожидание заезда», часы не убегают. */
+    netRace.active = false;
+    netRace.phase = 'prep';
+    netRace.startedAt = 0;
+    netRace.doneClock = 0;
+    if(countdownEl) countdownEl.classList.remove('show', 'pick', 'wait');
   } else {
+    if(netRace.phase === 'running' && netRace.startedAt){
+      netRace.doneClock = Math.max(0, (performance.now() - netRace.startedAt) / 1000);
+    }
+    netRace.active = false;
     netRace.phase = 'done';
+    netRace.startedAt = 0;
     if(countdownEl) countdownEl.classList.remove('show', 'pick', 'wait');
   }
   compAdminRender(c, self);
@@ -8506,6 +9021,7 @@ function compAdminOnState(c, self){
 function compHandleClosed(message){
   const wasAdmin = COMP_ADMIN_PAGE;
   stopNet(true);
+  compRestoreDrone();
   netSetStatus('○ ' + (message || 'Соревнование закрыто'), false);
   if(wasAdmin){
     compNotice = message || 'Соревнование закрыто';
@@ -15534,6 +16050,9 @@ function maybeReportLevelValidation(){
   /* Дымовой прогон старта соревнования без реальной комнаты/WS. */
   window.flyDebugCompBegin = compBeginHeat;
   window.flyDebugRace = netRace;
+  window.flyDebugCfg = () => ({
+    model: cfg.model | 0, motor: cfg.motor | 0, prop: cfg.prop | 0, battery: cfg.battery | 0,
+  });
   window.flyDebugNet = {
     connect: () => { if(NET_RELAY) relayConnect(); },
     create: netCreate,
@@ -16738,6 +17257,7 @@ function animate(){
   }
   if(netSpectator){
     specHudUpdate(performance.now());
+    if(specInstant.active) specInstantApply();
     if(netRoom.info && (netRoom.info.started || netIsDirector())){
       renderSpectator(dt);
     } else {
@@ -16835,53 +17355,19 @@ function replayLeaderOrder(){
    ближайшие к нему — с тем же гистерезисом состава, что у наблюдателя. */
 function replayLeaderGroup(pilots){
   const byId = new Map(pilots.map(p => [String(p.id), p]));
+  const visiblePilots = pilots.filter(p => p && p.obj && p.obj.visible);
+  if(!visiblePilots.length){ replayState.leadIds = []; return []; }
+  /* Первый видимый в порядке результатов (запись), затем остальные видимые. */
   let leader = null;
   for(const id of replayState.leaderOrder){
     const p = byId.get(String(id));
     if(p && p.obj && p.obj.visible){ leader = p; break; }
   }
-  if(!leader){
-    for(const p of pilots){
-      if(p && p.obj && p.obj.visible){ leader = p; break; }
-    }
-  }
-  if(!leader){ replayState.leadIds = []; return []; }
-  const lp = leader.obj.position;
-  const leaderId = String(leader.id);
-
-  const held = [];
-  const heldIds = new Set([leaderId]);
-  for(const id of replayState.leadIds){
-    if(id === leaderId || held.length >= SPEC_LEADER_MAX - 1) continue;
-    const p = byId.get(id);
-    if(!p || !p.obj || !p.obj.visible) continue;
-    const d = p.obj.position.distanceTo(lp);
-    if(d > SPEC_LEADER_KEEP) continue;
-    held.push({ p, d });
-    heldIds.add(id);
-  }
-
-  const near = [];
-  for(const p of pilots){
-    if(!p || !p.obj || !p.obj.visible) continue;
-    const id = String(p.id);
-    if(id === leaderId || heldIds.has(id)) continue;
-    const d = p.obj.position.distanceTo(lp);
-    if(d <= SPEC_LEADER_RADIUS) near.push({ p, d });
-  }
-  near.sort((a, b) => a.d - b.d);
-  for(const cand of near){
-    if(held.length < SPEC_LEADER_MAX - 1){ held.push(cand); continue; }
-    let wi = -1, wd = -1;
-    for(let i = 0; i < held.length; i++){
-      if(held[i].d > wd){ wd = held[i].d; wi = i; }
-    }
-    if(wi >= 0 && cand.d < wd - SPEC_LEADER_SWAP) held[wi] = cand;
-  }
-
-  const group = [leader, ...held.map(h => h.p)];
-  replayState.leadIds = group.map(p => String(p.id));
-  return group;
+  if(!leader) leader = visiblePilots[0];
+  const ordered = [leader, ...visiblePilots.filter(p => p !== leader)];
+  const res = leaderGroupForPilots(ordered, replayState.leadIds);
+  replayState.leadIds = res.nextPrev;
+  return res.ids.map(id => res.byId.get(id)).filter(Boolean);
 }
 function replayHudLoading(){
   const hud = document.getElementById('replayHud');
@@ -17029,10 +17515,14 @@ function replayRenderHud(data){
             '<option value="2">2×</option>' +
           '</select>' +
           '<span class="rp-time" id="rpTime">0.0 с / ' + escapeHtml(replayFmtTime(replayState.durationMs)) + '</span>' +
+          '<button type="button" class="rp-jump" id="rpJumpFin" title="Перейти к первому финишу">⏱ К финишу</button>' +
           '<span class="rp-hint">Пробел — пауза · ←/→ — 5 с</span>' +
         '</div>' +
-        '<input type="range" class="rp-seek" id="rpSeek" min="0" max="' + maxMs +
-          '" step="10" value="0" aria-label="Перемотка по заезду">' +
+        '<div class="rp-seek-wrap">' +
+          '<input type="range" class="rp-seek" id="rpSeek" min="0" max="' + maxMs +
+            '" step="10" value="0" aria-label="Перемотка по заезду">' +
+          '<div class="rp-marks" id="rpMarks" aria-hidden="true"></div>' +
+        '</div>' +
         '<div class="rp-views" id="rpViews">' + views.join('') + '</div>' +
       '</div>' +
       '<div class="rp-side">' +
@@ -17047,7 +17537,35 @@ function replayRenderHud(data){
     time: document.getElementById('rpTime'),
     seek: document.getElementById('rpSeek'),
     views: document.getElementById('rpViews'),
+    jump: document.getElementById('rpJumpFin'),
+    marks: document.getElementById('rpMarks'),
   };
+  /* Метки финишей на шкале перемотки: клик — переход к моменту финиша. */
+  if(replayState.els.marks){
+    const marksEl = replayState.els.marks;
+    marksEl.innerHTML = '';
+    const seenMs = new Set();
+    for(const r of results){
+      const sec = r && r.fin != null ? Number(r.fin) : NaN;
+      if(!Number.isFinite(sec) || sec <= 0) continue;
+      const ms = Math.max(0, Math.min(maxMs, Math.round(sec * 1000)));
+      if(seenMs.has(ms)) continue;
+      seenMs.add(ms);
+      const mark = document.createElement('i');
+      mark.className = 'rp-mark';
+      mark.style.left = (ms / maxMs * 100).toFixed(2) + '%';
+      mark.dataset.ms = String(ms);
+      mark.title = (r.name || 'Финиш') + ' · ' + sec.toFixed(2) + ' с';
+      marksEl.appendChild(mark);
+    }
+    marksEl.addEventListener('click', (e) => {
+      const el = e.target && e.target.closest ? e.target.closest('.rp-mark') : null;
+      if(!el) return;
+      replaySeekTo(Number(el.dataset.ms) || 0);
+      replayUpdatePlayState();
+    });
+  }
+  if(replayState.els.jump) replayState.els.jump.addEventListener('click', replayJumpToFinish);
   if(replayState.els.play) replayState.els.play.addEventListener('click', replayTogglePlay);
   if(replayState.els.speed){
     replayState.els.speed.addEventListener('change', () => {
@@ -17134,6 +17652,19 @@ function replaySeekTo(ms){
 function replaySeekBy(deltaMs){
   replaySeekTo(replayState.timeMs + deltaMs);
 }
+/* «⏱ К финишу»: переход к первому финишу заезда и воспроизведение. */
+function replayJumpToFinish(){
+  const results = Array.isArray(replayState.data && replayState.data.results) ? replayState.data.results : [];
+  let best = -1;
+  for(const r of results){
+    const sec = r && r.fin != null ? Number(r.fin) : NaN;
+    if(Number.isFinite(sec) && sec > 0 && (best < 0 || sec < best)) best = sec;
+  }
+  if(best < 0) return;
+  replaySeekTo(Math.max(0, best * 1000 - 400));
+  replayState.playing = true;
+  replayUpdatePlayState();
+}
 function replaySetView(raw){
   let view = 'overview';
   if(raw === 'leaders'){
@@ -17188,6 +17719,14 @@ function replayFrame(dt){
       replayUpdatePlayState();
     }
     replayUpdateClock();
+  }
+  /* Движущиеся препятствия и косметика трассы (RPL-02): тот же levelDyn,
+     что и в игре, но время — записанное время повтора. Прессы/затворы/брёвна/
+     пилы — детерминированные функции времени сцены, поэтому повтор совпадает
+     с реальным заездом; фоновый транспорт догоняет по dt. */
+  if(levelDyn && typeof levelDyn.update === 'function'){
+    const playDt = replayState.playing && !replayState.seeking ? stepDt * replayState.speed : 0;
+    levelDyn.update(playDt, replayState.timeMs / 1000);
   }
   replayApplyPoses(replayState.timeMs);
   const spinDt = replayState.playing && !replayState.seeking ? Math.min(0.1, stepDt) : 0;
@@ -17278,11 +17817,18 @@ function setReplayWarning(text, ms, code, persistent){
     replayWarningTimer = setTimeout(()=>{ el.hidden = true; replayWarningTimer = null; }, ms);
   }
 }
+function replaySizeText(bytes){
+  const n = Number(bytes) || 0;
+  if(n >= 1024 * 1024 * 1024) return (Math.round(n / (1024 * 1024 * 1024) * 10) / 10).toString().replace('.', ',') + ' ГБ';
+  if(n >= 1024 * 1024) return Math.max(1, Math.round(n / (1024 * 1024))) + ' МБ';
+  if(n >= 1024) return Math.max(1, Math.round(n / 1024)) + ' КБ';
+  return n > 0 ? n + ' Б' : '500 МБ';
+}
 function syncReplaySiteWarning(site){
   if(!site || !site.configured) return;
   const el = document.getElementById('replayWarning');
   if(site.online && site.full){
-    setReplayWarning('На сайте закончилось место для повторов (500 МБ) — новые заезды записываются только на локальном релее. Скачайте и удалите старые записи на сайте.', 0, 'replay_site_full', true);
+    setReplayWarning('На сайте закончилось место для повторов (' + replaySizeText(site.limitBytes) + ') — новые заезды записываются только на локальном релее. Скачайте и удалите старые записи на сайте.', 0, 'replay_site_full', true);
   } else if(site.online && site.near){
     setReplayWarning('На сайте осталось мало места для повторов — скачайте и удалите старые записи, иначе новые перестанут туда попадать.', 0, 'replay_site_near', true);
   } else if(!site.online && site.lastCheckAt > 0){

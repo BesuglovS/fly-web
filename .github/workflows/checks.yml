@@ -44,6 +44,7 @@ jobs:
           node --check tools/test-browser-smoke.mjs
           node --check tools/test-browser-lan-e2e.mjs
           node --check tools/test-browser-replay.mjs
+          node --check tools/test-browser-studio.mjs
 
       - name: Levels, encoding, gates
         run: |
@@ -92,6 +93,9 @@ jobs:
 
       - name: Browser replay (list + 3D replay mode)
         run: node tools/test-browser-replay.mjs
+
+      - name: Browser studio (director mode, layouts, features)
+        run: node tools/test-browser-studio.mjs
 
       - name: Relay tests
         working-directory: relay

@@ -352,6 +352,38 @@ try {
     return { badge: (badge && badge.textContent) || '' };
   }, 4000, 'return to auto');
 
+  /* Новые возможности режиссёра: фильтр ленты, звук, freecam, повтор −10 с. */
+  await evalJs('document.getElementById("studioFeedBtn").click()');
+  const feedFilter = await waitExpr(() => {
+    const b = document.getElementById('studioFeedBtn');
+    return b && b.textContent.includes('крупные') ? { text: b.textContent } : null;
+  }, 2000, 'feed filter');
+  await evalJs('document.getElementById("studioSoundBtn").click()');
+  const soundBtn = await waitExpr(() => {
+    const b = document.getElementById('studioSoundBtn');
+    return b && b.textContent.includes('🔊') ? { text: b.textContent } : null;
+  }, 2000, 'sound toggle');
+  await evalJs('document.querySelector("#specViews .studio-freecam").click()');
+  const freecam = await waitExpr(() => {
+    const b = document.querySelector('#specViews .studio-freecam');
+    const badge = document.getElementById('specBadge');
+    return b && b.classList.contains('on') && badge && badge.textContent.includes('ОПЕРАТОР')
+      ? { btn: b.textContent, badge: badge.textContent } : null;
+  }, 2500, 'freecam on');
+  await evalJs('document.querySelector("#specViews .studio-freecam").click()');
+  await waitExpr(() => {
+    const b = document.querySelector('#specViews .studio-freecam');
+    return b && !b.classList.contains('on') ? { ok: true } : null;
+  }, 2500, 'freecam off');
+  await evalJs('document.querySelector("#specViews .studio-instant").click()');
+  const instant = await waitExpr(() => {
+    const b = document.querySelector('#specViews .studio-instant');
+    const badge = document.getElementById('specBadge');
+    return b && b.classList.contains('on') && badge && badge.textContent.includes('ПОВТОР')
+      ? { badge: badge.textContent } : null;
+  }, 3000, 'instant replay');
+  await evalJs('document.querySelector("#specViews .studio-instant").click()');
+
   await evalJs('document.querySelector("#specViews .studio-toggle").click()');
   const off = await waitExpr(() => {
     const h = document.getElementById('specHud');
@@ -380,6 +412,7 @@ try {
     locked,
     backAuto,
     off,
+    features: { feedFilter, soundBtn, freecam, instant },
   }));
   console.log('OK: режим студии — план, события, раскладки, фиксация и возврат к авто');
 } catch (err) {

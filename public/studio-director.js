@@ -26,7 +26,12 @@ export const STUDIO_MAX_HOLD_MS = 12000;
 export const STUDIO_OVERRIDE_MS = 15000;
 export const STUDIO_EVENT_TTL_MS = 7000;
 export const STUDIO_FINISH_FOCUS_MS = 4500;
-export const STUDIO_EVENT_MAX = 4;
+export const STUDIO_EVENT_MAX = 8;
+export const STUDIO_PHOTO_FINISH_S = 0.5;
+export const STUDIO_PHOTO_WINDOW_MS = 4000;
+export const STUDIO_GATE_LOCK_DIST = 14;
+export const STUDIO_GATE_LOCK_MAX_MS = 1200;
+export const STUDIO_GATE_LOCK_MIN_SPEED = 5;
 export const STUDIO_BATTLE_GATES = 4;
 export const STUDIO_BATTLE_DIST = 55;
 export const STUDIO_BATTLE_KEEP_GATES = 6;
@@ -42,7 +47,7 @@ const STUDIO_SWITCH_MARGIN = 0.18;
 /* Приоритет события эфира (шкала из прототипа broadcast-lab): чем выше,
    тем крупнее событие для фильтра ленты, звука и будущих перехватов. */
 export const EVENT_PRIORITY = {
-  record: 10, finish: 9, fail: 7, lead: 6, overtake: 6,
+  record: 10, finish: 9, photo: 8, fail: 7, lead: 6, overtake: 6,
   dropout: 5, rejoin: 4, duel: 4, sector: 3, gate: 2, start: 3,
 };
 export const EVENT_MAJOR_MIN = 4;
@@ -67,6 +72,11 @@ export function createStudioState() {
     leadIds: [],
     placeMoves: new Map(),
     eventCooldown: new Map(),
+    pendingMoves: new Map(),
+    recentFinishes: [],
+    lastDataRev: null,
+    gateLockSince: 0,
+    nearGateAt: 0,
   };
 }
 
@@ -86,6 +96,11 @@ export function studioReset(state) {
   state.leadIds = [];
   state.placeMoves = new Map();
   state.eventCooldown = new Map();
+  state.pendingMoves = new Map();
+  state.recentFinishes = [];
+  state.lastDataRev = null;
+  state.gateLockSince = 0;
+  state.nearGateAt = 0;
 }
 
 export function studioSetEnabled(state, enabled, now) {
@@ -106,6 +121,11 @@ export function studioSetEnabled(state, enabled, now) {
     state.leadIds = [];
     state.placeMoves = new Map();
     state.eventCooldown = new Map();
+    state.pendingMoves = new Map();
+    state.recentFinishes = [];
+    state.lastDataRev = null;
+    state.gateLockSince = 0;
+    state.nearGateAt = 0;
   }
 }
 
@@ -350,7 +370,21 @@ function addEvent(state, now, clockMs, kind, text, ids) {
     expiresAt: now + STUDIO_EVENT_TTL_MS,
   };
   state.events.push(ev);
-  if (state.events.length > STUDIO_EVENT_MAX) state.events.splice(0, state.events.length - STUDIO_EVENT_MAX);
+  /* При переполнении вытесняем самое слабое по приоритету (при равенстве —
+     самое старое), а не слепой FIFO: бурст финишей/ворот не должен съедать
+     смену лидера или обгон. */
+  while (state.events.length > STUDIO_EVENT_MAX) {
+    let drop = 0;
+    for (let i = 1; i < state.events.length; i++) {
+      const a = state.events[i];
+      const b = state.events[drop];
+      if ((a.priority || 0) < (b.priority || 0)
+          || ((a.priority || 0) === (b.priority || 0) && (a.at || 0) < (b.at || 0))) {
+        drop = i;
+      }
+    }
+    state.events.splice(drop, 1);
+  }
   return ev;
 }
 
@@ -358,21 +392,48 @@ function detectEvents(state, snap, now) {
   const pilots = Array.isArray(snap.pilots) ? snap.pilots : [];
   const prev = state.prev;
   if (!state.placeMoves) state.placeMoves = new Map();
+  if (!state.pendingMoves) state.pendingMoves = new Map();
+  if (!Array.isArray(state.recentFinishes)) state.recentFinishes = [];
   for (const [id, move] of state.placeMoves) {
     if (!move || !(move.until > now)) state.placeMoves.delete(id);
   }
+  state.recentFinishes = state.recentFinishes
+    .filter((x) => x && now - x.at <= STUDIO_PHOTO_WINDOW_MS);
   const total = Math.max(1, num(snap.totalGates, 1));
   const milestones = [Math.max(1, total - 1), Math.ceil(total / 2)];
   const next = new Map();
+  const hasRev = snap.dataRev != null && Number.isFinite(Number(snap.dataRev));
+  const dataRev = hasRev ? Number(snap.dataRev) : null;
 
   if (snap.running) {
-    const orderNow = pilots
-      .filter((p) => p && (p.place || p.prog != null))
-      .slice()
-      .sort((a, b) => num(a.place, 999) - num(b.place, 999) || num(b.prog, 0) - num(a.prog, 0));
-    const orderPrev = Array.from(prev.values())
-      .filter((x) => x && x.place > 0)
-      .sort((a, b) => a.place - b.place);
+    /* Подтверждение смены места: новое место должно продержаться минимум
+       250 мс И прийти в следующем обновлении race (dataRev), иначе дребезг
+       строк/переподключений не порождает фантомных обгонов. Без dataRev
+       (старые вызовы/юнит-тесты) достаточно выдержки по времени. */
+    for (const [id, pend] of Array.from(state.pendingMoves.entries())) {
+      const p = pilots.find((x) => x && pid(x) === id);
+      if (!p || p.done || p.failed || num(p.place, 0) !== pend.toPlace) {
+        state.pendingMoves.delete(id);
+        continue;
+      }
+      const age = now - pend.since;
+      const revOk = hasRev ? (pend.rev != null && dataRev !== pend.rev) : true;
+      if (age < 250 || !revOk) continue;
+      state.pendingMoves.delete(id);
+      const delta = pend.fromPlace - pend.toPlace;
+      if (delta <= 0) continue;
+      state.placeMoves.set(id, { delta, until: now + STUDIO_PLACE_MOVE_TTL_MS });
+      if (pend.toPlace === 1) {
+        addEvent(state, now, snap.clockMs, 'lead',
+          'Новый лидер: ' + (p.name || 'Гонщик')
+            + (pend.otherName ? ' (обошёл ' + pend.otherName + ')' : ''),
+          [id, pend.otherId].filter(Boolean));
+      } else {
+        addEvent(state, now, snap.clockMs, 'overtake',
+          (p.name || 'Гонщик') + ' обошёл ' + (pend.otherName || 'соперника'),
+          [id, pend.otherId].filter(Boolean));
+      }
+    }
 
     /* Сходы и финиши. */
     for (const p of pilots) {
@@ -384,10 +445,41 @@ function detectEvents(state, snap, now) {
       if (old) {
         const newPlace = num(p.place, 0) || 0;
         if (old.place > 0 && newPlace > 0 && old.place !== newPlace) {
-          state.placeMoves.set(id, {
-            delta: old.place - newPlace,
-            until: now + STUDIO_PLACE_MOVE_TTL_MS,
-          });
+          if (newPlace < old.place && !old.done && !old.failed && !nowDone && !nowFailed) {
+            const pend = state.pendingMoves.get(id);
+            if (!pend || pend.toPlace !== newPlace) {
+              /* Кого именно обошли: тот, кто занимал новое место в прошлом
+                 снимке (для прыжка на 1-е место это прежний лидер). */
+              let otherId = '';
+              let otherName = '';
+              for (const [oid, ov] of prev) {
+                if (oid !== id && ov && ov.place === newPlace) {
+                  otherId = oid;
+                  otherName = ov.name || 'соперника';
+                  break;
+                }
+              }
+              if (!otherId && newPlace === 1 && state.prevLeader && state.prevLeader !== id) {
+                const ov = prev.get(state.prevLeader);
+                otherId = state.prevLeader;
+                otherName = (ov && ov.name) || 'Лидер';
+              }
+              state.pendingMoves.set(id, {
+                fromPlace: old.place,
+                toPlace: newPlace,
+                otherId,
+                otherName: otherName || 'соперника',
+                since: now,
+                rev: hasRev ? dataRev : null,
+              });
+            }
+          } else if (newPlace > old.place) {
+            state.pendingMoves.delete(id);
+            state.placeMoves.set(id, {
+              delta: old.place - newPlace,
+              until: now + STUDIO_PLACE_MOVE_TTL_MS,
+            });
+          }
         }
         if (!old.failed && nowFailed && !old.done) {
           addEvent(state, now, snap.clockMs, 'fail', 'Сход: ' + (p.name || 'Гонщик'), [id]);
@@ -406,6 +498,22 @@ function detectEvents(state, snap, now) {
           addEvent(state, now, snap.clockMs, 'finish',
             'Финиш: ' + (p.name || 'Гонщик') + (t > 0 ? ' · ' + t.toFixed(1) + ' с' : ''),
             [id]);
+          const finVal = p.fin != null && Number.isFinite(Number(p.fin)) ? Number(p.fin) : null;
+          if (finVal != null) {
+            const prevFin = state.recentFinishes.find((x) => x && x.id !== id
+              && x.fin != null && Math.abs(x.fin - finVal) <= STUDIO_PHOTO_FINISH_S);
+            if (prevFin) {
+              const diff = Math.abs(prevFin.fin - finVal);
+              addEvent(state, now, snap.clockMs, 'photo',
+                'Фотофиниш: ' + (p.name || 'Гонщик') + ' и ' + prevFin.name
+                  + ' · Δ' + diff.toFixed(2) + ' с',
+                [id, prevFin.id]);
+              state.recentFinishes = state.recentFinishes.filter((x) => x !== prevFin);
+            }
+            state.recentFinishes.push({
+              id, name: p.name || 'Гонщик', fin: finVal, at: now,
+            });
+          }
         }
         if (!old.done && !nowDone && !old.failed && !nowFailed) {
           const oldProg = num(old.prog, 0);
@@ -431,42 +539,6 @@ function detectEvents(state, snap, now) {
         disconnected: !!p.disconnected,
       });
     }
-
-    /* Лидер среди активных (не финишировавших/сходов). */
-    const activeNow = orderNow.filter((p) => !p.done && !p.failed && p.place > 0);
-    const leaderNow = activeNow[0] || null;
-    const leaderIdNow = leaderNow ? pid(leaderNow) : '';
-    const oldLeaderNow = state.prevLeader
-      ? pilots.find((x) => x && pid(x) === state.prevLeader)
-      : null;
-    const prevLeaderActive = !!(state.prevLeader && oldLeaderNow
-      && !oldLeaderNow.done && !oldLeaderNow.failed);
-    if (leaderIdNow && prevLeaderActive && leaderIdNow !== state.prevLeader
-        && prev.has(leaderIdNow)) {
-      const oldName = (prev.get(state.prevLeader) || {}).name || 'Лидер';
-      addEvent(state, now, snap.clockMs, 'lead',
-        'Новый лидер: ' + (leaderNow.name || 'Гонщик') + ' (обошёл ' + oldName + ')',
-        [leaderIdNow, state.prevLeader]);
-    }
-
-    /* Обгоны: место улучшилось; для 1-го места уже есть событие лидера. */
-    if (orderPrev.length && prev.size) {
-      for (const p of activeNow) {
-        const id = pid(p);
-        const old = prev.get(id);
-        if (!old || !old.place || old.done || old.failed) continue;
-        const place = num(p.place, 0);
-        if (!place || place >= old.place || place === 1) continue;
-        const aheadPrev = orderPrev.find((x) => x.place === place);
-        if (!aheadPrev) continue;
-        const aheadId = Array.from(prev.entries()).find(([, v]) => v === aheadPrev);
-        const otherId = aheadId ? aheadId[0] : '';
-        if (!otherId || otherId === id) continue;
-        addEvent(state, now, snap.clockMs, 'overtake',
-          (p.name || 'Гонщик') + ' обошёл ' + (aheadPrev.name || 'соперника'),
-          [id, otherId]);
-      }
-    }
   } else {
     for (const p of pilots) {
       if (!p) continue;
@@ -480,9 +552,9 @@ function detectEvents(state, snap, now) {
         disconnected: !!p.disconnected,
       });
     }
+    state.pendingMoves.clear();
   }
 
-  /* Дедупликация одинаковых событий в одном тике (несколько источников). */
   state.events = state.events.filter((ev) => ev.expiresAt > now);
   state.prev = next;
   if (snap.running) {
@@ -527,8 +599,10 @@ function manualShot(state, pilots, now) {
 function buildCandidates(state, snap, now) {
   const pilots = Array.isArray(snap.pilots) ? snap.pilots : [];
   const total = Math.max(1, num(snap.totalGates, 1));
+  const fresh = (p) => !!p && !p.disconnected
+    && (p.staleMs == null || num(p.staleMs, 0) < 2500);
   const active = pilots
-    .filter((p) => p && !p.done && !p.failed && num(p.place, 0) > 0)
+    .filter((p) => p && !p.done && !p.failed && num(p.place, 0) > 0 && fresh(p))
     .slice()
     .sort((a, b) => num(a.place, 999) - num(b.place, 999) || num(b.prog, 0) - num(a.prog, 0));
   const list = [];
@@ -582,6 +656,12 @@ function buildCandidates(state, snap, now) {
       overviewLabel = 'Победитель · ' + (winner.name || 'Гонщик');
       overviewReason = 'podium';
       overviewScore = 5.5;
+    } else if (pilots.some((p) => p && !p.done && !p.failed)) {
+      /* Все активные борта временно без свежих данных: это не «заезд
+         завершён», а ожидание связи — не показываем ложный финиш. */
+      overviewLabel = 'Ожидание связи';
+      overviewReason = 'idle';
+      overviewScore = 1.4;
     } else {
       overviewLabel = 'Заезд завершён';
       overviewReason = 'done';
@@ -611,6 +691,24 @@ function buildCandidates(state, snap, now) {
         2.45 + eventBonus(state.events, now, leaderId, null) * 0.8);
       gateShot.gateIndex = gateIdx;
       list.push(gateShot);
+      if (active.length > 1) {
+        /* Фотофиниш: оба претендента на последнем вороте и рядом друг с
+           другом — отдельный план «решающие ворота» с PiP. */
+        const second = active[1];
+        const secondProg = num(second.prog, 0);
+        const secondLeft = Math.max(0, total - secondProg);
+        const gapM = pilotDistance(leader, second);
+        /* Защита от битого/искусственного prog > totalGates: фотофиниш
+           имеет смысл только когда оба реально на последнем вороте. */
+        if(leaderProg <= total && secondProg <= total
+          && secondLeft <= 1 && gapM != null && gapM <= 12){
+          const pf = makeShot('gate', [leaderId, pid(second)], leaderId,
+            'Фотофиниш · ворота ' + (gateIdx + 1), 'photo-finish',
+            4.7 + eventBonus(state.events, now, leaderId, pid(second)) * 0.7);
+          pf.gateIndex = gateIdx;
+          list.push(pf);
+        }
+      }
     } else if (active.length > 1) {
       /* Решающие ворота дуэли за 1-е место: преследователь вплотную подошёл
          к финишу, но впереди ещё 3–4 ворот — борт у ворот крупным планом. */
@@ -675,10 +773,14 @@ function buildCandidates(state, snap, now) {
         score = Math.max(score, 0.58);
       }
       score += eventBonus(state.events, now, id, null);
-      list.push(makeShot('fpv', [id], id, label, reason, score));
+      const fpvShot = makeShot('fpv', [id], id, label, reason, score);
+      if (p.nearGate) fpvShot.gateLock = true;
+      list.push(fpvShot);
       if (id === leaderId || battleScore != null) {
         const chaseScore = battleScore != null ? score : score - 0.04;
-        list.push(makeShot('chase', [id], id, 'Погоня · ' + (p.name || 'Гонщик'), 'chase', chaseScore));
+        const chaseShot = makeShot('chase', [id], id, 'Погоня · ' + (p.name || 'Гонщик'), 'chase', chaseScore);
+        if (p.nearGate) chaseShot.gateLock = true;
+        list.push(chaseShot);
       }
     }
 
@@ -720,12 +822,10 @@ function pickShot(state, candidates, now) {
   if (!cur || !curCand || state.currentSince == null) {
     state.current = top;
     state.currentSince = now;
+    state.gateLockSince = 0;
     return top;
   }
 
-  /* Крупное событие (финиш, смена лидера, обгон) пробивает минимальное
-     удержание, если даёт заметный прирост приоритета. Порог зависит от
-     «напора» режиссёра (cfg.aggression; 0.5 → прежние 1.15). */
   const cfg = state.cfg || {};
   const aggression = num(cfg.aggression, 0.5);
   const minHold = num(cfg.minHoldMs, STUDIO_MIN_HOLD_MS);
@@ -734,6 +834,25 @@ function pickShot(state, candidates, now) {
   const hardCut = top.key !== cur.key && (top.score - curCand.score) >= hardNeed
     && (top.reason === 'finish' || top.reason === 'battle' || top.reason === 'leader'
       || top.kind === 'battle' || top.kind === 'finish');
+
+  /* Gate-lock: не режем план, пока фокус-борт подлетает к следующим воротам
+     (иначе пролёт — главный момент трассы — остаётся за кадром). Ограничено
+     1.2 с, чтобы не залипнуть на плане при затяжном проходе; чужой финиш
+     всё же пробивает замок. */
+  if (curCand.gateLock && !(hardCut && top.reason === 'finish')) {
+    if (!state.gateLockSince) state.gateLockSince = now;
+    if (now - state.gateLockSince < STUDIO_GATE_LOCK_MAX_MS) {
+      state.current = curCand;
+      return curCand;
+    }
+    state.gateLockSince = 0;
+  } else if (state.gateLockSince) {
+    state.gateLockSince = 0;
+  }
+
+  /* Крупное событие (финиш, смена лидера, обгон) пробивает минимальное
+     удержание, если даёт заметный прирост приоритета. Порог зависит от
+     «напора» режиссёра (cfg.aggression; 0.5 → прежние 1.15). */
   if (age < minHold && !hardCut) {
     state.current = curCand;
     return curCand;
@@ -742,6 +861,7 @@ function pickShot(state, candidates, now) {
   if (top.key !== cur.key && top.score > curCand.score + margin) {
     state.current = top;
     state.currentSince = now;
+    state.gateLockSince = 0;
     return top;
   }
 
@@ -755,6 +875,7 @@ function pickShot(state, candidates, now) {
     if (alt) {
       state.current = alt;
       state.currentSince = now;
+      state.gateLockSince = 0;
       return alt;
     }
     state.currentSince = now;
@@ -820,6 +941,7 @@ export function studioStep(state, snap, now) {
     phase: String(snap.phase || ''),
     totalGates: Math.max(1, num(snap.totalGates, 1)),
     clockMs: Math.max(0, num(snap.clockMs, 0)),
+    dataRev: snap.dataRev != null && Number.isFinite(Number(snap.dataRev)) ? Number(snap.dataRev) : null,
     pilots: Array.isArray(snap.pilots) ? snap.pilots : [],
   };
   if (!state.enabled) {
@@ -875,6 +997,7 @@ export function studioReasonLabel(shot) {
     case 'podium': return 'ПОДИУМ';
     case 'done': return 'ЗАЕЗД ЗАВЕРШЁН';
     case 'finish': return 'ФИНИШ';
+    case 'photo-finish': return 'ФОТОФИНИШ';
     case 'finish-run': return 'ФИНИШНЫЙ РЫВОК';
     case 'leader': return 'ЛИДЕР';
     case 'chase': return 'ПОГОНЯ';

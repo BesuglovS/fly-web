@@ -556,6 +556,7 @@
   #specHud .studio-event.ev-dropout{border-left-color:#ff5c4d;color:#ffb3ab}
   #specHud .studio-event.ev-rejoin{border-left-color:#39d353;color:#d8ffe4}
   #specHud .studio-event.ev-record{border-left-color:#ffe066;color:#fff3c4}
+  #specHud .studio-event.ev-photo{border-left-color:#b18cff;color:#eadcff}
   #specHud .studio-event.ev-gate{border-left-color:#9fd0ff}
   @media (max-aspect-ratio: 9/10), (max-width:700px){
     #specHud .spec-half{width:100%;height:50%;left:0;right:0}
@@ -957,7 +958,7 @@
 #specHud .studio-tune label{display:flex;align-items:center;gap:5px;white-space:nowrap;
   font-size:9.5px;color:#9fd0ff}
 #specHud .studio-tune input[type=range]{width:74px;height:16px;accent-color:#5cd6ff}
-#specHud .studio-tune-cams,#specHud .studio-tune-export{display:flex;gap:4px;align-items:center}
+#specHud .studio-tune-presets,#specHud .studio-tune-cams,#specHud .studio-tune-export{display:flex;gap:4px;align-items:center}
 #specHud .studio-tune .spec-btn{padding:3px 7px;font-size:9.5px;min-height:0}
 #specHud.studio-clean .studio-feed-tools,
 #specHud.studio-clean .studio-tune,

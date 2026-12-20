@@ -743,13 +743,20 @@ test('живой релей: заезд соревнования пишется 
   admin.send({ t: 'comp_start' });
   await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'countdown');
   await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'running', 20000);
-  st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1], ct: 0.5 });
+  st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1], ct: 0.5, v: [1.5, -2, 3] });
+  const adminSt = await admin.wait((m) => m.t === 'st' && Array.isArray(m.v));
+  assert.deepEqual(adminSt.v, [1.5, -2, 3], 'вектор скорости st.v форвардится');
   st2.send({ t: 'st', p: [4, 5, 6], q: [0, 0, 0, 1] });
   await sleep(40);
-  /* REP-01: comp-race несёт sid ученика; st — наклон камеры ct (DIR-01). */
-  st1.send({ t: 'race', prog: 5, time: 1.1, done: false, failed: false });
+  /* REP-01: comp-race несёт sid ученика; st — наклон камеры ct (DIR-01).
+     Времена ворот gt валидируются релеем и форвардятся наблюдателю. */
+  st1.send({ t: 'race', prog: 5, time: 1.1, done: false, failed: false, gt: [500, 1000] });
   const adminRace = await admin.wait((m) => m.t === 'race' && m.sid);
   assert.equal(Number(adminRace.sid), 101);
+  assert.deepEqual(adminRace.gt, [500, 1000]);
+  st2.send({ t: 'race', prog: 2, time: 1.1, done: false, failed: false, gt: [1200, 600] });
+  const badGt = await admin.wait((m) => m.t === 'race' && Number(m.sid) === 102);
+  assert.equal(badGt.gt, undefined, 'немонотонный gt отброшен, пакет не сломан');
   admin.send({ t: 'comp_finish' });
 
   const list = await waitReplays(port, 1);

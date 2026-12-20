@@ -3106,6 +3106,24 @@ function compNextRebindDelay(heat) {
   }
   return wait;
 }
+/* Времена пересечения ворот из race-пакета станции (мс от старта). Поле
+   опциональное и недоверенное: невалидный массив отбрасываем целиком, не
+   ломая сам пакет; в результаты/рейтинг эти времена не попадают. */
+function sanitizeCompGateTimes(raw, gateCount, elapsedSec) {
+  if (!Array.isArray(raw)) return null;
+  const cap = Math.max(0, Math.min(1000, Number(gateCount) || 0));
+  if (!cap || !raw.length || raw.length > cap) return null;
+  const maxMs = Math.max(0, Number(elapsedSec) || 0) * 1000 + 2000;
+  const out = [];
+  let prev = -1;
+  for (const v of raw) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > maxMs || n < prev) return null;
+    out.push(Math.round(n));
+    prev = n;
+  }
+  return out;
+}
 function compHandleRace(client, msg) {
   if (!comp || comp.phase !== 'running') return;
   const heat = compFindHeat(comp.activeHeatId);
@@ -3119,6 +3137,7 @@ function compHandleRace(client, msg) {
   if (prev && (prev.done || (prev.failed && !prev.disconnected))) return;
   const time = Math.max(0, Math.min(3600, Number(msg.time) || 0));
   const track = sanitizeRace(heat.track) || sanitizeRace(comp.track);
+  const elapsed = compRaceElapsed(heat);
   let done = !!msg.done;
   let fin = null;
   if (done) {
@@ -3143,7 +3162,6 @@ function compHandleRace(client, msg) {
     /* Те же границы, что в solo и отчёте сайта, плюс серверное время:
        «мгновенный реалистичный» финиш не должен проходить только потому,
        что клиент прислал правдоподобные fin/time. */
-    const elapsed = compRaceElapsed(heat);
     const minFin = results.raceMinTime(expectedTrack);
     if (!(elapsed > 0) || elapsed + 1.0 < minFin
       || time > elapsed + 2.0
@@ -3167,6 +3185,9 @@ function compHandleRace(client, msg) {
     rebindUntil: 0,
     reportedAt: Date.now(),
   };
+  const gateTimes = sanitizeCompGateTimes(msg.gt, results.raceGateCount(track), elapsed);
+  if (gateTimes) rec.gt = gateTimes;
+  else if (prev && Array.isArray(prev.gt)) rec.gt = prev.gt;
   heat.live[sid] = rec;
   const out = {
     t: 'race',
@@ -3179,6 +3200,7 @@ function compHandleRace(client, msg) {
     failed: rec.failed,
     fin: rec.fin,
   };
+  if (rec.gt) out.gt = rec.gt;
   const room = rooms.get(comp.roomId);
   if (room) {
     for (const c of room.members.values()) {
@@ -4021,6 +4043,9 @@ wss.on('connection', (ws, req) => {
       case 'st': {
         const room = rooms.get(client.roomId);
         if (!room || !validVec(msg.p, 3) || !validVec(msg.q, 4)) break;
+        const vel = validVec(msg.v, 3)
+          ? msg.v.map((n) => Math.max(-80, Math.min(80, Math.round(Number(n) * 100) / 100)))
+          : null;
         if (room.params && room.params.competition) {
           if (!comp || comp.phase !== 'running' || !compClientActive(client, room)) break;
           replays.addSample(room.id, {
@@ -4032,6 +4057,7 @@ wss.on('connection', (ws, req) => {
             t: 'st', id: client.id, p: msg.p, q: msg.q,
             ct: sanitizeCamTilt(msg.ct),
           };
+          if (vel) out.v = vel;
           for (const c of room.members.values()) {
             if (c.ws === ws) continue;
             if (c.id === room.hostId || compClientActive(c, room) || c.compViewer) send(c.ws, out);
@@ -4047,6 +4073,7 @@ wss.on('connection', (ws, req) => {
           t: 'st', id: client.id, p: msg.p, q: msg.q,
           ct: sanitizeCamTilt(msg.ct),
         };
+        if (vel) out.v = vel;
         for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);
         break;
       }

@@ -221,44 +221,47 @@ check('студия: обгон, смена лидера, финиш и сход
     id, name: 'П' + id, place, prog, done: false, failed: false,
     x: 0, y: 1, z, speed: 5, alt: 2,
   }, extra || {});
+  let rev = 1;
   const base = (pilots, clock) => ({
-    running: true, phase: 'running', totalGates: 40, clockMs: clock, pilots,
+    running: true, phase: 'running', totalGates: 40, clockMs: clock, dataRev: rev++, pilots,
   });
   studioStep(s, base([p(1, 1, 10, 0), p(2, 2, 10, 20), p(3, 3, 10, 40)], 5000), 1000);
 
-  const overtake = studioStep(s, base([
-    p(1, 1, 10, 0), p(3, 2, 10, 22), p(2, 3, 10, 40),
-  ], 5200), 1200);
+  const overPilots = [p(1, 1, 10, 0), p(3, 2, 10, 22), p(2, 3, 10, 40)];
+  const overPending = studioStep(s, base(overPilots, 5200), 1200);
+  assert.ok(!overPending.events.some(e => e.kind === 'overtake'),
+    'смена места без подтверждения свежим race-пакетом не даёт события');
+  const overtake = studioStep(s, base(overPilots, 5250), 1500);
   assert.ok(overtake.events.some(e => e.kind === 'overtake'
     && e.text.includes('П3') && e.text.includes('обошёл') && e.text.includes('П2')));
   assert.equal(overtake.placeMoves['3'], 1);
   assert.equal(overtake.placeMoves['2'], -1);
 
-  const lead = studioStep(s, base([
-    p(2, 1, 11, 0), p(1, 2, 10, 20), p(3, 3, 10, 40),
-  ], 5400), 1400);
+  const leadPilots = [p(2, 1, 11, 0), p(1, 2, 10, 20), p(3, 3, 10, 40)];
+  const leadPending = studioStep(s, base(leadPilots, 5400), 1800);
+  assert.ok(!leadPending.events.some(e => e.kind === 'lead'), 'лидер подтверждается так же');
+  const lead = studioStep(s, base(leadPilots, 5450), 2100);
   assert.ok(lead.events.some(e => e.kind === 'lead'
     && e.text.includes('Новый лидер: П2') && e.text.includes('П1')));
   assert.equal(lead.placeMoves['2'], 2);
 
-  const finish = studioStep(s, base([
+  const finishPilots = [
     p(2, 1, 40, 0, { done: true, fin: 15.5 }),
     p(1, 2, 20, 20), p(3, 3, 10, 40),
-  ], 5600), 1600);
+  ];
+  const finish = studioStep(s, base(finishPilots, 5600), 2400);
   assert.ok(finish.events.some(e => e.kind === 'finish' && e.text.includes('Финиш: П2')));
   assert.equal(finish.shot.kind, 'finish');
   assert.equal(finish.shot.pilotId, '2');
 
-  const fail = studioStep(s, base([
+  const failPilots = [
     p(2, 1, 40, 0, { done: true, fin: 15.5 }),
     p(1, 2, 25, 20), p(3, 3, 10, 40, { failed: true }),
-  ], 5800), 1800);
+  ];
+  const fail = studioStep(s, base(failPilots, 5800), 2800);
   assert.ok(fail.events.some(e => e.kind === 'fail' && e.text.includes('Сход: П3')));
 
-  const expired = studioStep(s, base([
-    p(2, 1, 40, 0, { done: true, fin: 15.5 }),
-    p(1, 2, 25, 20), p(3, 3, 10, 40, { failed: true }),
-  ], 5800), 1800 + STUDIO_PLACE_MOVE_TTL_MS + 100);
+  const expired = studioStep(s, base(failPilots, 5800), 2800 + STUDIO_PLACE_MOVE_TTL_MS + 100);
   assert.deepEqual(expired.placeMoves, {}, 'стрелки смены места истекают');
 });
 
@@ -534,6 +537,120 @@ check('студия: настройки режиссёра (напор/удер�
   const ev = fin.events.find(e => e.kind === 'finish');
   assert.ok(ev);
   assert.equal(ev.priority, EVENT_PRIORITY.finish);
+});
+
+check('студия: фотофиниш — кандидат у ворот, событие и приоритет', () => {
+  const p = (id, place, prog, z, extra) => Object.assign({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z, speed: 5, alt: 2,
+  }, extra || {});
+  const snap = (pilots, clock, rev) => ({
+    running: true, phase: 'running', totalGates: 40, clockMs: clock, dataRev: rev, pilots,
+  });
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const near = studioStep(s, snap([p(1, 1, 39, 0), p(2, 2, 39, 8)], 5000, 1), 1000);
+  assert.equal(near.shot.kind, 'gate');
+  assert.equal(near.shot.reason, 'photo-finish');
+  assert.deepEqual(near.shot.ids, ['1', '2']);
+  assert.equal(studioReasonLabel(near.shot), 'ФОТОФИНИШ');
+
+  const s2 = createStudioState();
+  studioSetEnabled(s2, true, 0);
+  studioStep(s2, snap([p(1, 1, 39, 0), p(2, 2, 39, 5)], 9800, 1), 1800);
+  studioStep(s2, snap([p(1, 1, 40, 0, { done: true, fin: 20.0 }), p(2, 2, 39, 5)], 10000, 2), 2000);
+  const fin = studioStep(s2, snap([
+    p(1, 1, 40, 0, { done: true, fin: 20.0 }),
+    p(2, 2, 40, 5, { done: true, fin: 20.3 }),
+  ], 10300, 3), 2300);
+  const photo = fin.events.find(e => e.kind === 'photo');
+  assert.ok(photo);
+  assert.match(photo.text, /Фотофиниш/);
+  assert.equal(photo.priority, 8);
+  const s3 = createStudioState();
+  studioSetEnabled(s3, true, 0);
+  studioStep(s3, snap([p(1, 1, 39, 0), p(2, 2, 39, 5)], 9800, 1), 1800);
+  studioStep(s3, snap([p(1, 1, 40, 0, { done: true, fin: 20.0 }), p(2, 2, 39, 5)], 10000, 2), 2000);
+  const far = studioStep(s3, snap([
+    p(1, 1, 40, 0, { done: true, fin: 20.0 }),
+    p(2, 2, 40, 5, { done: true, fin: 20.8 }),
+  ], 10300, 3), 2300);
+  assert.ok(!far.events.some(e => e.kind === 'photo'));
+});
+
+check('студия: stale-борт не попадает в планы, gate-lock держит пролёт ворот', () => {
+  const p = (id, place, prog, z, extra) => Object.assign({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z, speed: 5, alt: 2,
+  }, extra || {});
+  const snap = (pilots, clock, rev) => ({
+    running: true, phase: 'running', totalGates: 40, clockMs: clock, dataRev: rev, pilots,
+  });
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const stale = studioStep(s, snap([p(1, 1, 10, 0, { staleMs: 3000 }), p(2, 2, 5, 30)], 5000, 1), 1000);
+  assert.ok(!(stale.shot.kind === 'fpv' && stale.shot.pilotId === '1'));
+  const sAll = createStudioState();
+  studioSetEnabled(sAll, true, 0);
+  const none = studioStep(sAll, snap([
+    p(1, 1, 10, 0, { staleMs: 3000 }), p(2, 2, 5, 30, { staleMs: 3000 }),
+  ], 5000, 1), 1000);
+  assert.equal(none.shot.reason, 'idle');
+  assert.match(none.shot.label, /Ожидание связи/);
+
+  const sLock = createStudioState();
+  studioSetEnabled(sLock, true, 0);
+  const first = studioStep(sLock, snap([p(1, 1, 10, 0), p(2, 2, 2, 120)], 5000, 1), 1000);
+  assert.equal(first.shot.kind, 'fpv');
+  assert.equal(first.shot.pilotId, '1');
+  /* Дуэль за 2-е место вплотную (hardCut), но лидер в 14 м от ворот —
+     замок держит FPV лидера, пока тот не пролетит ворота. */
+  const held = studioStep(sLock, snap([
+    p(1, 1, 10, 0, { nearGate: true }), p(2, 2, 5, 120), p(3, 3, 5, 126),
+  ], 5200, 2), 1500);
+  assert.equal(held.shot.kind, 'fpv');
+  assert.equal(held.shot.pilotId, '1');
+  const released = studioStep(sLock, snap([
+    p(1, 1, 10, 0, { nearGate: true }), p(2, 2, 5, 120), p(3, 3, 5, 126),
+  ], 5400, 3), 2800);
+  assert.equal(released.shot.kind, 'battle');
+  assert.deepEqual(released.shot.ids, ['2', '3']);
+});
+
+check('студия: лента удерживает 8 событий и не вытесняет финиши воротами', () => {
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  let rev = 1;
+  let now = 1000;
+  const step = (pilots, clock) => studioStep(s, {
+    running: true, phase: 'running', totalGates: 40, clockMs: clock, dataRev: rev++, pilots,
+  }, now += 100);
+  const mk = (i) => ({
+    id: i + 1, name: 'П' + (i + 1), place: i + 1, prog: 19,
+    done: false, failed: false, x: 0, y: 1, z: i * 20, speed: 5, alt: 2,
+  });
+  const pilots = [0, 1, 2, 3, 4, 5].map(mk);
+  step(pilots.map(p => Object.assign({}, p)), 5000);
+  for (let i = 0; i < 6; i++) {
+    pilots[i].prog = 20;
+    step(pilots.map(p => Object.assign({}, p)), 5100 + i * 100);
+  }
+  for (let i = 0; i < 6; i++) {
+    pilots[i].prog = 39;
+    step(pilots.map(p => Object.assign({}, p)), 6000 + i * 100);
+  }
+  let last = null;
+  for (let i = 0; i < 6; i++) {
+    pilots[i].prog = 40;
+    pilots[i].done = true;
+    pilots[i].place = i + 1;
+    pilots[i].fin = 20 + i * 2;
+    last = step(pilots.map(p => Object.assign({}, p)), 7000 + i * 100);
+  }
+  assert.ok(last.events.length <= 8);
+  assert.equal(last.events.length, 8);
+  assert.equal(last.events.filter(e => e.kind === 'finish').length, 6);
+  assert.ok(last.events.every(e => e.kind === 'finish' || e.kind === 'gate'));
 });
 
 check('студия: серверные результаты сопоставляются по sid, однофамильцы не путаются', () => {

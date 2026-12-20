@@ -2,7 +2,7 @@ import * as THREE from './three.module.min.js';
 import { TRACKS } from './tracks.js';
 import { compassTicks, activeRaceTime } from './fpv-utils.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from './net-clock.js';
-import { sampleAt, replayDuration } from './replay-player.js';
+import { sampleAt, replayDuration, replayHasTimeline, timelineStateAt, timelineRevision } from './replay-player.js';
 import { replayApiMode, replayGetUrl } from './replay-api.js';
 import {
   createStudioState, studioReset, studioSetEnabled, studioManualView,
@@ -17949,6 +17949,14 @@ const replayState = {
   leadIds: [],
   leaderOrder: [],
   els: {},
+  /* Режиссёрский вид (`view === 'director'`), только для записей v2 с timeline. */
+  hasTimeline: false,
+  studio: null,
+  directorLastMs: null,
+  directorResult: null,
+  directorHudKey: '',
+  cutKey: '',
+  resultByPilot: new Map(),
 };
 const _replayV = new THREE.Vector3();
 const _replayV2 = new THREE.Vector3();
@@ -18121,10 +18129,14 @@ function replayRenderHud(data){
   meta.push('длительность: ' + replayFmtTime(replayState.durationMs));
   if(data.interrupted) meta.push('запись прервана');
 
-  const views = [
-    '<button type="button" class="rp-view sel" data-replay-view="overview">Обзор</button>',
-    '<button type="button" class="rp-view" data-replay-view="leaders" title="Следить за лидером и ближайшей группой">Лидеры</button>',
-  ];
+  const views = [];
+  if(replayState.hasTimeline){
+    views.push('<button type="button" class="rp-view rp-dir" data-replay-view="director" title="Авторежиссёр: обзор, лидеры, дуэль, FPV, камера у ворот (T)">🎬 Режиссёр</button>');
+  } else {
+    views.push('<button type="button" class="rp-view rp-dir" data-replay-view="director" disabled title="В этой записи нет таймлайна режиссёра (старый формат)">🎬 Режиссёр</button>');
+  }
+  views.push('<button type="button" class="rp-view sel" data-replay-view="overview">Обзор</button>');
+  views.push('<button type="button" class="rp-view" data-replay-view="leaders" title="Следить за лидером и ближайшей группой">Лидеры</button>');
   for(const p of replayState.pilots){
     views.push('<button type="button" class="rp-view" data-replay-view="' + p.id + '" title="Следить за бортом">' +
       '<i class="rp-dot rp-color-' + p.color + '"></i>' + escapeHtml(p.name) + '</button>');
@@ -18177,7 +18189,7 @@ function replayRenderHud(data){
           '</select>' +
           '<span class="rp-time" id="rpTime">0.0 с / ' + escapeHtml(replayFmtTime(replayState.durationMs)) + '</span>' +
           (hasFin ? '<button type="button" class="rp-jump" id="rpJumpFin" title="Перейти к первому финишу">⏱ К финишу</button>' : '') +
-          '<span class="rp-hint">Пробел — пауза · ←/→ — 5 с</span>' +
+          '<span class="rp-hint">Пробел — пауза · ←/→ — 5 с · T — режиссёр</span>' +
         '</div>' +
         '<div class="rp-seek-wrap">' +
           '<input type="range" class="rp-seek" id="rpSeek" min="0" max="' + maxMs +
@@ -18185,6 +18197,7 @@ function replayRenderHud(data){
           '<div class="rp-marks" id="rpMarks" aria-hidden="true"></div>' +
         '</div>' +
         '<div class="rp-views" id="rpViews">' + views.join('') + '</div>' +
+        '<div class="rp-dir-status" id="rpDirStatus" hidden></div>' +
       '</div>' +
       '<div class="rp-side">' +
         '<h3>' + (results.length ? 'РЕЗУЛЬТАТЫ' : 'УЧАСТНИКИ') + '</h3>' +
@@ -18296,6 +18309,7 @@ function replayTogglePlay(){
     replayState.camInit = false;
     replayState.leadIds = [];
     specCamOverview.userData.init = false;
+    replayDirectorInvalidate();
   }
   replayState.playing = !replayState.playing;
   replayState.seeking = false;
@@ -18307,6 +18321,7 @@ function replaySeekTo(ms){
   replayState.camInit = false;
   replayState.leadIds = [];
   specCamOverview.userData.init = false;
+  replayDirectorInvalidate();
   replayApplyPoses(replayState.timeMs);
   replayUpdateClock();
 }
@@ -18328,7 +18343,10 @@ function replayJumpToFinish(){
 }
 function replaySetView(raw){
   let view = 'overview';
-  if(raw === 'leaders'){
+  if(raw === 'director'){
+    if(!replayState.hasTimeline) return;
+    view = replayState.view === 'director' ? 'overview' : 'director';
+  } else if(raw === 'leaders'){
     view = 'leaders';
   } else if(raw !== 'overview'){
     const id = Number(raw) || 0;
@@ -18339,6 +18357,11 @@ function replaySetView(raw){
   replayState.camInit = false;
   replayState.leadIds = [];
   specCamOverview.userData.init = false;
+  specCamChase.userData.init = false;
+  replayState.cutKey = '';
+  replayState.directorHudKey = '';
+  if(view === 'director') replayDirectorInvalidate();
+  replayDirectorHudSync(null);
   replayUpdatePlayState();
 }
 function replayFollowCamera(pilot, dt){
@@ -18360,6 +18383,240 @@ function replayFollowCamera(pilot, dt){
   camera.up.set(0, 1, 0);
   camera.lookAt(_replayV2.x, _replayV2.y, _replayV2.z);
   renderer.render(scene, camera);
+}
+/* ---------- Режиссёрский вид 3D-повтора (записи v2: timeline + gt) ---------- */
+function replayDirectorInvalidate(){
+  replayState.directorLastMs = null;
+  replayState.directorResult = null;
+  replayState.cutKey = '';
+  replayState.directorHudKey = '';
+  specCamOverview.userData.init = false;
+  specCamChase.userData.init = false;
+}
+function replayDirectorEnsureStudio(){
+  if(!replayState.studio){
+    replayState.studio = createStudioState();
+    studioReset(replayState.studio);
+    studioSetEnabled(replayState.studio, true, 0);
+    studioSetCfg(replayState.studio, specTune);
+  }
+  return replayState.studio;
+}
+function replayRacers(){
+  return replayState.pilots.map((p) => ({
+    userId: p.id, id: p.id, name: p.name, obj: p.obj, camTilt: 0,
+  }));
+}
+/* Снимок для studioStep на момент времени повтора: pose из samples, прогресс/
+   место/флаги из timeline, в конце записи — финальные результаты. */
+function replayDirectorSnapshot(timeMs){
+  const durationMs = replayState.durationMs;
+  const atEnd = durationMs > 0 && timeMs >= durationMs - 5;
+  const entries = replayState.pilots.map((p) => {
+    const rec = timelineStateAt(p.timeline, timeMs);
+    let st = rec ? {
+      prog: rec.prog, timeMs: rec.timeMs,
+      done: rec.done, failed: rec.failed, finMs: rec.finMs,
+    } : { prog: 0, timeMs: 0, done: false, failed: false, finMs: null };
+    let officialPlace = 0;
+    if(atEnd){
+      const fr = replayState.resultByPilot.get('id:' + p.id)
+        || replayState.resultByPilot.get('name:' + String(p.name || ''));
+      if(fr){
+        const frDone = !!fr.done;
+        const frFailed = !frDone && (!!fr.failed || !!fr.dns);
+        const frSec = fr.fin != null && Number.isFinite(Number(fr.fin))
+          ? Number(fr.fin) : Number(fr.time);
+        st = {
+          prog: Number(fr.prog) || st.prog,
+          timeMs: Number.isFinite(frSec) && frSec >= 0 ? Math.round(frSec * 1000) : st.timeMs,
+          done: frDone,
+          failed: frFailed,
+          finMs: fr.fin != null && Number.isFinite(Number(fr.fin))
+            ? Math.round(Number(fr.fin) * 1000) : st.finMs,
+        };
+        officialPlace = Math.max(0, Number(fr.place) || 0);
+      }
+    }
+    return { p, st, hasRec: !!rec || atEnd, officialPlace };
+  });
+  const orderIdx = new Map((replayState.leaderOrder || []).map((id, i) => [String(id), i]));
+  const sorted = entries.slice().sort((a, b) => {
+    const da = a.st.done, db = b.st.done;
+    if(da !== db) return da ? -1 : 1;
+    if(da){
+      const fa = a.st.finMs == null ? Infinity : a.st.finMs;
+      const fb = b.st.finMs == null ? Infinity : b.st.finMs;
+      if(fa !== fb) return fa - fb;
+    } else {
+      const xa = a.st.failed, xb = b.st.failed;
+      if(xa !== xb) return xa ? 1 : -1;
+      if(a.st.prog !== b.st.prog) return b.st.prog - a.st.prog;
+      if(a.st.timeMs !== b.st.timeMs) return a.st.timeMs - b.st.timeMs;
+    }
+    const oa = orderIdx.has(String(a.p.id)) ? orderIdx.get(String(a.p.id)) : 999;
+    const ob = orderIdx.has(String(b.p.id)) ? orderIdx.get(String(b.p.id)) : 999;
+    return oa - ob || (Number(a.p.id) - Number(b.p.id));
+  });
+  const placeById = new Map();
+  sorted.forEach((e, i) => {
+    placeById.set(String(e.p.id), e.officialPlace > 0 ? e.officialPlace : i + 1);
+  });
+  const hasAnyData = entries.some((e) => e.hasRec);
+  const allTerminal = entries.length > 0 && entries.every((e) => e.st.done || e.st.failed);
+  const running = hasAnyData && !atEnd && !allTerminal;
+  const phase = running ? 'running' : ((hasAnyData || atEnd) ? 'done' : 'countdown');
+  const pilots = entries.map((e) => {
+    const p = e.p;
+    const pose = sampleAt(p.samples, timeMs, 2500);
+    const prev = timeMs > 80 ? sampleAt(p.samples, timeMs - 80, 2500) : null;
+    let vx = 0, vy = 0, vz = 0, speed = 0;
+    if(pose && prev){
+      vx = (pose.x - prev.x) / 0.08;
+      vy = (pose.y - prev.y) / 0.08;
+      vz = (pose.z - prev.z) / 0.08;
+      speed = Math.hypot(vx, vy, vz);
+    }
+    let nearGate = false;
+    if(pose && levelGates && levelGates[e.st.prog] && Array.isArray(levelGates[e.st.prog].pos)){
+      const gp = levelGates[e.st.prog].pos;
+      const gd = Math.hypot(pose.x - gp[0], pose.y - gp[1], pose.z - gp[2]);
+      nearGate = gd < 14 && speed > 5;
+    }
+    return {
+      id: String(p.id),
+      name: p.name || 'Гонщик',
+      place: placeById.get(String(p.id)) || 0,
+      prog: e.st.prog,
+      done: e.st.done,
+      failed: e.st.failed,
+      disconnected: !pose,
+      fin: e.st.finMs != null ? e.st.finMs / 1000 : null,
+      time: (e.st.timeMs || 0) / 1000,
+      x: pose ? pose.x : null,
+      y: pose ? pose.y : null,
+      z: pose ? pose.z : null,
+      speed, vx, vy, vz,
+      alt: pose ? Math.max(0, pose.y - GROUND_REST - groundHeightAt(pose.x, pose.z)) : 0,
+      staleMs: 0,
+      nearGate,
+    };
+  });
+  return {
+    running,
+    phase,
+    totalGates: Math.max(1, levelGates ? levelGates.length : 1),
+    clockMs: Math.max(0, timeMs),
+    dataRev: timelineRevision(replayState.pilots, timeMs) + (atEnd ? 1 : 0),
+    pilots,
+  };
+}
+function replayDirectorTick(timeMs){
+  if(!replayState.hasTimeline) return null;
+  const studio = replayDirectorEnsureStudio();
+  const t = Math.max(0, Number(timeMs) || 0);
+  if(replayState.directorLastMs == null || t < replayState.directorLastMs - 1
+     || t - replayState.directorLastMs > 1500){
+    studioReset(studio);
+    studioSetEnabled(studio, true, 0);
+    studioSetCfg(studio, specTune);
+    replayState.directorResult = null;
+    replayState.cutKey = '';
+    const warmStart = Math.max(0, t - 3000);
+    for(let wt = warmStart; wt < t; wt += 100){
+      replayState.directorResult = studioStep(studio, replayDirectorSnapshot(wt), wt);
+    }
+    replayState.directorLastMs = t;
+    replayState.directorResult = studioStep(studio, replayDirectorSnapshot(t), t);
+    return replayState.directorResult;
+  }
+  if(t > replayState.directorLastMs + 0.5 || !replayState.directorResult){
+    replayState.directorLastMs = t;
+    replayState.directorResult = studioStep(studio, replayDirectorSnapshot(t), t);
+  }
+  return replayState.directorResult;
+}
+function replayDirectorCutKey(shot){
+  if(!shot) return '';
+  if(shot.kind === 'fpv' || shot.kind === 'finish' || shot.kind === 'chase'){
+    return shot.kind + ':' + String(shot.pilotId || (shot.ids && shot.ids[0]) || '');
+  }
+  if(shot.kind === 'gate'){
+    return 'gate:' + (Number(shot.gateIndex) || 0) + ':' + String(shot.pilotId || '')
+      + ':' + String(shot.reason || '');
+  }
+  if(shot.kind === 'leaders') return 'leaders:' + ((shot.ids || []).join(','));
+  if(shot.kind === 'battle') return 'battle:' + String(shot.key || ((shot.ids || []).join(',')));
+  return 'overview:' + String(shot.reason || shot.key || 'overview');
+}
+function replayRenderDirectorShot(shot, dt){
+  const W = innerWidth, H = innerHeight;
+  const racers = replayRacers();
+  const cutKey = replayDirectorCutKey(shot);
+  if(cutKey !== replayState.cutKey){
+    replayState.cutKey = cutKey;
+    specCamOverview.userData.init = false;
+    specCamChase.userData.init = false;
+  }
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, W, H);
+  const pilotId = String(shot.pilotId || (shot.ids && shot.ids[0]) || '');
+  const pilot = racers.find((x) => String(x.userId) === pilotId) || null;
+  if(shot.kind === 'fpv' || shot.kind === 'finish'){
+    if(pilot && specApplyCamera(specCamDirector, pilot)){
+      specCamDirector.aspect = W / H;
+      specCamDirector.updateProjectionMatrix();
+      const was = pilot.obj ? pilot.obj.visible : true;
+      if(pilot.obj) pilot.obj.visible = false;
+      renderer.render(scene, specCamDirector);
+      if(pilot.obj) pilot.obj.visible = was;
+      return;
+    }
+  } else if(shot.kind === 'chase'){
+    if(pilot){
+      const cam = specChaseCamera(pilot, W / H, dt);
+      if(cam){ renderer.render(scene, cam); return; }
+    }
+  } else if(shot.kind === 'gate'){
+    const cam = specGateCamera(shot.gateIndex, pilot, W / H);
+    if(cam){
+      renderer.render(scene, cam);
+      renderStudioPip(shot, racers);
+      return;
+    }
+  }
+  let group = racers;
+  if(shot.kind === 'leaders' || shot.kind === 'battle'){
+    const ids = new Set(((shot.ids && shot.ids.length ? shot.ids : studioFocusIds(shot)) || []).map(String));
+    const list = racers.filter((p) => p.obj && p.obj.visible && ids.has(String(p.userId)));
+    if(list.length) group = list;
+  }
+  const cam = specOverviewCamera(group.length ? group : racers, W / H, dt);
+  cam.aspect = W / H;
+  cam.updateProjectionMatrix();
+  renderer.render(scene, cam);
+  if(shot.kind === 'battle') renderStudioPip(shot, racers);
+}
+function replayDirectorHudSync(res){
+  const el = document.getElementById('rpDirStatus');
+  if(!el) return;
+  if(replayState.view !== 'director' || !res || !res.shot){
+    if(!el.hidden){ el.hidden = true; el.textContent = ''; }
+    replayState.directorHudKey = '';
+    return;
+  }
+  const shot = res.shot;
+  const reason = studioReasonLabel(shot);
+  const label = String(shot.label || '');
+  const title = reason && label && !label.toUpperCase().startsWith(reason)
+    ? reason + ' · ' + label : (label || reason);
+  const events = (res.events || []).slice(-2).map((e) => e.text).filter(Boolean).join(' · ');
+  const key = String(shot.key || '') + '|' + title + '|' + events + '|' + (res.manual ? 1 : 0);
+  if(key === replayState.directorHudKey) return;
+  replayState.directorHudKey = key;
+  el.textContent = '🎬 ' + (res.manual ? 'Ручной: ' : '') + (title || 'Режиссёр')
+    + (events ? ' · ' + events : '');
+  el.hidden = false;
 }
 function replayFrame(dt){
   const W = innerWidth, H = innerHeight;
@@ -18397,6 +18654,17 @@ function replayFrame(dt){
       const propSpeed = Math.max(0.1, Number(replayState.speed) || 1);
       for(const prop of p.props) prop.rotation.y += prop.userData.dir * 10 * propSpeed * spinDt;
     }
+  }
+  if(replayState.view === 'director' && replayState.hasTimeline){
+    const res = replayDirectorTick(replayState.timeMs);
+    replayDirectorHudSync(res);
+    const shot = res && res.shot;
+    if(shot){ replayRenderDirectorShot(shot, stepDt); return; }
+  } else if(replayState.view === 'director'){
+    replayState.view = 'overview';
+    replayUpdatePlayState();
+  } else if(replayState.directorHudKey){
+    replayDirectorHudSync(null);
   }
   if(replayState.view === 'leaders'){
     const group = replayLeaderGroup(replayState.pilots);
@@ -18440,11 +18708,24 @@ async function replayBoot(){
     replayState.durationMs = replayDuration(data);
     replayState.timeMs = 0;
     replayState.speed = 1;
-    replayState.view = 'overview';
+    replayState.hasTimeline = replayHasTimeline(data);
+    replayState.view = replayState.hasTimeline && REPLAY_QS.get('director') === '1'
+      ? 'director' : 'overview';
     replayState.seeking = false;
     replayState.camInit = false;
     replayState.leadIds = [];
     replayState.ready = false;
+    replayState.studio = null;
+    replayState.directorLastMs = null;
+    replayState.directorResult = null;
+    replayState.directorHudKey = '';
+    replayState.cutKey = '';
+    replayState.resultByPilot = new Map();
+    for(const r of (Array.isArray(data.results) ? data.results : [])){
+      if(!r) continue;
+      if(Number(r.pilotId) > 0) replayState.resultByPilot.set('id:' + Number(r.pilotId), r);
+      if(r.name) replayState.resultByPilot.set('name:' + String(r.name), r);
+    }
     replayApplyLevel(data);
     replayBuildDrones(data);
     replayState.leaderOrder = replayLeaderOrder();
@@ -18508,6 +18789,7 @@ if(REPLAY_MODE){
     if(e.code === 'Space'){ e.preventDefault(); replayTogglePlay(); }
     else if(e.code === 'ArrowLeft'){ e.preventDefault(); replaySeekBy(-5000); }
     else if(e.code === 'ArrowRight'){ e.preventDefault(); replaySeekBy(5000); }
+    else if(e.code === 'KeyT' && !e.repeat){ e.preventDefault(); replaySetView('director'); }
   });
   addEventListener('pointerup', () => {
     if(replayState.seeking){

@@ -60,6 +60,7 @@ body.replay-mode #app canvas{touch-action:none}
   border:1px solid rgba(159,208,255,.42);background:rgba(159,208,255,.12);
   padding:6px 11px;min-height:32px;line-height:1.2}
 #replayHud button:hover{background:rgba(159,208,255,.26)}
+#replayHud button:disabled{opacity:.45;cursor:default;pointer-events:none}
 #replayHud button.rp-play{min-width:86px;font-weight:700;border-color:rgba(57,211,83,.55);
   background:rgba(57,211,83,.18);color:#d9ffe2}
 #replayHud button.rp-play:hover{background:rgba(57,211,83,.3)}
@@ -85,6 +86,11 @@ body.replay-mode #app canvas{touch-action:none}
 #replayHud .rp-color-9{background:#fde68a}
 #replayHud .rp-color-10{background:#86efac}
 #replayHud .rp-color-11{background:#f9a8d4}
+#replayHud .rp-dir-status{margin-top:0;padding:5px 8px;border-radius:8px;
+  background:rgba(255,224,102,.08);border:1px solid rgba(255,224,102,.26);
+  color:#ffe9a8;font-size:11.5px;line-height:1.35;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+#replayHud .rp-dir-status[hidden]{display:none}
 #replayHud .rp-hint{color:#8fa6bd;font-size:11px;margin-left:auto;white-space:nowrap}
 
 #replayHud .rp-side{pointer-events:auto;flex:0 1 300px;max-height:42vh;overflow:auto;

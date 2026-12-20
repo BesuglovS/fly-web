@@ -117,3 +117,67 @@ export function replayDuration(data) {
   const declared = Number(data && data.durationMs) || 0;
   return Math.max(0, Math.round(Math.max(declared, maxT)));
 }
+
+/** Есть ли в записи таймлайн race-состояния для режиссёрского вида (v2). */
+export function replayHasTimeline(dataOrPilots) {
+  const pilots = Array.isArray(dataOrPilots)
+    ? dataOrPilots
+    : (dataOrPilots && Array.isArray(dataOrPilots.pilots) ? dataOrPilots.pilots : []);
+  return pilots.some((p) => p && Array.isArray(p.timeline) && p.timeline.some((r) =>
+    Array.isArray(r) && r.length >= 4 && Number.isFinite(Number(r[0]))));
+}
+
+function validTimelineRecord(r) {
+  return Array.isArray(r) && r.length >= 4 && Number.isFinite(Number(r[0]));
+}
+
+/** Последняя запись таймлайна пилота с t <= timeMs (или null). */
+export function timelineStateAt(timeline, timeMs) {
+  if (!Array.isArray(timeline) || !timeline.length) return null;
+  const t = Number(timeMs);
+  if (!Number.isFinite(t)) return null;
+  let lo = 0, hi = timeline.length - 1, best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const rec = timeline[mid];
+    if (!validTimelineRecord(rec)) break;
+    if (Number(rec[0]) <= t) { best = mid; lo = mid + 1; } else { hi = mid - 1; }
+  }
+  if (best < 0) return null;
+  const rec = timeline[best];
+  const flags = Number(rec[3]) || 0;
+  const finRaw = rec.length > 4 && rec[4] != null ? Number(rec[4]) : null;
+  return {
+    t: Number(rec[0]),
+    prog: Number(rec[1]) || 0,
+    timeMs: Number(rec[2]) || 0,
+    flags,
+    done: !!(flags & 1),
+    failed: !!(flags & 2),
+    finMs: finRaw != null && Number.isFinite(finRaw) ? finRaw : null,
+  };
+}
+
+function timelineCountAt(timeline, timeMs) {
+  if (!Array.isArray(timeline) || !timeline.length) return 0;
+  const t = Number(timeMs);
+  if (!Number.isFinite(t)) return 0;
+  let lo = 0, hi = timeline.length - 1, count = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const rec = timeline[mid];
+    if (!validTimelineRecord(rec)) break;
+    if (Number(rec[0]) <= t) { count = mid + 1; lo = mid + 1; } else { hi = mid - 1; }
+  }
+  return count;
+}
+
+/** Детерминированная «ревизия» race-данных на момент повтора (для studioStep). */
+export function timelineRevision(pilots, timeMs) {
+  const list = Array.isArray(pilots) ? pilots : [];
+  let sum = 0;
+  for (const p of list) {
+    if (p && Array.isArray(p.timeline)) sum += timelineCountAt(p.timeline, timeMs);
+  }
+  return sum;
+}

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { compassTicks, activeRaceTime } from '../public/fpv-utils.js';
 import { escapeHtml, fmtSec, fmtTime } from '../public/ui-format.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from '../public/net-clock.js';
-import { normalizeQuat, slerpQuat, sampleAt, replayDuration } from '../public/replay-player.js';
+import { normalizeQuat, slerpQuat, sampleAt, replayDuration, replayHasTimeline, timelineStateAt, timelineRevision } from '../public/replay-player.js';
 import { replayApiMode, replayListUrl, replayGetUrl, replayDownloadUrl, replayDownloadZipUrl, replayDeleteUrl } from '../public/replay-api.js';
 import {
   createStudioState, studioSetEnabled, studioManualView, studioClearOverride,
@@ -145,6 +145,34 @@ check('повтор: slerp/нормализация и длительность'
   assert.equal(replayDuration(data), 13000);
   assert.equal(replayDuration({ durationMs: 5000, pilots: [] }), 5000);
   assert.equal(replayDuration({ pilots: [{ samples: [[0]] }] }), 0);
+});
+
+check('повтор v2: таймлайн состояния пилота и ревизия для режиссёра', () => {
+  const timeline = [
+    [100, 1, 100, 0],
+    [500, 3, 500, 0],
+    [1200, 10, 1200, 1, 1250],
+  ];
+  assert.equal(timelineStateAt(timeline, 50), null);
+  assert.equal(timelineStateAt(timeline, 100).prog, 1);
+  const mid = timelineStateAt(timeline, 600);
+  assert.equal(mid.prog, 3);
+  assert.equal(mid.timeMs, 500);
+  assert.equal(mid.done, false);
+  const fin = timelineStateAt(timeline, 2000);
+  assert.equal(fin.done, true);
+  assert.equal(fin.failed, false);
+  assert.equal(fin.finMs, 1250);
+  assert.equal(timelineStateAt([], 100), null);
+  const failed = timelineStateAt([[0, 2, 200, 2]], 10);
+  assert.equal(failed.failed, true);
+  assert.equal(failed.done, false);
+  assert.equal(replayHasTimeline({ pilots: [{ samples: [[0, 0, 0, 0, 0, 0, 0, 1]] }] }), false);
+  assert.equal(replayHasTimeline({ pilots: [{ timeline }] }), true);
+  assert.equal(replayHasTimeline([{ timeline: [] }]), false);
+  assert.equal(timelineRevision([{ timeline }, { timeline: [[0, 2, 0, 2]] }], 600), 3);
+  assert.equal(timelineRevision([{ timeline }, { timeline: [[0, 2, 0, 2]] }], 50), 1);
+  assert.equal(timelineRevision([], 600), 0);
 });
 
 check('повторы: API локального релея и сайта', () => {

@@ -100,9 +100,12 @@ async function seedReplay() {
   await host.wait((m) => m.t === 'room' && m.room && m.room.started);
   host.send({ t: 'control', raceStartedAt: Date.now(), race: 'utt1' });
   await guest.wait((m) => m.t === 'room' && Number(m.room && m.room.raceStartedAt) > 0);
-  for (let i = 0; i < 24; i += 1) {
-    host.send({ t: 'st', p: [i * 0.2, 1 + i * 0.05, 0], q: [0, 0, 0, 1] });
-    guest.send({ t: 'st', p: [-i * 0.2, 1, i * 0.15], q: [0, 0, 0, 1] });
+  for (let i = 0; i < 70; i += 1) {
+    host.send({ t: 'st', p: [i * 0.2, 1 + (i % 24) * 0.05, 0], q: [0, 0, 0, 1] });
+    guest.send({ t: 'st', p: [-i * 0.2, 1, (i % 24) * 0.15], q: [0, 0, 0, 1] });
+    const sec = Math.round(i * 55) / 1000;
+    host.send({ t: 'race', name: 'Хост повтора', prog: Math.min(10, Math.floor(i / 3) + 1), time: sec, done: false, failed: false, fin: null, track: 'utt1' });
+    guest.send({ t: 'race', name: 'Гость повтора', prog: Math.min(10, Math.floor(i / 4)), time: sec, done: false, failed: false, fin: null, track: 'utt1' });
     await sleep(55);
   }
   host.send({
@@ -218,17 +221,20 @@ try {
     const seek = document.getElementById('rpSeek');
     const views = document.querySelectorAll('#rpViews button[data-replay-view]');
     const leaders = document.querySelector('#rpViews button[data-replay-view="leaders"]');
-    if (!play || !title || !seek || !leaders || views.length < 4) return null;
+    const director = document.querySelector('#rpViews button[data-replay-view="director"]');
+    if (!play || !title || !seek || !leaders || !director || views.length < 5) return null;
     return {
       title: title.textContent || '',
       max: Number(seek.max),
       views: views.length,
       leaders: leaders.textContent.trim(),
+      directorDisabled: !!director.disabled,
     };
   }, 15000, 'replay hud');
   if (!/Запись для браузера/.test(hud.title) || !(hud.max > 0) || hud.leaders !== 'Лидеры') {
     throw new Error('HUD повтора неверен: ' + JSON.stringify(hud));
   }
+  if (hud.directorDisabled) throw new Error('кнопка режиссёра disabled для записи с таймлайном: ' + JSON.stringify(hud));
 
   const t1 = await evalJs(`document.getElementById('rpTime').textContent`);
   await sleep(300);
@@ -243,7 +249,7 @@ try {
     const leadersBtn = document.querySelector('#rpViews button[data-replay-view="leaders"]');
     leadersBtn.click();
     const leadersSel = leadersBtn.classList.contains('sel');
-    const pilotBtn = document.querySelector('#rpViews button[data-replay-view]:not([data-replay-view="overview"]):not([data-replay-view="leaders"])');
+    const pilotBtn = document.querySelector('#rpViews button[data-replay-view]:not([data-replay-view="overview"]):not([data-replay-view="leaders"]):not([data-replay-view="director"])');
     pilotBtn.click();
     const sel = pilotBtn.classList.contains('sel');
     const leadersCleared = !leadersBtn.classList.contains('sel');
@@ -257,12 +263,37 @@ try {
   }
   const canvas = await evalJs(`(() => { const c = document.querySelector('#app canvas'); return !!c && c.width > 0 && c.height > 0; })()`);
   if (!canvas) throw new Error('canvas повтора не создан');
+
+  /* Режиссёрский вид: кнопка включается на записи v2 с таймлайном,
+     статус плана виден, камера/план выбираются автоматически. */
+  await evalJs(`(() => {
+    const s = document.getElementById('rpSeek');
+    s.value = String(Math.min(Number(s.max), 3200));
+    s.dispatchEvent(new Event('input', { bubbles: true }));
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('#rpViews button[data-replay-view="director"]').click();
+  })()`);
+  const director = await waitExpr(() => {
+    const btn = document.querySelector('#rpViews button[data-replay-view="director"]');
+    const st = document.getElementById('rpDirStatus');
+    if (!btn || !btn.classList.contains('sel') || !st || st.hidden) return null;
+    const text = st.textContent || '';
+    if (!text.includes('🎬') || !text.trim()) return null;
+    return { text };
+  }, 4000, 'replay director view');
+  if (/Старт заезда/.test(director.text)) throw new Error('режиссёр остался на стартовом плане после перемотки: ' + JSON.stringify(director));
+  await evalJs(`document.querySelector('#rpViews button[data-replay-view="overview"]').click()`);
+  await waitExpr(() => {
+    const btn = document.querySelector('#rpViews button[data-replay-view="overview"]');
+    const st = document.getElementById('rpDirStatus');
+    return btn && btn.classList.contains('sel') && st && st.hidden ? { ok: true } : null;
+  }, 3000, 'replay director off');
   if (cdpState.exceptions.length) {
     throw new Error('JS exceptions: ' + JSON.stringify(cdpState.exceptions.map(
       (e) => e.exception?.description || e.text || 'exception',
     )));
   }
-  console.log(JSON.stringify({ ok: true, id: rec.id, hud, t1, t2 }));
+  console.log(JSON.stringify({ ok: true, id: rec.id, hud, director, t1, t2 }));
   console.log('OK: браузер открыл список повторов и 3D-повтор заезда');
 } catch (err) {
   console.error('FAIL: ' + (err && err.stack ? err.stack : err));

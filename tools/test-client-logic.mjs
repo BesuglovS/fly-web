@@ -13,6 +13,7 @@ import {
   createStudioState, studioSetEnabled, studioManualView, studioClearOverride,
   studioStep, studioFocusIds, studioReasonLabel, leaderGroupIds, applyServerResults,
   STUDIO_MAX_HOLD_MS, STUDIO_OVERRIDE_MS, STUDIO_PLACE_MOVE_TTL_MS,
+  studioSetCfg, EVENT_PRIORITY, EVENT_MAJOR_MIN, STUDIO_CATCH_ETA,
 } from '../public/studio-director.js';
 
 let failed = 0;
@@ -472,6 +473,67 @@ check('лидер-группа: единая функция с гистерез�
   assert.deepEqual(wide, ['1', '2', '3']);
   const single = leaderGroupIds(active, { leadIds: [] }, { max: 1 });
   assert.deepEqual(single, ['1']);
+});
+
+check('студия: вектор скорости включает «намерение» дуэли (catchEta)', () => {
+  const p = (id, place, prog, z, vz) => ({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z, speed: 5, alt: 2, vx: 0, vy: 0, vz,
+  });
+  const base = (pilots) => ({
+    running: true, phase: 'running', totalGates: 40, clockMs: 5000, pilots,
+  });
+  /* 5 ворот и 64 м — вне строгого порога (4 / 55), но преследователь
+     догоняет за 8 с ≤ STUDIO_CATCH_ETA (10 с) → план дуэли берётся заранее. */
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const intent = studioStep(s, base([p(1, 1, 10, 0, 0), p(2, 2, 5, 64, -8)]), 1000);
+  assert.equal(intent.shot.kind, 'battle');
+  assert.ok(intent.shot.closing > 0, 'скорость сближения положительна');
+  assert.ok(intent.shot.catchEta <= STUDIO_CATCH_ETA, 'ETA ' + intent.shot.catchEta);
+  assert.ok(Math.abs(intent.shot.gapM - 64) < 1e-6);
+  /* Без сближения та же пара вне строгих порогов дуэлью не считается. */
+  const s2 = createStudioState();
+  studioSetEnabled(s2, true, 0);
+  const still = studioStep(s2, base([p(1, 1, 10, 0, 0), p(2, 2, 5, 64, 0)]), 1000);
+  assert.notEqual(still.shot.kind, 'battle');
+  /* Более быстрое сближение даёт меньший ETA и больший бонус намерения. */
+  const s3 = createStudioState();
+  studioSetEnabled(s3, true, 0);
+  const fast = studioStep(s3, base([p(1, 1, 10, 0, 0), p(2, 2, 5, 64, -14)]), 1000);
+  assert.equal(fast.shot.kind, 'battle');
+  assert.ok(fast.shot.catchEta < intent.shot.catchEta);
+});
+
+check('студия: настройки режиссёра (напор/удержание/порог) и приоритеты событий', () => {
+  const s = createStudioState();
+  const lo = studioSetCfg(s, { aggression: -1, minHoldMs: 10, margin: 0 });
+  assert.equal(lo.aggression, 0);
+  assert.equal(lo.minHoldMs, 1500);
+  assert.equal(lo.margin, 0.05);
+  const hi = studioSetCfg(s, { aggression: 'плохо', minHoldMs: 99999, margin: 9 });
+  assert.equal(hi.aggression, 0.5, 'мусор не ломает значение по умолчанию');
+  assert.equal(hi.minHoldMs, 10000);
+  assert.equal(hi.margin, 0.6);
+  assert.equal(EVENT_MAJOR_MIN, 4);
+  assert.ok(EVENT_PRIORITY.finish >= EVENT_MAJOR_MIN);
+  assert.ok(EVENT_PRIORITY.lead >= EVENT_MAJOR_MIN);
+  assert.ok(EVENT_PRIORITY.dropout >= EVENT_MAJOR_MIN);
+  assert.ok(EVENT_PRIORITY.gate < EVENT_MAJOR_MIN);
+  /* События студии получают числовой приоритет из единой шкалы. */
+  studioSetEnabled(s, true, 0);
+  const snap = (pilots, clock) => ({
+    running: true, phase: 'running', totalGates: 40, clockMs: clock, pilots,
+  });
+  const p = (id, place, prog, extra) => Object.assign({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z: id * 10, speed: 5, alt: 2,
+  }, extra || {});
+  studioStep(s, snap([p(1, 1, 10), p(2, 2, 5)], 5000), 1000);
+  const fin = studioStep(s, snap([p(1, 1, 40, { done: true, fin: 12 }), p(2, 2, 5)], 5600), 1600);
+  const ev = fin.events.find(e => e.kind === 'finish');
+  assert.ok(ev);
+  assert.equal(ev.priority, EVENT_PRIORITY.finish);
 });
 
 check('студия: серверные результаты сопоставляются по sid, однофамильцы не путаются', () => {

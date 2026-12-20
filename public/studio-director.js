@@ -39,10 +39,20 @@ export const STUDIO_START_OVERVIEW_MS = 2500;
 export const STUDIO_PLACE_MOVE_TTL_MS = 3000;
 export const STUDIO_EVENT_COOLDOWN_MS = 1100;
 const STUDIO_SWITCH_MARGIN = 0.18;
+/* Приоритет события эфира (шкала из прототипа broadcast-lab): чем выше,
+   тем крупнее событие для фильтра ленты, звука и будущих перехватов. */
+export const EVENT_PRIORITY = {
+  record: 10, finish: 9, fail: 7, lead: 6, overtake: 6,
+  dropout: 5, rejoin: 4, duel: 4, sector: 3, gate: 2, start: 3,
+};
+export const EVENT_MAJOR_MIN = 4;
+/* Сближение в дуэли: «борьба вот-вот начнётся», если B догоняет A за ≤ ETA с. */
+export const STUDIO_CATCH_ETA = 10;
 
 export function createStudioState() {
   return {
     enabled: false,
+    cfg: { aggression: 0.5, minHoldMs: STUDIO_MIN_HOLD_MS, margin: STUDIO_SWITCH_MARGIN },
     current: null,
     currentSince: null,
     prev: new Map(),
@@ -112,6 +122,23 @@ export function studioClearOverride(state) {
   state.overrideUntil = 0;
   state.overrideView = '';
   state.overrideLocked = false;
+}
+
+/**
+ * Настройки режиссёра (применяются вживую, сохраняются вызывающей стороной):
+ *   aggression 0..1 — напор: выше → легче жёсткая склейка (finish/battle/leader);
+ *   minHoldMs 1500..10000 — минимальное удержание плана;
+ *   margin 0.05..0.6 — запас смены плана по score.
+ * Значения по умолчанию совпадают с прежними константами.
+ */
+export function studioSetCfg(state, patch) {
+  if (!state) return null;
+  const p = patch || {};
+  const cur = state.cfg || (state.cfg = { aggression: 0.5, minHoldMs: STUDIO_MIN_HOLD_MS, margin: STUDIO_SWITCH_MARGIN });
+  if ('aggression' in p) cur.aggression = Math.max(0, Math.min(1, num(p.aggression, 0.5)));
+  if ('minHoldMs' in p) cur.minHoldMs = Math.max(1500, Math.min(10000, num(p.minHoldMs, STUDIO_MIN_HOLD_MS)));
+  if ('margin' in p) cur.margin = Math.max(0.05, Math.min(0.6, num(p.margin, STUDIO_SWITCH_MARGIN)));
+  return cur;
 }
 
 function num(v, fallback) {
@@ -246,12 +273,32 @@ function battlePairs(active, heldKey) {
       && (m.dist == null || m.dist <= STUDIO_BATTLE_DIST);
     const relaxed = m.gapGates <= STUDIO_BATTLE_KEEP_GATES
       && (m.dist == null || m.dist <= STUDIO_BATTLE_KEEP_DIST);
-    if (!strict && !(relaxed && key === heldKey)) continue;
+    /* Сближение по вектору относительной скорости вдоль линии визирования:
+       closing > 0, когда преследователь B догоняет лидера A. */
+    let closing = 0;
+    if (m.dist != null && m.dist > 0.01) {
+      const dx = (Number(a.x) - Number(b.x)) / m.dist;
+      const dy = (Number(a.y) - Number(b.y)) / m.dist;
+      const dz = (Number(a.z) - Number(b.z)) / m.dist;
+      const dvx = num(b.vx, 0) - num(a.vx, 0);
+      const dvy = num(b.vy, 0) - num(a.vy, 0);
+      const dvz = num(b.vz, 0) - num(a.vz, 0);
+      closing = dvx * dx + dvy * dy + dvz * dz;
+    }
+    const catchEta = closing > 0.35 && m.dist != null ? m.dist / closing : Infinity;
+    /* Намерение: преследователь догонит за ≤ STUDIO_CATCH_ETA с (борьба
+       «вот-вот начнётся») — допускаем пару чуть дальше обычного радиуса. */
+    const intent = catchEta <= STUDIO_CATCH_ETA
+      && m.gapGates <= STUDIO_BATTLE_KEEP_GATES
+      && m.dist != null && m.dist <= STUDIO_BATTLE_KEEP_DIST * 2;
+    if (!strict && !intent && !(relaxed && key === heldKey)) continue;
     const aheadPlace = Math.max(1, num(a.place, i + 1));
     let score = battleScore(a, b, m.gapGates, m.dist, aheadPlace);
     if (key === heldKey) score += 0.28;
+    if (intent) score += 0.85 * (1 - Math.min(1, catchEta / STUDIO_CATCH_ETA));
     out.push({
-      a, b, key, aheadPlace, gapGates: m.gapGates, dist: m.dist, score,
+      a, b, key, aheadPlace, gapGates: m.gapGates, dist: m.dist, gapM: m.dist,
+      closing, catchEta, score,
     });
   }
   out.sort((x, y) => y.score - x.score);
@@ -299,6 +346,7 @@ function addEvent(state, now, clockMs, kind, text, ids) {
     ids: list,
     at: now,
     clockMs: Math.max(0, num(clockMs, 0)),
+    priority: EVENT_PRIORITY[kind] || 1,
     expiresAt: now + STUDIO_EVENT_TTL_MS,
   };
   state.events.push(ev);
@@ -596,7 +644,12 @@ function buildCandidates(state, snap, now) {
       const evBonus = eventBonus(state.events, now, aId, bId);
       const pairScore = b.score + evBonus + 0.12;
       const label = 'Дуэль за ' + b.aheadPlace + '-е место';
-      list.push(makeShot('battle', [aId, bId], '', label, 'battle', pairScore));
+      const battleShot = makeShot('battle', [aId, bId], '', label, 'battle', pairScore);
+      battleShot.gapM = b.gapM != null ? b.gapM : null;
+      battleShot.gapGates = b.gapGates;
+      if (Number.isFinite(b.catchEta)) battleShot.catchEta = b.catchEta;
+      if (Number.isFinite(b.closing)) battleShot.closing = b.closing;
+      list.push(battleShot);
       battleByPilot.set(aId, Math.max(battleByPilot.get(aId) || 0, b.score + evBonus));
       battleByPilot.set(bId, Math.max(battleByPilot.get(bId) || 0, b.score + evBonus));
     }
@@ -671,16 +724,22 @@ function pickShot(state, candidates, now) {
   }
 
   /* Крупное событие (финиш, смена лидера, обгон) пробивает минимальное
-     удержание, если даёт заметный прирост приоритета. */
-  const hardCut = top.key !== cur.key && (top.score - curCand.score) >= 1.15
+     удержание, если даёт заметный прирост приоритета. Порог зависит от
+     «напора» режиссёра (cfg.aggression; 0.5 → прежние 1.15). */
+  const cfg = state.cfg || {};
+  const aggression = num(cfg.aggression, 0.5);
+  const minHold = num(cfg.minHoldMs, STUDIO_MIN_HOLD_MS);
+  const margin = num(cfg.margin, STUDIO_SWITCH_MARGIN);
+  const hardNeed = 1.15 + (0.5 - aggression) * 0.6;
+  const hardCut = top.key !== cur.key && (top.score - curCand.score) >= hardNeed
     && (top.reason === 'finish' || top.reason === 'battle' || top.reason === 'leader'
       || top.kind === 'battle' || top.kind === 'finish');
-  if (age < STUDIO_MIN_HOLD_MS && !hardCut) {
+  if (age < minHold && !hardCut) {
     state.current = curCand;
     return curCand;
   }
 
-  if (top.key !== cur.key && top.score > curCand.score + STUDIO_SWITCH_MARGIN) {
+  if (top.key !== cur.key && top.score > curCand.score + margin) {
     state.current = top;
     state.currentSince = now;
     return top;

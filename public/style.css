@@ -504,6 +504,13 @@
   #specHud .studio-duel{margin-top:3px;padding-top:4px;border-top:1px solid rgba(159,208,255,.14);
     color:#b9cde4;font-size:10px;font-variant-numeric:tabular-nums}
   #specHud .studio-duel b{color:#ffe066}
+  #specHud .studio-duel em{font-style:normal;color:#9fd0ff}
+  #specHud .studio-duel-bar{height:5px;margin:4px 0 2px;border-radius:3px;overflow:hidden;
+    background:rgba(159,208,255,.16)}
+  #specHud .studio-duel-bar span{display:block;height:100%;width:0;border-radius:3px;
+    background:linear-gradient(90deg,#5cd6ff,#ffe066);transition:width .18s}
+  #specHud .studio-duel-catch{color:#8fb8e0;font-size:9.5px}
+  #specHud .studio-duel-catch.hot{color:#ffe066;font-weight:600}
   #specHud .studio-summary{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   #specHud .studio-summary > div{display:flex;flex-direction:column;gap:1px;min-width:0}
   #specHud .studio-summary span{color:#8fb8e0;font-size:9.5px;letter-spacing:.3px}
@@ -539,10 +546,16 @@
     background:rgba(6,12,20,.8);border-left:3px solid #5cd6ff;color:#dcebff;font-size:10.5px;line-height:1.35}
   #specHud .studio-event time{color:#8fb8e0;font-size:9.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
   #specHud .studio-event span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #specHud .studio-feed{pointer-events:auto}
+  #specHud .studio-event{cursor:pointer;transition:background .12s,border-color .12s}
+  #specHud .studio-event:hover{background:rgba(159,208,255,.18)}
   #specHud .studio-event.ev-lead{border-left-color:#ffe066;color:#ffe9a8}
   #specHud .studio-event.ev-overtake{border-left-color:#5cd6ff;color:#d8f3ff}
   #specHud .studio-event.ev-finish{border-left-color:#39d353;color:#d8ffe4}
   #specHud .studio-event.ev-fail{border-left-color:#ff5c4d;color:#ffd8d4}
+  #specHud .studio-event.ev-dropout{border-left-color:#ff5c4d;color:#ffb3ab}
+  #specHud .studio-event.ev-rejoin{border-left-color:#39d353;color:#d8ffe4}
+  #specHud .studio-event.ev-record{border-left-color:#ffe066;color:#fff3c4}
   #specHud .studio-event.ev-gate{border-left-color:#9fd0ff}
   @media (max-aspect-ratio: 9/10), (max-width:700px){
     #specHud .spec-half{width:100%;height:50%;left:0;right:0}
@@ -937,8 +950,19 @@
 
 /* ---------- Студия: лента/тикер/оператор/повтор/«нет связи» ---------- */
 #specHud .studio-feed-tools{display:flex;gap:6px;pointer-events:auto;justify-content:flex-end}
+#specHud .studio-tune{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:7px 9px;
+  border-radius:8px;background:rgba(6,12,20,.92);border:1px solid rgba(159,208,255,.32);
+  pointer-events:auto;font-size:10px;color:#b9cde4}
+#specHud .studio-tune[hidden]{display:none}
+#specHud .studio-tune label{display:flex;align-items:center;gap:5px;white-space:nowrap;
+  font-size:9.5px;color:#9fd0ff}
+#specHud .studio-tune input[type=range]{width:74px;height:16px;accent-color:#5cd6ff}
+#specHud .studio-tune-cams,#specHud .studio-tune-export{display:flex;gap:4px;align-items:center}
+#specHud .studio-tune .spec-btn{padding:3px 7px;font-size:9.5px;min-height:0}
 #specHud.studio-clean .studio-feed-tools,
-#specHud.studio-compact .studio-feed-tools{display:none}
+#specHud.studio-clean .studio-tune,
+#specHud.studio-compact .studio-feed-tools,
+#specHud.studio-compact .studio-tune{display:none}
 #specHud .studio-ticker{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);display:flex;flex-direction:column;gap:2px;
   padding:8px 14px;border-radius:10px;background:rgba(8,12,18,.78);border:1px solid rgba(159,208,255,.28);
   color:#eaf3ff;font-size:12px;font-weight:600;pointer-events:none;z-index:4;text-align:center}
@@ -953,6 +977,12 @@
 #specHud .studio-feed .studio-event.ev-dropout span{color:#ffb3a8}
 #specHud .studio-feed .studio-event.ev-rejoin span{color:#a8f0c0}
 #specHud .studio-freecam.on,#specHud .studio-instant.on{border-color:rgba(255,224,102,.7);color:#ffe066}
+#specHud .studio-replay-frame{position:absolute;inset:0;border:2px solid rgba(255,224,102,.8);
+  border-radius:10px;box-shadow:inset 0 0 26px rgba(255,224,102,.16);pointer-events:none;z-index:5}
+#specHud .studio-replay-frame[hidden]{display:none}
+#specHud .studio-replay-frame span{position:absolute;left:14px;top:10px;padding:2px 7px;border-radius:5px;
+  background:rgba(6,12,20,.86);border:1px solid rgba(255,224,102,.55);color:#ffe066;
+  font-size:10px;font-weight:700;letter-spacing:.4px}
 body.broadcast-mode{cursor:none}
 /* Доступность: скрытый визуально, но озвучиваемый скринридером статус. */
 .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;

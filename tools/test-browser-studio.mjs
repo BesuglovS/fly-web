@@ -312,8 +312,24 @@ try {
     const text = (feed && feed.textContent) || '';
     const bt = (badge && badge.textContent) || '';
     if (!text.includes('Финиш') || !bt.includes('СТУДИЯ')) return null;
-    return { feed: text, badge: bt };
+    const row = feed.querySelector('.studio-event[data-clock]');
+    return { feed: text, badge: bt, eventClock: row ? row.dataset.clock : '' };
   }, 5000, 'finish event feed');
+  if (!finished.eventClock) throw new Error('у события ленты нет таймкода для повтора: ' + JSON.stringify(finished));
+
+  /* Клик по событию ленты запускает повтор именно этого момента (REPLAY-рамка). */
+  await evalJs('document.querySelector("#studioFeed .studio-event").click()');
+  const eventReplay = await waitExpr(() => {
+    const frame = document.getElementById('studioReplayFrame');
+    const badge = document.getElementById('specBadge');
+    if (!frame || frame.hidden || !badge || !badge.textContent.includes('ПОВТОР')) return null;
+    return { badge: badge.textContent, label: (frame.querySelector('span') || {}).textContent || '' };
+  }, 2000, 'replay by feed event');
+  if (!/REPLAY/.test(eventReplay.label)) throw new Error('нет метки REPLAY: ' + JSON.stringify(eventReplay));
+  await waitExpr(() => {
+    const frame = document.getElementById('studioReplayFrame');
+    return frame && frame.hidden ? { ok: true } : null;
+  }, 5000, 'event replay ended');
 
   await evalJs('document.querySelector("#specViews button[data-view=\\"overview\\"]").click()');
   const manual = await waitExpr(() => {
@@ -363,6 +379,58 @@ try {
     const b = document.getElementById('studioSoundBtn');
     return b && b.textContent.includes('🔊') ? { text: b.textContent } : null;
   }, 2000, 'sound toggle');
+
+  /* Пульт режиссёра: открытие, сохранение настроек, пресеты камер. */
+  await evalJs('document.getElementById("studioTuneBtn").click()');
+  const tunePanel = await waitExpr(() => {
+    const p = document.getElementById('studioTune');
+    const a = document.getElementById('stAggr');
+    const d = document.getElementById('stDelay');
+    if (!p || p.hidden || !a || !d) return null;
+    return { hidden: p.hidden };
+  }, 2000, 'tuner panel');
+  await evalJs(`(() => {
+    const set = (id, v) => { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+    set('stAggr', '0.8');
+    set('stDelay', '2');
+  })()`);
+  const tuneSaved = await waitExpr(() => {
+    try{
+      const o = JSON.parse(localStorage.getItem('pioneer-web-fly-studio-cfg') || 'null');
+      if (!o || Math.abs(Number(o.aggression) - 0.8) > 0.001) return null;
+      if (Math.abs(Number(o.delayMs) - 2) > 0.001) return null;
+      return { aggression: o.aggression, delayMs: o.delayMs };
+    }catch(_){ return null; }
+  }, 2000, 'tuner persisted');
+  await evalJs(`(() => {
+    const el = document.getElementById('stDelay');
+    el.value = '0';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await evalJs(`(() => {
+    const b = document.querySelector('#studioTune .st-cam[data-cam="1"]');
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+  })()`);
+  const presetSaved = await waitExpr(() => {
+    try{
+      const o = JSON.parse(localStorage.getItem('pioneer-web-fly-studio-cfg') || 'null');
+      const c = o && Array.isArray(o.cams) ? o.cams[0] : null;
+      return c && Number.isFinite(Number(c.x)) && Number.isFinite(Number(c.fov)) ? c : null;
+    }catch(_){ return null; }
+  }, 2000, 'camera preset saved');
+  await evalJs('document.querySelector("#studioTune .st-cam[data-cam=\\"1\\"]").click()');
+  await waitExpr(() => {
+    const b = document.querySelector('#specViews .studio-freecam');
+    const badge = document.getElementById('specBadge');
+    return b && b.classList.contains('on') && badge && badge.textContent.includes('ОПЕРАТОР')
+      ? { ok: true } : null;
+  }, 2500, 'camera preset applied');
+  await evalJs('document.querySelector("#specViews .studio-freecam").click()');
+  await waitExpr(() => {
+    const b = document.querySelector('#specViews .studio-freecam');
+    return b && !b.classList.contains('on') ? { ok: true } : null;
+  }, 2500, 'preset freecam off');
+
   await evalJs('document.querySelector("#specViews .studio-freecam").click()');
   const freecam = await waitExpr(() => {
     const b = document.querySelector('#specViews .studio-freecam');
@@ -379,10 +447,16 @@ try {
   const instant = await waitExpr(() => {
     const b = document.querySelector('#specViews .studio-instant');
     const badge = document.getElementById('specBadge');
-    return b && b.classList.contains('on') && badge && badge.textContent.includes('ПОВТОР')
-      ? { badge: badge.textContent } : null;
+    const frame = document.getElementById('studioReplayFrame');
+    if (!b || !b.classList.contains('on') || !badge || !badge.textContent.includes('ПОВТОР')) return null;
+    if (!frame || frame.hidden) return null;
+    return { badge: badge.textContent };
   }, 3000, 'instant replay');
   await evalJs('document.querySelector("#specViews .studio-instant").click()');
+  await waitExpr(() => {
+    const frame = document.getElementById('studioReplayFrame');
+    return frame && frame.hidden ? { ok: true } : null;
+  }, 2500, 'instant replay frame hidden');
 
   await evalJs('document.querySelector("#specViews .studio-toggle").click()');
   const off = await waitExpr(() => {
@@ -408,11 +482,12 @@ try {
     gateView,
     layouts: { compact: compactLayout, clean: cleanLayout, hotLayout },
     finish: finished.feed,
+    eventReplay,
     manual,
     locked,
     backAuto,
     off,
-    features: { feedFilter, soundBtn, freecam, instant },
+    features: { feedFilter, soundBtn, tunePanel, tuneSaved, presetSaved, freecam, instant },
   }));
   console.log('OK: режим студии — план, события, раскладки, фиксация и возврат к авто');
 } catch (err) {

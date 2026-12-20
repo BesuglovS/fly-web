@@ -6181,9 +6181,19 @@ let specLeadIds = [];   /* состав группы «Лидеры» с про�
 const SPEC_COLORS = ['#ffe066', '#5cd6ff', '#39d353', '#ff7ab8', '#ff9f43', '#b18cff'];
 const specCamOverview = new THREE.PerspectiveCamera(62, 1, 0.1, 2500);
 const specCamDirector = new THREE.PerspectiveCamera(105, 1, 0.1, 1200);
+const specCamChase = new THREE.PerspectiveCamera(72, 1, 0.1, 1500);
+const specCamGate = new THREE.PerspectiveCamera(52, 1, 0.1, 2500);
+const specCamPip = new THREE.PerspectiveCamera(SPEC_FOV, 1, 0.1, 1200);
 const _specMapV = new THREE.Vector3();
 const _specCamV = new THREE.Vector3();
 const _specCamDesired = new THREE.Vector3();
+const _specChasePos = new THREE.Vector3();
+const _specChaseTarget = new THREE.Vector3();
+const _specGateTarget = new THREE.Vector3();
+const STUDIO_PIP_W = 240;
+const STUDIO_PIP_H = 135;
+const STUDIO_PIP_RIGHT = 14;
+const STUDIO_PIP_BOTTOM = 340;
 
 /* ---------- режим студии: автовыбор вида и события заезда ---------- */
 const STUDIO_PREF_KEY = 'pioneer-web-fly-studio';
@@ -6929,6 +6939,96 @@ function specOverviewCamera(racers, aspect, dt){
   return specCamOverview;
 }
 
+function specStudioPipVisible(W, H){
+  return W >= 900 && H >= 620 && specStudioLayout !== 'clean';
+}
+function specStudioPipPilot(shot, racers){
+  if(!shot || shot.kind !== 'battle') return null;
+  const ids = studioFocusIds(shot);
+  if(!ids.length) return null;
+  return specPilotById(racers, ids[0]);
+}
+/* Погоня за бортом: третье лицо, сглаженное по положению/ориентации. */
+function specChaseCamera(p, aspect, dt){
+  if(!p || !p.obj) return null;
+  const obj = p.obj;
+  _specChasePos.set(0, 2.05, -6.2).applyQuaternion(obj.quaternion).add(obj.position);
+  _specChaseTarget.set(0, 0.35, 2.8).applyQuaternion(obj.quaternion).add(obj.position);
+  const st = specCamChase.userData;
+  const id = String(p.userId);
+  if(!st.target) st.target = new THREE.Vector3();
+  if(!st.init || st.pilotId !== id){
+    specCamChase.position.copy(_specChasePos);
+    st.target.copy(_specChaseTarget);
+    st.pilotId = id;
+    st.init = true;
+  } else {
+    const step = (dt > 0 && dt < 0.25) ? dt : (1 / 60);
+    const k = 1 - Math.exp(-step / 0.11);
+    specCamChase.position.lerp(_specChasePos, k);
+    st.target.lerp(_specChaseTarget, k);
+  }
+  specCamChase.aspect = aspect;
+  specCamChase.updateProjectionMatrix();
+  specCamChase.up.set(0, 1, 0);
+  specCamChase.lookAt(st.target);
+  specCamChase.updateMatrixWorld(true);
+  return specCamChase;
+}
+/* Камера у ворот: сбоку от рамы, слегка до неё, с наведением на борт/ворота. */
+function specGateCamera(gateIndex, targetPilot, aspect){
+  const gates = levelGates || [];
+  const idx = Math.max(0, Math.min(gates.length - 1, Number(gateIndex) || 0));
+  let g = gates[idx];
+  if(!g || !Array.isArray(g.pos)) g = gates.find(x => x && x.type === 'ring' && Array.isArray(x.pos)) || null;
+  if(!g || !Array.isArray(g.pos)) return null;
+  const yaw = Number(g.faceYaw) || 0;
+  const r = Number(g.r) || 3;
+  const side = ((idx % 2) ? -1 : 1) * (r + 5.4);
+  const zoff = -3.2;
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
+  const x = g.pos[0] + cos * side + sin * zoff;
+  const z = g.pos[2] - sin * side + cos * zoff;
+  const gy = groundHeightAt(x, z);
+  const y = Math.max((Number(g.pos[1]) || 0) + 0.4, gy + 1.6);
+  specCamGate.position.set(x, y, z);
+  _specGateTarget.set(g.pos[0], Number(g.pos[1]) || 0, g.pos[2]);
+  if(targetPilot && targetPilot.obj){
+    const pp = targetPilot.obj.position;
+    const d2 = pp.distanceToSquared(specCamGate.position);
+    if(d2 < 75 * 75){
+      const k = d2 < 22 * 22 ? 0.65 : 0.45;
+      _specGateTarget.lerp(pp, k);
+    }
+  }
+  specCamGate.aspect = aspect;
+  specCamGate.updateProjectionMatrix();
+  specCamGate.up.set(0, 1, 0);
+  specCamGate.lookAt(_specGateTarget);
+  specCamGate.updateMatrixWorld(true);
+  return specCamGate;
+}
+/* Картинка-в-картинке: FPV лидера дуэли поверх основного обзора пары. */
+function renderStudioPip(shot, racers){
+  const W = innerWidth, H = innerHeight;
+  if(!specStudioPipVisible(W, H) || !shot || shot.kind !== 'battle') return;
+  const p = specStudioPipPilot(shot, racers);
+  if(!p || !p.obj) return;
+  if(!specApplyCamera(specCamPip, p)) return;
+  specCamPip.aspect = STUDIO_PIP_W / STUDIO_PIP_H;
+  specCamPip.updateProjectionMatrix();
+  const x = W - STUDIO_PIP_RIGHT - STUDIO_PIP_W;
+  const y = STUDIO_PIP_BOTTOM;
+  renderer.setScissorTest(true);
+  renderer.setViewport(x, y, STUDIO_PIP_W, STUDIO_PIP_H);
+  renderer.setScissor(x, y, STUDIO_PIP_W, STUDIO_PIP_H);
+  const was = p.obj.visible;
+  p.obj.visible = false;
+  renderer.render(scene, specCamPip);
+  p.obj.visible = was;
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, W, H);
+}
 function renderDirector(dt){
   const W = innerWidth, H = innerHeight;
   renderer.setScissorTest(false);
@@ -6936,6 +7036,10 @@ function renderDirector(dt){
   const racers = specRacers();
   const shot = specStudioEffectiveShot();
   let fpvPilot = null;
+  let chasePilot = null;
+  let chaseCam = null;
+  let gateShot = null;
+  let gateCam = null;
   let group = null;
   let cutKey = '';
   if(shot){
@@ -6944,6 +7048,18 @@ function renderDirector(dt){
       cutKey = 'studio:' + shot.kind + ':' + shotPilotId;
       const p = racers.find(x => String(x.userId) === shotPilotId);
       if(p && specApplyCamera(specCamDirector, p)) fpvPilot = p;
+      else group = racers;
+    } else if(shot.kind === 'chase'){
+      cutKey = 'studio:chase:' + shotPilotId;
+      const p = racers.find(x => String(x.userId) === shotPilotId);
+      const cam = p ? specChaseCamera(p, W / H, dt) : null;
+      if(p && cam){ chasePilot = p; chaseCam = cam; }
+      else group = racers;
+    } else if(shot.kind === 'gate'){
+      cutKey = 'studio:gate:' + (Number(shot.gateIndex) || 0) + ':' + shotPilotId;
+      const p = racers.find(x => String(x.userId) === shotPilotId) || null;
+      const cam = specGateCamera(shot.gateIndex, p, W / H);
+      if(cam){ gateShot = shot; gateCam = cam; }
       else group = racers;
     } else if(shot.kind === 'leaders' || shot.kind === 'battle'){
       cutKey = 'studio:' + shot.kind + ':' +
@@ -6981,7 +7097,16 @@ function renderDirector(dt){
     if(fpvPilot.obj) fpvPilot.obj.visible = was;
     return;
   }
+  if(chasePilot && chaseCam){
+    renderer.render(scene, chaseCam);
+    return;
+  }
+  if(gateShot && gateCam){
+    renderer.render(scene, gateCam);
+    return;
+  }
   renderer.render(scene, specOverviewCamera(group && group.length ? group : racers, W / H, dt));
+  if(shot && shot.kind === 'battle') renderStudioPip(shot, racers);
 }
 
 function specHudBuild(){
@@ -7030,6 +7155,9 @@ function specHudBuild(){
         '</div>' +
         '<div class="studio-card-body" id="studioCardBody"></div>' +
       '</div>' +
+    '</div>' +
+    '<div class="studio-pip-label" id="studioPipLabel">' +
+      '<span>FPV</span><b id="studioPipName"></b>' +
     '</div>';
   specMapCanvas = document.getElementById('specMap');
   specMapCtx = specMapCanvas ? specMapCanvas.getContext('2d') : null;
@@ -7209,9 +7337,14 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
   const bodyEl = document.getElementById('studioCardBody');
   const feedEl = document.getElementById('studioFeed');
   const ctxEl = document.getElementById('studioContext');
+  const pipEl = document.getElementById('studioPipLabel');
+  const pipNameEl = document.getElementById('studioPipName');
   if(!tagEl || !titleEl || !bodyEl || !feedEl) return;
   const shot = studio && studio.shot;
   if(!shot) return;
+  const pipPilot = specStudioPipPilot(shot, racers);
+  const pipShown = !!(pipPilot && specStudioPipVisible(innerWidth, innerHeight));
+  const pipLabel = pipShown ? (pipPilot.name || 'Гонщик') : '';
   const tagText = studio.manual
     ? (studio.locked ? 'РУЧНОЙ ВЫБОР · 🔒' : 'РУЧНОЙ ВЫБОР')
     : 'СТУДИЯ';
@@ -7276,7 +7409,7 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
       '<span>' + escapeHtml(ev.text || '') + '</span>' +
     '</div>';
   }).join('');
-  const key = [tagText, titleText, bodyHtml, feedHtml, contextText].join('\u0001');
+  const key = [tagText, titleText, bodyHtml, feedHtml, contextText, pipShown ? pipLabel : ''].join('\u0001');
   if(key === specStudioHudKey) return;
   specStudioHudKey = key;
   tagEl.textContent = tagText;
@@ -7286,6 +7419,10 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
   if(ctxEl){
     ctxEl.textContent = contextText;
     ctxEl.style.display = contextText ? '' : 'none';
+  }
+  if(pipEl){
+    pipEl.classList.toggle('show', pipShown);
+    if(pipNameEl) pipNameEl.textContent = pipLabel;
   }
 }
 

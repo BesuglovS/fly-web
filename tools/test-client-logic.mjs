@@ -279,7 +279,7 @@ check('студия: ручной выбор перекрывает авто и 
   assert.ok(manual.overrideLeftMs > 0 && manual.overrideLeftMs <= STUDIO_OVERRIDE_MS);
   const resumed = studioStep(s, snap, t + STUDIO_OVERRIDE_MS + 101);
   assert.equal(resumed.manual, false);
-  assert.equal(resumed.shot.kind, 'fpv');
+  assert.ok(resumed.shot.kind === 'fpv' || resumed.shot.kind === 'chase');
   assert.equal(studioFocusIds(resumed.shot)[0], '1');
   assert.deepEqual(studioFocusIds({ kind: 'overview', ids: ['1'], pilotId: '' }), []);
   assert.deepEqual(studioFocusIds({ kind: 'battle', ids: ['1', '2'], pilotId: '' }), ['1', '2']);
@@ -322,6 +322,39 @@ check('студия: старт заезда, подиум и гистерези
   assert.equal(podium.shot.reason, 'podium');
   assert.match(podium.shot.label, /Победитель/);
   assert.equal(studioReasonLabel(podium.shot), 'ПОДИУМ');
+});
+
+check('студия: погоня и камера у финишных ворот', () => {
+  const p = (id, place, prog, z) => ({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z, speed: 5, alt: 2,
+  });
+  const base = (pilots, clock) => ({
+    running: true, phase: 'running', totalGates: 40, clockMs: clock, pilots,
+  });
+
+  const sGate = createStudioState();
+  studioSetEnabled(sGate, true, 0);
+  const gate = studioStep(sGate, base([p(1, 1, 39, 0), p(2, 2, 10, 120)], 5000), 1000);
+  assert.equal(gate.shot.kind, 'gate');
+  assert.equal(gate.shot.gateIndex, 39);
+  assert.equal(gate.shot.reason, 'gate');
+  assert.match(gate.shot.label, /Ворота 40/);
+  assert.deepEqual(studioFocusIds(gate.shot), ['1']);
+
+  const sChase = createStudioState();
+  studioSetEnabled(sChase, true, 0);
+  const snap = base([p(1, 1, 10, 0), p(2, 2, 2, 120)], 5000);
+  const first = studioStep(sChase, snap, 1000);
+  assert.equal(first.shot.kind, 'fpv');
+  let rotated = null;
+  for (let t = 2000; t <= 1000 + STUDIO_MAX_HOLD_MS + 400; t += 200) {
+    rotated = studioStep(sChase, snap, t);
+  }
+  assert.equal(rotated.shot.kind, 'chase');
+  assert.equal(rotated.shot.pilotId, '1');
+  assert.equal(studioReasonLabel(rotated.shot), 'ПОГОНЯ');
+  assert.deepEqual(studioFocusIds(rotated.shot), ['1']);
 });
 
 check('студия: ручной вид можно зафиксировать и снять фиксацию', () => {

@@ -136,6 +136,7 @@ try {
   browser = spawn(chrome, [
     '--headless=new', '--disable-gpu', '--enable-unsafe-swiftshader',
     '--no-first-run', '--no-default-browser-check',
+    '--window-size=1280,800',
     `--remote-debugging-port=${cdpPort}`,
     `--user-data-dir=${profile}`,
     `http://127.0.0.1:${relayPort}/?lan&debug&admin=${adminKey}&director=1`,
@@ -228,6 +229,8 @@ try {
     const bodyText = body.textContent || '';
     const focusRows = table.querySelectorAll('.st-row.focus').length;
     if (!titleText || titleText === 'Старт' || !bodyText.includes('Ворота') || focusRows < 1) return null;
+    const pip = document.getElementById('studioPipLabel');
+    const pipName = document.getElementById('studioPipName');
     return {
       badge: (document.getElementById('specBadge') || {}).textContent || '',
       title: titleText,
@@ -236,6 +239,8 @@ try {
       focusRows,
       context: (document.getElementById('studioContext') || {}).textContent || '',
       mapTitle: (document.getElementById('specMapTitle') || {}).textContent || '',
+      pipShown: !!(pip && pip.classList.contains('show')),
+      pipName: (pipName && pipName.textContent) || '',
     };
   }, 9000, 'studio HUD');
   if (!hud.badge.includes('СТУДИЯ') || !hud.title.trim() || !hud.body.includes('Ворота')) {
@@ -248,6 +253,9 @@ try {
     throw new Error('нет контекста заезда: ' + JSON.stringify(hud));
   }
   if (hud.focusRows < 1) throw new Error('в таблице нет подсветки фокуса: ' + JSON.stringify(hud));
+  if (!hud.pipShown || !hud.pipName) {
+    throw new Error('в дуэли нет PiP-окна FPV: ' + JSON.stringify(hud));
+  }
 
   await evalJs('document.getElementById("specLayoutBtn").click()');
   const compactLayout = await waitExpr(() => {
@@ -284,6 +292,17 @@ try {
 
   clearInterval(raceTimer);
   raceTimer = null;
+  /* Лидер на последних воротах — студия переходит на камеру у ворот. */
+  guests[0].send({ t: 'race', name: 'Аня', prog: 39, time: 10.0, done: false, failed: false, fin: null, track: 'utt1' });
+  guests[1].send({ t: 'race', name: 'Боря', prog: 20, time: 10.0, done: false, failed: false, fin: null, track: 'utt1' });
+  const gateView = await waitExpr(() => {
+    const badge = document.getElementById('specBadge');
+    const title = document.getElementById('studioCardTitle');
+    const bt = (badge && badge.textContent) || '';
+    const tt = (title && title.textContent) || '';
+    if (!bt.includes('ВОРОТА') || !tt.includes('Ворота')) return null;
+    return { badge: bt, title: tt };
+  }, 5000, 'gate camera shot');
   guests[0].send({ t: 'race', name: 'Аня', prog: 40, time: 12.3, done: true, failed: false, fin: 12.3, track: 'utt1' });
   const finished = await waitExpr(() => {
     const feed = document.getElementById('studioFeed');
@@ -350,7 +369,9 @@ try {
   console.log(JSON.stringify({
     ok: true,
     room: room.roomId,
-    hud: { badge: hud.badge, title: hud.title, context: hud.context, focusRows: hud.focusRows },
+    hud: { badge: hud.badge, title: hud.title, context: hud.context, focusRows: hud.focusRows,
+      pip: { shown: hud.pipShown, name: hud.pipName } },
+    gateView,
     layouts: { compact: compactLayout, clean: cleanLayout, hotLayout },
     finish: finished.feed,
     manual,

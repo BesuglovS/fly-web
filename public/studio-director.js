@@ -505,6 +505,14 @@ function buildCandidates(state, snap, now) {
     const finishRun = gatesLeft <= 2 && total > 2;
     const leaderLabel = finishRun ? 'Финишный рывок · ' + (leader.name || 'Лидер')
       : 'Лидер · ' + (leader.name || 'Гонщик');
+    if (finishRun) {
+      const gateIdx = Math.min(total - 1, Math.max(0, Math.round(leaderProg)));
+      const gateShot = makeShot('gate', [leaderId], leaderId,
+        'Ворота ' + (gateIdx + 1) + ' · ' + (leader.name || 'Лидер'), 'gate',
+        2.45 + eventBonus(state.events, now, leaderId, null) * 0.8);
+      gateShot.gateIndex = gateIdx;
+      list.push(gateShot);
+    }
 
     const groupIds = leaderGroupIds(active, state);
     const groupScore = 0.82 + (groupIds.length > 1 ? 0.14 * (groupIds.length - 1) : 0)
@@ -549,6 +557,10 @@ function buildCandidates(state, snap, now) {
       }
       score += eventBonus(state.events, now, id, null);
       list.push(makeShot('fpv', [id], id, label, reason, score));
+      if (id === leaderId || battleScore != null) {
+        const chaseScore = battleScore != null ? score : score - 0.04;
+        list.push(makeShot('chase', [id], id, 'Погоня · ' + (p.name || 'Гонщик'), 'chase', chaseScore));
+      }
     }
 
     /* Если борьба идёт за список — предпочитаем парный обзор, но при
@@ -696,6 +708,7 @@ export function studioReasonLabel(shot) {
     case 'finish': return 'ФИНИШ';
     case 'finish-run': return 'ФИНИШНЫЙ РЫВОК';
     case 'leader': return 'ЛИДЕР';
+    case 'chase': return 'ПОГОНЯ';
     case 'battle': return 'БОРЬБА';
     case 'leaders': return 'ЛИДЕРЫ';
     case 'gate': return 'ВОРОТА';

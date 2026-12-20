@@ -519,7 +519,22 @@
   #specHud.studio-compact .spec-table{display:none!important}
   #specHud.studio-clean .spec-table,
   #specHud.studio-clean .spec-map-box,
-  #specHud.studio-clean .studio-overlay{display:none!important}
+  #specHud.studio-clean .studio-overlay,
+  #specHud.studio-clean .studio-pip-label{display:none!important}
+  #specHud .studio-pip-label{display:none;position:absolute;right:14px;bottom:340px;
+    width:240px;height:135px;border-radius:8px;border:1px solid rgba(159,208,255,.55);
+    box-shadow:0 6px 20px rgba(0,0,0,.4);pointer-events:none;z-index:3}
+  #specHud.studio .studio-pip-label.show{display:block}
+  #specHud .studio-pip-label span{position:absolute;left:6px;top:6px;background:rgba(6,12,20,.8);
+    border:1px solid rgba(159,208,255,.38);border-radius:4px;padding:1px 5px;font-size:9px;
+    font-weight:700;color:#9fd0ff;letter-spacing:.4px}
+  #specHud .studio-pip-label b{position:absolute;left:6px;bottom:6px;max-width:calc(100% - 12px);
+    padding:2px 6px;border-radius:5px;background:rgba(6,12,20,.8);
+    border:1px solid rgba(159,208,255,.3);color:#eaf6ff;font-size:11px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  @media (max-width:899px), (max-height:619px){
+    #specHud .studio-pip-label{display:none!important}
+  }
   #specHud .studio-event{display:flex;gap:7px;align-items:baseline;padding:4px 8px;border-radius:7px;
     background:rgba(6,12,20,.8);border-left:3px solid #5cd6ff;color:#dcebff;font-size:10.5px;line-height:1.35}
   #specHud .studio-event time{color:#8fb8e0;font-size:9.5px;font-variant-numeric:tabular-nums;white-space:nowrap}

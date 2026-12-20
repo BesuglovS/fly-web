@@ -158,6 +158,13 @@ test('модуль записи: телеметрия, переподключе�
     /* Боря «перезагрузил страницу»: новый clientId, то же имя — трек продолжается. */
     replays.clientLeft(7, 2);
     assert.equal(replays.addSample(7, { clientId: 22, name: 'Боря' }, [5, 6, 7], [0, 0, 0, 1], 1400), true);
+    /* Таймлайн race-состояния для режиссёрского вида: изменения, gt, без дублей. */
+    assert.equal(replays.addRace(7, { clientId: 1 }, { prog: 2, time: 0.4, done: false, failed: false, gt: [100, 350] }, 1500), true);
+    assert.equal(replays.addRace(7, { clientId: 1 }, { prog: 2, time: 0.4, done: false, failed: false, gt: [100, 350] }, 1550), true);
+    assert.equal(replays.addRace(7, { clientId: 1 }, { prog: 3, time: 0.9, done: false, failed: false, gt: [500, 200] }, 1600), true);
+    assert.equal(replays.addRace(7, { clientId: 1 }, { prog: 10, time: 12.5, done: true, failed: false, fin: 12.5, gt: [100, 350, 900] }, 12600), true);
+    assert.equal(replays.addRace(7, { clientId: 22 }, { prog: 4, time: 1.0, done: false, failed: true }, 1700), true);
+    assert.equal(replays.addRace(7, { clientId: 999 }, { prog: 1, time: 0.1 }, 1700), false);
     const entry = replays.finish(7, {
       results: [
         { user_id: 1, name: 'Аня', place: 1, fin: 12.5, time: 12.5, prog: 10, done: true, failed: false },
@@ -184,6 +191,17 @@ test('модуль записи: телеметрия, переподключе�
     assert.equal(full.pilots[0].samples[0][7], 1, 'кватернион нормализован');
     assert.equal(full.results[0].pilotId, 1);
     assert.equal(full.results[1].pilotId, 2);
+    /* v2: таймлайн race-состояния и времена ворот сохранены в файле повтора. */
+    assert.equal(full.v, 2);
+    assert.deepEqual(full.pilots[0].timeline.map((r) => r[1]), [2, 3, 10]);
+    assert.equal(full.pilots[0].timeline.length, 3, 'дубль race-пакета не раздувает таймлайн');
+    assert.equal(full.pilots[0].timeline[0][0], 500);
+    assert.deepEqual(full.pilots[0].timeline[2].slice(1), [10, 12500, 1, 12500]);
+    assert.deepEqual(full.pilots[0].gt, [100, 350, 900], 'невалидный gt не затирает прошлый');
+    assert.ok(full.pilots[1].timeline.length >= 1);
+    assert.equal(full.pilots[1].timeline[0][3], 2, 'флаг failed');
+    assert.equal(Object.prototype.hasOwnProperty.call(entry.pilots[0], 'timeline'), false,
+      'index.json не раздувается таймлайном');
 
     /* Пустая сессия не создаёт запись. */
     replays.begin({ roomId: 8, kind: 'room', startedAt: 2000, pilots: [{ key: 'u:9', userId: 9, name: 'Пусто' }] });
@@ -779,4 +797,12 @@ test('живой релей: заезд соревнования пишется 
   assert.ok(detail.pilots.every((p) => p.samples.length >= 1));
   assert.deepEqual(detail.pilots.map((p) => p.name).sort(), ['Второй', 'Первый']);
   assert.ok(detail.pilots.every((p) => p.station === 'R109-01' || p.station === 'R109-02'));
+  assert.equal(detail.v, 2);
+  const pFirst = detail.pilots.find((p) => p.name === 'Первый');
+  const pSecond = detail.pilots.find((p) => p.name === 'Второй');
+  assert.ok(Array.isArray(pFirst.timeline) && pFirst.timeline.length >= 1, 'таймлайн первого борта записан');
+  assert.equal(pFirst.timeline[0][1], 5, 'prog из race-пакета в таймлайне');
+  assert.deepEqual(pFirst.gt, [500, 1000], 'gt в таймлайне');
+  assert.ok(Array.isArray(pSecond.timeline) && pSecond.timeline.length >= 1, 'таймлайн второго борта записан');
+  assert.equal(pSecond.gt, undefined, 'невалидный gt не попал в запись');
 });

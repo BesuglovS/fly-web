@@ -18095,6 +18095,8 @@ function replayBuildDrones(data){
       station: String(p.station || ''),
       color: Math.max(0, Number(p.color) || replayState.pilots.length) % REPLAY_COLORS,
       samples: Array.isArray(p.samples) ? p.samples : [],
+      timeline: Array.isArray(p.timeline) ? p.timeline : [],
+      gt: Array.isArray(p.gt) ? p.gt : [],
       obj,
       props: built.props || [],
       label,

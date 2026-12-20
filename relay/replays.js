@@ -5,15 +5,23 @@
  *
  * Формат: по каждому заезду в relay/data/replays/ сохраняется gzip-JSON:
  *   {
- *     v: 1, id, kind, title, startedAt, finishedAt, durationMs,
+ *     v: 2, id, kind, title, startedAt, finishedAt, durationMs,
  *     track, map, mode, model, motor, prop, battery,
  *     compId, heatId, heatLabel, round, className, interrupted, reason,
- *     pilots: [{ id, name, station, color, samples: [[t,x,y,z,qx,qy,qz,qw], ...] }],
+ *     pilots: [{
+ *       id, name, station, color,
+ *       samples: [[t,x,y,z,qx,qy,qz,qw], ...],
+ *       timeline?: [[t, prog, timeMs, flags, finMs?], ...],
+ *       gt?: [gateMs, ...]
+ *     }],
  *     results: [{ pilotId, name, place, fin, time, prog, done, failed, dns }]
  *   }
  * t — миллисекунды от старта заезда. Позиция округлена до см, кватернион —
- * до 0.001 (при проигрывании нормализуется). Список записей без телеметрии
- * лежит в index.json; старые записи вытесняются по числу и суммарному размеру.
+ * до 0.001 (при проигрывании нормализуется). timeline — изменения race-состояния
+ * борта (prog, время заезда, флаги done=1/failed=2, финиш) для режиссёрского
+ * вида в 3D-повторе; gt — времена пересечения ворот в мс от старта заезда.
+ * Старые записи без timeline/gt остаются совместимыми. Список записей без
+ * телеметрии лежит в index.json; старые записи вытесняются по числу и размеру.
  */
 
 const fs = require('fs');
@@ -21,11 +29,14 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 
-const REPLAYS_VERSION = 1;
+const REPLAYS_VERSION = 2;
 const DEFAULT_MAX_RECORDINGS = 100;
 const DEFAULT_MAX_BYTES = 500 * 1024 * 1024;
 const MAX_RECORD_MS = 20 * 60 * 1000;
 const MAX_SAMPLES_PER_PILOT = 60000;   // 50 Гц × 20 минут с запасом
+const MAX_TIMELINE_PER_PILOT = 12000;  // ~3.3 Гц × 20 минут с большим запасом
+const MAX_GATE_TIMES = 1000;
+const MAX_RACE_CLOCK_MS = 3600 * 1000;
 const MAX_PILOTS = 12;
 const TRACKS = [
   'utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village',
@@ -579,6 +590,8 @@ function begin(opts) {
         station: sanitizeStation(raw.station),
         color: pilots.length,
         samples: [],
+        timeline: [],
+        gt: [],
       });
     }
     if (!pilots.length) return null;
@@ -691,6 +704,56 @@ function addSample(roomId, info, p, q, now) {
     return true;
   } catch (err) {
     warn('sample failed:', err && err.message ? err.message : err);
+    return false;
+  }
+}
+
+function sanitizeReplayGateTimes(raw) {
+  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_GATE_TIMES) return null;
+  const out = [];
+  let prev = -1;
+  for (const v of raw) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > MAX_RACE_CLOCK_MS || n < prev) return null;
+    out.push(Math.round(n));
+    prev = n;
+  }
+  return out;
+}
+
+/* Таймлайн race-состояния для режиссёрского вида в 3D-повторе: пишем только
+   изменения (prog / время / флаги / финиш), а не каждый st-сэмпл. t — время
+   записи (мс от старта), timeMs — гоночное время, flags: 1=done, 2=failed. */
+function addRace(roomId, info, race, now) {
+  if (!state.initialized) return false;
+  try {
+    const session = state.active.get(Number(roomId) || 0);
+    if (!session || session.finished) return false;
+    const pilot = resolvePilot(session, info);
+    if (!pilot) return false;
+    const r = race || {};
+    const ts = Number(now) || Date.now();
+    let t = Math.max(0, Math.min(state.maxRecordMs, Math.round(ts - session.startedAt)));
+    const list = pilot.timeline || (pilot.timeline = []);
+    const prev = list.length ? list[list.length - 1] : null;
+    if (prev && t < prev[0]) t = prev[0];
+    const prog = Math.max(0, Math.min(1000, Math.round(Number(r.prog) || 0)));
+    const timeMs = Math.max(0, Math.min(MAX_RACE_CLOCK_MS,
+      Math.round((Number(r.time) || 0) * 1000)));
+    const flags = (r.done ? 1 : 0) | (r.failed ? 2 : 0);
+    const finMs = r.done && r.fin != null && Number.isFinite(Number(r.fin))
+      ? Math.max(0, Math.min(MAX_RACE_CLOCK_MS, Math.round(Number(r.fin) * 1000)))
+      : null;
+    const gt = sanitizeReplayGateTimes(r.gt);
+    if (gt) pilot.gt = gt;
+    const rec = finMs != null ? [t, prog, timeMs, flags, finMs] : [t, prog, timeMs, flags];
+    const changed = !prev || prev[1] !== rec[1] || prev[2] !== rec[2]
+      || prev[3] !== rec[3] || (prev[4] == null ? null : prev[4]) !== (rec[4] == null ? null : rec[4]);
+    if (changed && list.length < MAX_TIMELINE_PER_PILOT) list.push(rec);
+    if (t > session.maxT) session.maxT = t;
+    return true;
+  } catch (err) {
+    warn('race timeline failed:', err && err.message ? err.message : err);
     return false;
   }
 }
@@ -824,13 +887,16 @@ function finish(roomId, opts) {
       totalSamples += samples.length;
       const lastT = samples[samples.length - 1][0];
       if (lastT > maxT) maxT = lastT;
-      pilotsOut.push({
+      const pilotOut = {
         id: p.id,
         name: p.name,
         station: p.station,
         color: p.color,
         samples,
-      });
+      };
+      if (Array.isArray(p.timeline) && p.timeline.length) pilotOut.timeline = p.timeline;
+      if (Array.isArray(p.gt) && p.gt.length) pilotOut.gt = p.gt;
+      pilotsOut.push(pilotOut);
     }
     /* Пустой заезд (bye/технический сбой до старта) не сохраняем. */
     if (!totalSamples) {
@@ -1024,6 +1090,7 @@ module.exports = {
   handleHttp,
   begin,
   addSample,
+  addRace,
   clientLeft,
   finish,
   flushActive,

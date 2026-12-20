@@ -3188,6 +3188,7 @@ function compHandleRace(client, msg) {
   const gateTimes = sanitizeCompGateTimes(msg.gt, results.raceGateCount(track), elapsed);
   if (gateTimes) rec.gt = gateTimes;
   else if (prev && Array.isArray(prev.gt)) rec.gt = prev.gt;
+  replays.addRace(comp.roomId, { clientId: client.id, pilotKey: 'sid:' + sid }, rec, Date.now());
   heat.live[sid] = rec;
   const out = {
     t: 'race',
@@ -4134,6 +4135,11 @@ wss.on('connection', (ws, req) => {
            разослать всем до 256 КБ произвольного JSON. */
         let fin = msg.fin != null ? Number(msg.fin) : null;
         if (fin !== null && !Number.isFinite(fin)) fin = null;
+        const raceTrack = sanitizeRace(msg.track) || sanitizeRace(room.params && room.params.race)
+          || (room.map === 'forest' ? 'forest' : '');
+        const raceElapsed = Math.max(0, (Date.now()
+          - (Number(room.raceStartedAt || room.startedAt) || Date.now())) / 1000);
+        const gt = sanitizeCompGateTimes(msg.gt, results.raceGateCount(raceTrack), raceElapsed);
         const out = {
           t: 'race',
           id: client.id,
@@ -4151,6 +4157,8 @@ wss.on('connection', (ws, req) => {
           battery: sanitizeBattery(msg.battery),
           epoch: typeof msg.epoch === 'string' ? msg.epoch.slice(0, 80) : '',
         };
+        if (gt) out.gt = gt;
+        replays.addRace(room.id, { clientId: client.id }, out, Date.now());
         for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);
         break;
       }

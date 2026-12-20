@@ -303,6 +303,10 @@ $check('v8: old event build defaults to relay', (string) $db2->query(
 )->fetchColumn(), 'mini2/2306/3/4s');
 
 /* Уборка временных каталогов. */
+$db = null;
+$db2 = null;
+$raw = null;
+FlyDb::close();
 foreach ([$tmp, $tmp2] as $dir) {
     foreach (['signaling.db', 'signaling.db-wal', 'signaling.db-shm'] as $f) {
         @unlink($dir . DIRECTORY_SEPARATOR . $f);

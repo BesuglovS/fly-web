@@ -177,9 +177,10 @@ function flyReportSubmit(PDO $db, int $userId, array $body, ?callable $classReso
                     'rated' => true,
                     'event_id' => 0,
                 ];
-                if ($lastReportAt > 0) {
-                    return $ratedOnce;
-                }
+                /* Решает только замок в settings: после заезда без единого
+                   финиша (RAT-01: понижен до тренировки) замок снят, и
+                   следующий нормальный заезд комнаты снова может стать
+                   рейтинговым. */
                 if (!flySettingsClaim($db, 'rated_net_room:' . $roomId)) {
                     return $ratedOnce;
                 }
@@ -330,6 +331,20 @@ function flyReportSubmit(PDO $db, int $userId, array $body, ?callable $classReso
         $rows = flyResultsCompleteRoster($rows, $roster);
         if (count($rows) < 2) {
             flyAbort('Нужно минимум два участника комнаты', 400);
+        }
+        /* Рейтинговый заезд без единого финиша (все DNS/DNF) — не результат
+           (RAT-01): понижаем до тренировки и отпускаем замок рейтинговой
+           комнаты, чтобы следующий нормальный заезд мог стать рейтинговым. */
+        if ($rated && !$isTournament && !array_filter(
+            $rows,
+            static fn(array $r): bool => empty($r['failed'])
+        )) {
+            $rated = 0;
+            try {
+                $db->prepare('DELETE FROM settings WHERE key = ?')
+                    ->execute(['rated_net_room:' . $roomId]);
+            } catch (Throwable $e) {
+            }
         }
         /* Класс для DNF-строк, добавленных из ростера, — из карты auth-web. */
         foreach ($rows as &$row) {

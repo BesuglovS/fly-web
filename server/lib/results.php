@@ -396,7 +396,9 @@ function flyResultsNormalizeEvent(array $raw): array
         'prop' => $build['prop'],
         'battery' => $build['battery'],
         'format' => $format,
-        'rated' => flyResultsBool($raw['rated'] ?? false) ? 1 : 0,
+        /* Рейтинговый заезд обязан иметь хотя бы один финиш (RAT-01). */
+        'rated' => (flyResultsBool($raw['rated'] ?? false)
+            && (bool) array_filter($rows, static fn(array $r): bool => empty($r['failed']))) ? 1 : 0,
         'heat_id' => flyResultsInt($raw['heatId'] ?? 0, 0, 1000000000, 0),
         'round' => flyResultsInt($raw['round'] ?? 0, 0, 1000, 0),
         'label' => mb_substr(trim((string) ($raw['label'] ?? '')), 0, 40),
@@ -809,6 +811,18 @@ function flyResultsForceClassRefreshAllowed(PDO $db, int $minIntervalSec = 30): 
     if ($minIntervalSec <= 0) {
         return true;
     }
+    /* Сначала обычное чтение без write-lock: throttle истёк в 29 из 30 секунд,
+       и рейтинг не должен открывать BEGIN IMMEDIATE на каждый GET (BE-10). */
+    try {
+        $stmt = $db->prepare("SELECT value FROM settings WHERE key = 'classes_refresh_at'");
+        $stmt->execute();
+        $last = (int) ($stmt->fetchColumn() ?: 0);
+        if ($last > 0 && (time() - $last) < $minIntervalSec) {
+            return false;
+        }
+    } catch (Throwable $e) {
+        return false;
+    }
     try {
         return FlyDb::immediateTxn($db, static function (PDO $db) use ($minIntervalSec): bool {
             $now = time();
@@ -893,6 +907,12 @@ function flyResultsSoloUpsert(
     if ($battery === '') {
         $battery = $defaults['battery'];
     }
+    /* SELECT + upsert + перечитка — одна транзакция: параллельные попытки
+       одного пилота больше не дают неверный improved/previous в ответе (BE-09). */
+    return FlyDb::immediateTxn($db, static function (PDO $db) use (
+        $userId, $name, $className, $track, $mode, $time, $stars, $now,
+        $model, $motor, $prop, $battery
+    ): array {
     $stmt = $db->prepare(
         'SELECT time, stars, attempts FROM solo_records
          WHERE user_id = ? AND track = ? AND mode = ? AND model = ? AND motor = ? AND prop = ? AND battery = ?'
@@ -952,6 +972,7 @@ function flyResultsSoloUpsert(
         'attempts' => (int) $saved['attempts'],
         'stars' => (int) $saved['stars'],
     ];
+    });
 }
 
 /** Приоритет типа результата при равном времени (рейтинг важнее тренировки). */

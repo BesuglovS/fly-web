@@ -954,3 +954,10 @@
 #specHud .studio-feed .studio-event.ev-rejoin span{color:#a8f0c0}
 #specHud .studio-freecam.on,#specHud .studio-instant.on{border-color:rgba(255,224,102,.7);color:#ffe066}
 body.broadcast-mode{cursor:none}
+/* Доступность: скрытый визуально, но озвучиваемый скринридером статус. */
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;
+  clip:rect(0 0 0 0);white-space:nowrap;border:0}
+/* Уведомление хосту на итоговом табло (например, rated_once). */
+.report-note{margin:10px 0 0;padding:8px 12px;border-radius:9px;font-size:12px;line-height:1.45;
+  background:rgba(255,224,102,.12);border:1px solid rgba(255,224,102,.4);color:#ffe9a6;text-align:left}
+.report-note[hidden]{display:none}

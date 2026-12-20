@@ -790,6 +790,16 @@ class FlyDb
     }
 
     /**
+     * Закрыть соединение и сбросить кэш PDO (тесты/смена каталога).
+     * На Windows открытый SQLite-файл нельзя удалить — без close() временные
+     * каталоги тестов копились в %TEMP%.
+     */
+    public static function close(): void
+    {
+        self::$pdo = null;
+    }
+
+    /**
      * BEGIN IMMEDIATE с корректным режимом транзакции (нюанс pdo_sqlite:
      * exec('BEGIN') не регистрирует транзакцию в драйвере на части версий PHP).
      * Логика общая с auth-web (Auth::immediateTxn / track.php).

@@ -125,6 +125,7 @@ const state = {
   minTs: 0,
   syncBusy: false,
   syncTimer: null,
+  syncInterval: null,
   soloSaveTimer: null,
   archiveSaveTimer: null,
   lastSyncAt: 0,
@@ -368,7 +369,9 @@ function archiveSoloResult(data) {
   rec.name = name;
   rec.attempts += 1;
   rec.last_at = now;
-  if (time < rec.time - 0.005) {
+  /* Строгое улучшение — та же семантика, что в PHP flyResultsSoloUpsert
+     (RES-01 / BE-04): допуск 0.005 оставлял старые звёзды при новом времени. */
+  if (time < rec.time) {
     rec.time = time;
     rec.stars = starsForTime(track, time);
     rec.best_at = now;
@@ -394,7 +397,9 @@ function rowScore(a, b) {
 function rebuildRatings() {
   const map = new Map();
   const events = state.archive.events
-    .filter((e) => e && e.rated && Array.isArray(e.rows) && e.rows.length >= RATING_MIN_PLAYERS)
+    .filter((e) => e && e.rated && Array.isArray(e.rows)
+      && e.rows.length >= RATING_MIN_PLAYERS
+      && e.rows.some((r) => r && r.done && !r.failed))
     .slice()
     .sort((a, b) => (a.finishedAt - b.finishedAt) || String(a.key).localeCompare(String(b.key)));
 
@@ -553,7 +558,10 @@ function history(limit) {
 function shouldRate(event, reason) {
   if (!event || !event.rated) return false;
   if (reason === 'closed') return false;   // брошенный заезд не меняет рейтинг
-  return event.rows.length >= RATING_MIN_PLAYERS;
+  /* Рейтинговый заезд без единого финиша (все DNS/DNF) — не результат:
+     иначе Elo «дрейфует» к среднему, а всем участникам растёт races (RAT-01). */
+  return event.rows.length >= RATING_MIN_PLAYERS
+    && event.rows.some((r) => r && r.done && !r.failed);
 }
 
 function pointsForPlace(place) {
@@ -959,6 +967,13 @@ async function trySync() {
 }
 
 function initResults(opts) {
+  /* Повторная инициализация (тесты, переключение каталога) не должна
+     оставлять таймеры/интервалы от прошлого каталога (TST-02). */
+  if (state.syncTimer) { clearTimeout(state.syncTimer); state.syncTimer = null; }
+  if (state.soloSaveTimer) { clearTimeout(state.soloSaveTimer); state.soloSaveTimer = null; }
+  if (state.archiveSaveTimer) { clearTimeout(state.archiveSaveTimer); state.archiveSaveTimer = null; }
+  if (state.syncInterval) { clearInterval(state.syncInterval); state.syncInterval = null; }
+  state.syncBusy = false;
   const dataDir = (opts && opts.dataDir) || path.join(__dirname, 'data');
   state.dataDir = dataDir;
   state.syncUrl = String((opts && opts.syncUrl) || 'https://fly.nayanovaacademy.ru');
@@ -1075,7 +1090,9 @@ function initResults(opts) {
   if (soloChanged) saveSolo();
   if (syncConfigured()) {
     scheduleSync(2500);
-    setInterval(() => { trySync(); }, SYNC_INTERVAL_MS).unref?.();
+    if (state.syncInterval) clearInterval(state.syncInterval);
+    state.syncInterval = setInterval(() => { trySync(); }, SYNC_INTERVAL_MS);
+    state.syncInterval.unref?.();
   }
   console.log('[results] archive:', events.length, 'events, ratings:', state.ratings.size,
     syncConfigured() ? '(sync on)' : '(local only)');
@@ -1086,6 +1103,19 @@ function initResults(opts) {
    соревнований, сетевых заездов и одиночным рекордам (solo.json, личность —
    имя ученика). Рекорды сайта сюда не попадают: они хранятся на сервере и
    доступны на fly.nayanovaacademy.ru. */
+
+/* Дата фильтра доски рекордов — по школьному поясу (Самара, UTC+4), как в
+   PHP (Europe/Samara): иначе на ПК с другим TZ границы дня на релее и сайте
+   расходятся (UX-04). */
+const SCHOOL_TZ_OFFSET_MS = 4 * 3600 * 1000;
+function parseSchoolDateStart(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw == null ? '' : raw).trim());
+  if (!m) return 0;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const utc = Date.UTC(y, mo - 1, d);
+  if (!Number.isFinite(utc)) return 0;
+  return utc - SCHOOL_TZ_OFFSET_MS;
+}
 
 function records(urlObj) {
   const params = urlObj.searchParams;
@@ -1102,8 +1132,9 @@ function records(urlObj) {
   const per = Math.max(1, Math.min(50, Number(params.get('per')) || 10));
   const fromRaw = String(params.get('from') || '');
   const toRaw = String(params.get('to') || '');
-  const fromTs = fromRaw ? new Date(fromRaw + 'T00:00:00').getTime() : 0;
-  const toTs = toRaw ? new Date(toRaw + 'T23:59:59').getTime() : 0;
+  const fromTs = fromRaw ? parseSchoolDateStart(fromRaw) : 0;
+  const toTs = toRaw ? parseSchoolDateStart(toRaw) : 0;
+  const toEndTs = toTs ? toTs + 24 * 3600 * 1000 - 1 : 0;
 
   const best = new Map();
   const summary = { runs: 0, solo: 0, training: 0, rated: 0 };
@@ -1145,7 +1176,7 @@ function records(urlObj) {
       if (kind === 'comp' && event.source !== 'comp') continue;
       const ts = Number(event.finishedAt) || 0;
       if (fromTs && ts < fromTs) continue;
-      if (toTs && ts > toTs) continue;
+      if (toEndTs && ts > toEndTs) continue;
       const eventKind = event.rated ? 'rated' : 'training';
       for (const row of event.rows) {
         if (!row || !row.done || row.failed || row.fin == null) continue;
@@ -1214,7 +1245,7 @@ function records(urlObj) {
       if (!(time > 0)) continue;
       const ts = Number(rec.best_at) || 0;
       if (fromTs && ts < fromTs) continue;
-      if (toTs && ts > toTs) continue;
+      if (toEndTs && ts > toEndTs) continue;
       const attempts = Math.max(1, Number(rec.attempts) || 1);
       summary.runs += attempts;
       summary.solo += attempts;

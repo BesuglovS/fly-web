@@ -3,6 +3,7 @@
 import { trackName, TRACK_IDS } from './tracks.js';
 import { DRONE_IDS, droneBuildLabel, droneBuildParts } from './drones.js';
 import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
+import { replayApiMode } from './replay-api.js';
 
 (function(){
   const AUTH_BASE = 'https://auth.nayanovaacademy.ru';
@@ -27,7 +28,9 @@ import { escapeHtml, fmtSec, fmtDate, fmtTime } from './ui-format.js';
 
   let meId = 0;
   let loadSeq = 0;        // защита от ответов не по порядку
-  let localApi = null;    // null — не знаем, true/false — есть ли API релея
+  /* UX-02: на https-сайте локального API релея нет — идём сразу в PHP, без
+     пробного 404 на каждую загрузку. Локальный архив — только на http:/?lan. */
+  let localApi = replayApiMode() === 'local' ? null : false;
   let pendingClass = '';  // класс из URL до того, как пришли фасеты
 
   const KIND_NAMES = { solo: 'одиночный', training: 'тренировка', rated: 'рейтинг' };

@@ -284,6 +284,19 @@ test('модуль записи: ошибка записи на диск — п�
   }
 });
 
+test('модуль записи: пустая активная сессия не валит flushActive (RLY-14)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-empty-'));
+  try {
+    replays.initReplays({ dataDir: dir });
+    replays.begin({ roomId: 51, kind: 'room', startedAt: 1000, pilots: [{ key: 'u:1', userId: 1, name: 'Пусто' }] });
+    assert.equal(replays.flushActive('test'), true, 'пустая сессия (без сэмплов) — не ошибка');
+    assert.equal(replays.list().length, 0);
+    assert.equal(replays._state.active.size, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function startMockSite(initial) {
   const site = Object.assign({
     limitBytes: 5000,
@@ -554,9 +567,12 @@ test('живой релей: обычная комната и парная го�
   guest.send({ t: 'join', roomId });
   await guest.wait((m) => m.t === 'welcome');
 
+  /* Трасса выбирается до старта (после старта смена игнорируется — NET-11). */
+  host.send({ t: 'control', race: 'utt1' });
+  await guest.wait((m) => m.t === 'room' && m.room && m.room.params && m.room.params.race === 'utt1');
   host.send({ t: 'control', started: true });
   await host.wait((m) => m.t === 'room' && m.room && m.room.started);
-  host.send({ t: 'control', raceStartedAt: Date.now(), race: 'utt1' });
+  host.send({ t: 'control', raceStartedAt: Date.now() });
   await guest.wait((m) => m.t === 'room' && Number(m.room && m.room.raceStartedAt) > 0);
   host.send({ t: 'st', p: [0, 1, 0], q: [0, 0, 0, 1] });
   guest.send({ t: 'st', p: [2, 1, 0], q: [0, 0, 0, 1] });
@@ -641,6 +657,50 @@ test('живой релей: обычная комната и парная го�
   const onlyPair = await fetchJson('http://127.0.0.1:' + port + '/api/replays?kind=pair');
   assert.ok(onlyPair.data.recordings.length >= 1);
   assert.ok(onlyPair.data.recordings.every((r) => r.kind === 'pair'));
+});
+
+test('живой релей: обрыв связи в заезде сохраняет прогресс схода (RLY-13)', { timeout: 45000 }, async (t) => {
+  const port = nextPort();
+  const relay = await startRelay(port, { ADMIN_KEY: 'rlly13-key' });
+  t.after(() => stopRelay(relay));
+  const admin = client(port);
+  const st1 = client(port);
+  const st2 = client(port);
+  t.after(() => { for (const c of [admin, st1, st2]) c.close(); });
+  await Promise.all([admin.open, st1.open, st2.open]);
+  admin.send({ t: 'hello', name: 'Admin', admin: 'rlly13-key', compadmin: 1 });
+  await admin.wait((m) => m.t === 'hello');
+  admin.send({
+    t: 'comp_create',
+    title: 'Сход',
+    className: '7 А',
+    track: 'utt1',
+    format: 'heats',
+    students: [{ id: 201, name: 'Первый' }, { id: 202, name: 'Второй' }],
+    stations: ['R109-01', 'R109-02'],
+    roster: [{ id: 201, name: 'Первый' }, { id: 202, name: 'Второй' }],
+  });
+  await admin.wait((m) => m.t === 'comp' && m.comp);
+  for (const [c, station] of [[st1, 'R109-01'], [st2, 'R109-02']]) {
+    c.send({ t: 'hello', name: station, station });
+    await c.wait((m) => m.t === 'hello');
+  }
+  await admin.wait((m) => m.t === 'comp' && m.comp
+    && (m.comp.activeHeat || m.comp.currentHeat)
+    && (m.comp.activeHeat || m.comp.currentHeat).assignmentsReady);
+  admin.send({ t: 'comp_start' });
+  await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'running', 25000);
+  st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1] });
+  st1.send({ t: 'race', prog: 20, time: 5.5, done: false, failed: false });
+  await sleep(80);
+  st1.close();
+  await sleep(250);
+  admin.send({ t: 'comp_finish' });
+  const snap = await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.lastHeat && m.comp.lastHeat.status === 'done');
+  const row = (snap.comp.lastHeat.results || []).find((r) => Number(r.sid) === 201);
+  assert.ok(row, 'строка ученика в итогах');
+  assert.equal(row.failed, true, 'обрыв — сход');
+  assert.equal(row.prog, 20, 'прогресс схода сохранён (RLY-13)');
 });
 
 test('живой релей: заезд соревнования пишется и получает результаты', { timeout: 30000 }, async (t) => {

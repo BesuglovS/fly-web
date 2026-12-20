@@ -174,6 +174,29 @@ $norm = flyResultsNormalizeEvent([
 ]);
 $check('ingest: done=1 -> failed=0', (int) $norm['event']['rows'][0]['failed'], 0);
 $check('ingest: done=0 -> failed=1', (int) $norm['event']['rows'][1]['failed'], 1);
+/* RAT-01: ingest не принимает рейтинговое событие без единого финиша. */
+$norm = flyResultsNormalizeEvent([
+    'key' => 'rated-dnf-1',
+    'track' => 'utt1',
+    'finishedAt' => $now,
+    'rated' => true,
+    'rows' => [
+        ['user_id' => 1, 'name' => 'A', 'done' => false, 'failed' => true, 'time' => 10],
+        ['user_id' => 2, 'name' => 'B', 'done' => false, 'failed' => true, 'time' => 12],
+    ],
+]);
+$check('ingest: rated all-dnf normalized to training', (int) $norm['event']['rated'], 0);
+$norm = flyResultsNormalizeEvent([
+    'key' => 'rated-fin-1',
+    'track' => 'utt1',
+    'finishedAt' => $now,
+    'rated' => true,
+    'rows' => [
+        ['user_id' => 1, 'name' => 'A', 'done' => true, 'failed' => false, 'fin' => 45, 'time' => 45, 'prog' => 40],
+        ['user_id' => 2, 'name' => 'B', 'done' => false, 'failed' => true, 'time' => 12],
+    ],
+]);
+$check('ingest: rated with finisher stays rated', (int) $norm['event']['rated'], 1);
 
 /* ── 5. purge + граница ingest (BE-02) ─────────────────────────────── */
 $insEvent = $db->prepare(
@@ -268,7 +291,12 @@ $check('dedupe: строки удалённого события тоже уда
 $dedupeAgain = flyResultsDedupeRatedRooms($db, false);
 $check('dedupe идемпотентен', count($dedupeAgain['rooms']), 0);
 
-/* Уборка временного каталога. */
+/* Уборка временного каталога (сначала закрыть PDO — Windows не удаляет
+   открытые файлы SQLite). */
+$addEvent = null;
+$insEvent = $insRow = $netIns = null;
+$db = null;
+FlyDb::close();
 foreach (['signaling.db', 'signaling.db-wal', 'signaling.db-shm', 'results_min_ts'] as $f) {
     @unlink($tmp . DIRECTORY_SEPARATOR . $f);
 }

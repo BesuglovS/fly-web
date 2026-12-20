@@ -86,6 +86,10 @@ if ($count() !== 0) {
     $fail('cleanup должен удалять сигналы старше TTL');
 }
 
+$insert = $count = null;
+$insPlayer = $insSignal = null;
+$db = null;
+FlyDb::close();
 foreach (['signaling.db', 'signaling.db-wal', 'signaling.db-shm'] as $f) {
     @unlink($tmp . DIRECTORY_SEPARATOR . $f);
 }

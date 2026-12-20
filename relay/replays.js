@@ -925,12 +925,16 @@ function finish(roomId, opts) {
   }
 }
 
-/* Завершить все активные записи (штатная остановка релея/тесты). */
+/* Завершить все активные записи (штатная остановка релея/тесты).
+   Пустая сессия (сэмплов ещё нет — например, Ctrl+C в отсчёте соревнования)
+   — это не ошибка: finish() возвращает null и удаляет её из active (RLY-14). */
 function flushActive(reason) {
   let ok = true;
-  for (const roomId of [...state.active.keys()]) {
+  for (const [roomId, session] of [...state.active.entries()]) {
+    const hadSamples = Array.isArray(session.pilots)
+      && session.pilots.some((p) => p && Array.isArray(p.samples) && p.samples.length > 0);
     const res = finish(roomId, { reason: reason || 'shutdown', interrupted: true });
-    if (!res) ok = false;
+    if (!res && hadSamples) ok = false;
   }
   for (const pw of [...state.pendingWrites]) {
     if (pw.timer) { clearTimeout(pw.timer); pw.timer = null; }

@@ -710,6 +710,50 @@ function pickShot(state, candidates, now) {
  * ручной клик на T секунд перекрывает авто, но авторежиссёр продолжает
  * считать события и свой текущий план.
  */
+/**
+ * Сопоставить серверные результаты завершённого заезда (heat.results: sid,
+ * place, fin, time, prog, done, failed, dns) с бортами наблюдателя (STU-07).
+ * Сначала по sid (из race-сообщений: sidByPilotId — Map/объект pilotId→sid),
+ * затем по имени (nameBySid — Map/объект sid→имя). Возвращает новые объекты
+ * пилотов с серверными местами/статусами и прежними координатами/скоростью.
+ */
+export function applyServerResults(pilots, srvRows, sidByPilotId, nameBySid) {
+  const list = Array.isArray(pilots) ? pilots : [];
+  const getMap = (src, key) => {
+    if (!src) return undefined;
+    if (src instanceof Map) return src.get(key);
+    return src[key];
+  };
+  const used = new Set();
+  const rows = (Array.isArray(srvRows) ? srvRows : []).slice()
+    .sort((a, b) => num(a && a.place, 99) - num(b && b.place, 99));
+  const out = [];
+  for (const r of rows) {
+    if (!r) continue;
+    const sid = Number(r.sid) || 0;
+    const name = String(getMap(nameBySid, sid) || ('Ученик ' + sid));
+    let peer = null;
+    if (sid && sidByPilotId) {
+      peer = list.find((p) => p && !used.has(p.id)
+        && Number(getMap(sidByPilotId, p.id)) === sid) || null;
+    }
+    if (!peer) peer = list.find((p) => p && !used.has(p.id) && p.name === name) || null;
+    if (peer) used.add(peer.id);
+    const base = peer || { id: 'sid:' + sid, name, x: null, y: null, z: null, speed: 0, alt: 0 };
+    out.push(Object.assign({}, base, {
+      name,
+      place: Number(r.place) || 0,
+      prog: Number(r.prog) || 0,
+      done: !!r.done,
+      failed: !!r.failed,
+      disconnected: false,
+      fin: r.fin != null ? Number(r.fin) : null,
+      time: Number(r.time) || 0,
+    }));
+  }
+  return out;
+}
+
 export function studioStep(state, snap, now) {
   const t = num(now, 0);
   const safeSnap = {

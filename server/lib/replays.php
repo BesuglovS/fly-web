@@ -165,6 +165,7 @@ function flyReplaysNormalize(array $raw): array
             throw new InvalidArgumentException('bad pilot samples');
         }
         $samples = [];
+        $prevT = -1;
         foreach ($samplesRaw as $s) {
             if (!is_array($s) || count($s) < 8) {
                 throw new InvalidArgumentException('bad sample');
@@ -184,9 +185,16 @@ function flyReplaysNormalize(array $raw): array
                     if ($num < 0 || $num > FLY_REPLAYS_MAX_DURATION_MS) {
                         throw new InvalidArgumentException('bad sample time');
                     }
-                    $row[] = (int) round($num);
-                    if ((int) round($num) > $maxT) {
-                        $maxT = (int) round($num);
+                    $ti = (int) round($num);
+                    /* Время выборок обязано не убывать (REP-03): бинарный поиск
+                       плеера (sampleAt) требует сортированного массива. */
+                    if ($ti < $prevT) {
+                        throw new InvalidArgumentException('sample time order');
+                    }
+                    $prevT = $ti;
+                    $row[] = $ti;
+                    if ($ti > $maxT) {
+                        $maxT = $ti;
                     }
                 } elseif ($j <= 3) {
                     if (abs($num) > 1000000) {
@@ -545,8 +553,12 @@ function flyReplaysDelete(PDO $db, array $ids): array
         }
     }
     $removed = ['count' => 0, 'bytes' => 0, 'ids' => []];
+    $files = [];
     if ($clean) {
-        FlyDb::immediateTxn($db, function (PDO $db) use ($clean, &$removed): void {
+        /* В транзакции — только строки БД; файлы удаляем ПОСЛЕ коммита
+           (REP-02): сбой unlink больше не откатывает метаданные, оставляя
+           «удалённые» записи без файлов. Осиротевший файл — лишь место. */
+        FlyDb::immediateTxn($db, function (PDO $db) use ($clean, &$removed, &$files): void {
             $sel = $db->prepare('SELECT id, size_bytes FROM replays WHERE id = ?');
             $del = $db->prepare('DELETE FROM replays WHERE id = ?');
             $delKeys = $db->prepare('DELETE FROM replay_event_keys WHERE replay_id = ?');
@@ -556,17 +568,21 @@ function flyReplaysDelete(PDO $db, array $ids): array
                 if (!$row) {
                     continue;
                 }
-                $file = flyReplaysFilePath($id);
-                if (is_file($file) && !@unlink($file)) {
-                    throw new FlyHttpError('storage_delete_failed', 500);
-                }
                 $del->execute([$id]);
                 $delKeys->execute([$id]);
                 $removed['count']++;
                 $removed['bytes'] += (int) $row['size_bytes'];
                 $removed['ids'][] = $id;
+                $files[] = flyReplaysFilePath($id);
             }
         });
+    }
+    foreach ($files as $file) {
+        foreach ([$file, $file . '.tmp'] as $f) {
+            if (is_file($f) && !@unlink($f)) {
+                error_log('[replays] failed to unlink ' . $f);
+            }
+        }
     }
     return array_merge([
         'ok' => true,

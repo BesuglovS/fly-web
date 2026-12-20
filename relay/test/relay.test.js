@@ -202,6 +202,56 @@ test('в идущую парную гонку можно вернуться по
   assert.equal(err.code, 'race_started');
 });
 
+test('RLY-12: GET /%00 не роняет релей, отдаёт 400', async (t) => {
+  const port = PORT + 600;
+  const relay = await startRelay({ PORT: String(port) });
+  t.after(() => stopRelay(relay));
+  const get = (p) => new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path: p }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+  });
+  assert.equal(await get('/%00'), 400, 'NUL в пути — 400, а не падение процесса');
+  assert.equal(await get('/healthz'), 200, 'релей жив после %00');
+  assert.equal(await get('/%01%02'), 400, 'управляющие символы в пути — 400');
+  assert.equal(await get('/healthz'), 200);
+});
+
+test('NET-11: после старта смена трассы/режима/карты хостом игнорируется', async (t) => {
+  const port = PORT + 700;
+  const relay = await startRelay({ PORT: String(port) });
+  t.after(() => stopRelay(relay));
+  const host = client(port);
+  const guest = client(port);
+  t.after(() => { host.close(); guest.close(); });
+  await Promise.all([host.open, guest.open]);
+  host.send({ t: 'hello', name: 'Хост' });
+  guest.send({ t: 'hello', name: 'Гость' });
+  await host.wait((m) => m.t === 'hello');
+  await guest.wait((m) => m.t === 'hello');
+  host.send({ t: 'create', title: 'Лок', max: 4 });
+  const welcome = await host.wait((m) => m.t === 'welcome');
+  const roomId = welcome.room.id;
+  guest.send({ t: 'join', roomId });
+  await guest.wait((m) => m.t === 'welcome');
+  /* До старта менять можно. */
+  host.drain();
+  host.send({ t: 'control', race: 'utt1' });
+  await guest.wait((m) => m.t === 'room' && m.room && m.room.params && m.room.params.race === 'utt1');
+  /* Старт. */
+  host.send({ t: 'control', started: true });
+  await guest.wait((m) => m.t === 'room' && m.room && m.room.started);
+  host.drain();
+  guest.drain();
+  host.send({ t: 'control', race: 'utt2', mode: 'acro', map: 'city' });
+  const snap = await guest.wait((m) => m.t === 'room' && m.room);
+  assert.equal(snap.room.params.race, 'utt1', 'трасса не меняется после старта');
+  assert.notEqual(snap.room.params.mode, 'acro', 'режим не меняется после старта');
+  assert.notEqual(snap.room.map, 'city', 'карта не меняется после старта');
+});
+
 test('повторный quick/join не создаёт комнату-призрак', async (t) => {
   const relay = await startRelay();
   t.after(() => stopRelay(relay));

@@ -254,17 +254,41 @@ function serveStatic(req, res) {
     return;
   }
   if (rel === '/' || rel === '') rel = '/index.html';
-  const filePath = path.normalize(path.join(PUBDIR, rel));
+  /* NUL и управляющие символы в пути — сразу 400: fs.readFile синхронно
+     бросает ERR_INVALID_ARG_VALUE на нулевом байте (RLY-12), и один
+     GET /%00 ронял процесс. Также оборачиваем path/fs-вызовы в try/catch
+     как страховку от любых синхронных throw. */
+  if (/[\u0000-\u001F\u007F]/.test(rel)) {
+    res.writeHead(400, withSecurity({ 'Content-Type': 'text/plain; charset=utf-8' }));
+    res.end('Bad request');
+    return;
+  }
+  let filePath;
+  try {
+    filePath = path.normalize(path.join(PUBDIR, rel));
+  } catch (_) {
+    res.writeHead(400, withSecurity({ 'Content-Type': 'text/plain; charset=utf-8' }));
+    res.end('Bad request');
+    return;
+  }
   if (filePath !== PUBDIR && !filePath.startsWith(PUBDIR + path.sep)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
   }
-  fs.readFile(filePath, (err, data) => {
+  const readSafe = (file, cb) => {
+    try {
+      fs.readFile(file, cb);
+    } catch (err) {
+      cb(err || new Error('read failed'));
+    }
+  };
+  readSafe(filePath, (err, data) => {
     if (err) {
       // SPA-фолбэк на index.html для несуществующих путей без расширения
       if (!path.extname(filePath)) {
-        fs.readFile(path.join(PUBDIR, 'index.html'), (e2, d2) => {
+        const indexFile = path.join(PUBDIR, 'index.html');
+        readSafe(indexFile, (e2, d2) => {
           if (e2) { res.writeHead(404); res.end('Not found'); return; }
           res.writeHead(200, withSecurity({
             'Content-Type': MIME['.html'],
@@ -3394,8 +3418,10 @@ function leaveRoom(client) {
             done: false,
             failed: true,
             fin: null,
-            time: 0,
-            prog: 0,
+            /* Прогресс/время обрыва сохраняем (RLY-13): иначе честные сходы
+               и обрывы связи ранжировались одинаково «0 ворот». */
+            time: prev ? Math.max(0, Number(prev.time) || 0) : 0,
+            prog: prev ? Math.max(0, Math.min(1000, Number(prev.prog) || 0)) : 0,
             disconnected: true,
             disconnectedAt: Date.now(),
             rebindUntil: Date.now() + COMP_REBIND_GRACE_MS,
@@ -3493,11 +3519,16 @@ function beginRoomReplay(room) {
 
 function applyControl(room, client, ctrl) {
   if (room.hostId !== client.id) return;
-  if ('map' in ctrl) room.map = sanitizeMap(ctrl.map);
-  if ('mode' in ctrl) { room.params = room.params || {}; room.params.mode = sanitizeMode(ctrl.mode); }
-  if ('race' in ctrl) {
-    const r = sanitizeRace(ctrl.race);
-    if (r) { room.params = room.params || {}; room.params.race = r; }
+  /* Настройки трассы/режима/карты меняются только до старта (NET-11):
+     после старта смена перезагружала бы уровень у всех участников и
+     рассинхронизировала отчёт с параметрами комнаты. */
+  if (!room.started) {
+    if ('map' in ctrl) room.map = sanitizeMap(ctrl.map);
+    if ('mode' in ctrl) { room.params = room.params || {}; room.params.mode = sanitizeMode(ctrl.mode); }
+    if ('race' in ctrl) {
+      const r = sanitizeRace(ctrl.race);
+      if (r) { room.params = room.params || {}; room.params.race = r; }
+    }
   }
   if ('started' in ctrl) {
     const next = !!ctrl.started;

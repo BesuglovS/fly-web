@@ -263,6 +263,17 @@ $check('solo records have no replay', $soloReplay, '');
 $lbLinked = flyResultsAttachLastReplays($db, [['user_id' => 20, 'name' => 'Linker']]);
 $check('rating lastReplayId', $lbLinked[0]['lastReplayId'], 'r-link-0001');
 
+/* Уборка временного каталога (закрыть PDO до удаления — Windows). */
+$row = null;
+$event = null;
+$solo = $insEvent = $insRow = $insM = $insMRow = null;
+$db = null;
+FlyDb::close();
+foreach (['signaling.db', 'signaling.db-wal', 'signaling.db-shm'] as $f) {
+    @unlink($tmp . DIRECTORY_SEPARATOR . $f);
+}
+@rmdir($tmp);
+
 if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");
     exit(1);

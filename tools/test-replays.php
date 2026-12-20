@@ -160,6 +160,20 @@ $check('get preserves roomId', (int) $full['roomId'], 42);
 $check('get preserves raceKey', (string) $full['raceKey'], 'r42:test');
 $check('get unknown is null', flyReplaysGet($db, 'r-test-9999'), null);
 $check('get traversal id is null', flyReplaysGet($db, '../signaling.db'), null);
+/* REP-03: убывающее время выборок отклоняется (бинарный поиск плеера). */
+$badOrder = replayPayload('r-bad-order-1', 1700000300000, 'Порядок');
+$badOrder['pilots'][0]['samples'] = [
+    [500, 0, 1, 0, 0, 0, 0, 1],
+    [200, 1, 1, 0, 0, 0, 0, 1],
+    [900, 2, 1, 0, 0, 0, 0, 1],
+];
+$badOrderRejected = false;
+try {
+    flyReplaysUpload($db, replayGz($badOrder));
+} catch (FlyHttpError $e) {
+    $badOrderRejected = $e->statusCode() === 400;
+}
+$check('sample time order rejected 400', $badOrderRejected, true);
 
 /* Битые данные отклоняются. */
 $bad = replayPayload('r-bad-0001');
@@ -215,6 +229,11 @@ $check('upload C accepted after freeing space', $resC['status'], 'accepted');
 $check('replay key points to newest replay', flyReplaysEventIndex($db, ['comp:123:7']), ['comp:123:7' => 'r-test-0003']);
 
 /* cleanup */
+/* Пойманные FlyHttpError хранят стек с аргументом $db (PDO) — обнуляем,
+   иначе на Windows signaling.db остаётся заблокированным для unlink. */
+$e = null;
+$db = null;
+FlyDb::close();
 putenv('FLY_REPLAYS_MAX_BYTES');
 putenv('FLY_REPLAYS_WARN_BYTES');
 foreach (glob($tmp . DIRECTORY_SEPARATOR . '*' ) ?: [] as $f) {

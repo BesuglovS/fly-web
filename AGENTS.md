@@ -1018,3 +1018,11 @@ Git и деплой независимы: `push` обновляет GitHub, пр
 - `st` несёт `ct` (camTilt) — FPV режиссёра/пары учитывает наклон камеры пилота; chase-камера — от yaw; единая `leaderGroupIds` (studio-director.js).
 - Студия: `V` — freecam оператора (WASD/QE/мышь/колесо, T — назад), `X` — повтор −10 с, клик по мини-карте (ворота/пилот), план «Решающие ворота», тикер топ-3 в «эфире», фильтр ленты/звук, `CustomEvent 'fly-studio'`, `?broadcast=1` (раскладка «эфир» + скрытый курсор).
 - Клиент: `compApplyDrone` не пишет в localStorage и восстанавливает личную сборку (`compRestoreDrone`); повтор — метки финишей и «⏱ К финишу»; `tools/test-browser-studio.mjs` подключён в CI и preflight `deploy.ps1`; новые проверки в test-client-logic/test-report/test-replays/test-migration/relay tests/test-browser-smoke.
+
+## 🔄 Второй раунд аудита (qwen4-max), 20.12.2026
+
+- Релей/безопасность: `serveStatic` — NUL/управляющие символы в пути → 400, `fs.readFile` в try/catch; `applyControl` игнорирует `race/mode/map` после старта (как и PHP `flyApplyControl`, исключение — турнирный раунд по `tournamentPhase`).
+- Рейтинг: рейтинговое событие требует ≥1 финиша (`shouldRate`, `rebuildRatings`, `flyResultsNormalizeEvent`, `report.php` с понижением до тренировки и снятием замка `rated_net_room`, `rating.php` rebuild/incremental).
+- Целостность: solo-upsert в транзакции; `archiveSoloResult` строгое `<`; обрыв comp сохраняет `time/prog` схода; `initResults` сбрасывает таймеры/интервал; `flyReplaysDelete` удаляет файлы после коммита; `flyReplaysNormalize` отклоняет убывающее время выборок; `flyResultsForceClassRefreshAllowed` читает без write-lock пока throttle активен.
+- Клиент: `specTelemetry`/`specRingRecord` не пишут подменённые позы во время «⟲ −10 с»; `applyServerResults` (сопоставление серверных итогов по `sid`); `netRaceArmReportWatchdog()` для старта и смены хоста обычной гонки; SR-анонсы отсчёта/финиша, зум viewport разрешён; PiP адаптивно пропускается на медленных кадрах; «К финишу» скрыт без финишей; локальный API страниц рекордов/результатов — только в режиме `local`; баннер `#reportNote` (`rated_once`/отказ отчёта); класс на доске рекордов — на момент заезда.
+- Доска рекордов релея: даты `from/to` — по UTC+4 (Самара). Тесты: `FlyDb::close()` + очистка `%TEMP%` на Windows (delta 0).

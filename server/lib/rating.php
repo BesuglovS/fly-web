@@ -112,6 +112,18 @@ function flyRatingRebuild(PDO $db): void
         if (count($rows) < FLY_RATING_MIN_PLAYERS) {
             continue;
         }
+        /* Рейтинговый заезд без единого финиша (все DNS/DNF) — не результат
+           (RAT-01): не меняем Elo и статистику, в т.ч. для старых событий. */
+        $hasFinisher = false;
+        foreach ($rows as $r) {
+            if (empty($r['failed'])) {
+                $hasFinisher = true;
+                break;
+            }
+        }
+        if (!$hasFinisher) {
+            continue;
+        }
 
         $ratingOf = [];
         $racesOf = [];
@@ -234,6 +246,17 @@ function flyRatingApplyEvent(PDO $db, int $eventId): bool
     $rowStmt->execute([$eventId]);
     $rows = $rowStmt->fetchAll();
     if (count($rows) < FLY_RATING_MIN_PLAYERS) {
+        return false;
+    }
+    /* Без единого финиша заезд не рейтинговый (RAT-01). */
+    $hasFinisher = false;
+    foreach ($rows as $r) {
+        if (empty($r['failed'])) {
+            $hasFinisher = true;
+            break;
+        }
+    }
+    if (!$hasFinisher) {
         return false;
     }
 

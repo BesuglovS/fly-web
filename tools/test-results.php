@@ -134,6 +134,14 @@ $check('pair: участник стартового roster возвращает�
 $check('pair: чужой после старта отклонён', (int) ($intruder['code'] ?? 0), 409);
 $check('pair: startedAt взят по серверным часам', (int) ($pairParams['startedAt'] ?? 0), $now * 1000);
 
+/* Уборка временного каталога (закрыть PDO до удаления — Windows). */
+$db = null;
+FlyDb::close();
+foreach (['signaling.db', 'signaling.db-wal', 'signaling.db-shm'] as $f) {
+    @unlink($tmp . DIRECTORY_SEPARATOR . $f);
+}
+@rmdir($tmp);
+
 if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");
     exit(1);

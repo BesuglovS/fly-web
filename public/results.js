@@ -3,6 +3,7 @@
 import { trackName, TRACK_IDS } from './tracks.js';
 import { droneBuildLabel } from './drones.js';
 import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
+import { replayApiMode } from './replay-api.js';
 
 (function(){
   const AUTH_BASE = 'https://auth.nayanovaacademy.ru';
@@ -15,7 +16,9 @@ import { escapeHtml, fmtTime, fmtResult } from './ui-format.js';
   const elLeaderboard = document.querySelector('#resLeaderboard tbody');
   const elHistory = document.getElementById('resHistory');
   const elAdminLink = document.getElementById('resAdminLink');
-  let localApi = null;   // есть ли локальный API релея (на сайте — нет)
+  /* UX-02: на https-сайте локального API релея нет — идём сразу в PHP, без
+     пробного 404. Локальный архив — только на http:/?lan. */
+  let localApi = replayApiMode() === 'local' ? null : false;
   let loadSeq = 0;
 
   function showError(text){

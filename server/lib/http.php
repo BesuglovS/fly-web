@@ -761,10 +761,19 @@ function flyApplyControl(PDO $db, int $roomId, int $userId, array $control, int 
         $params['raceStartedAt'] = $now * 1000;
     }
     $isTournament = !empty($params['tournament']) && is_array($params['tournament']);
-    if (array_key_exists('mode', $control)) {
+    $roomStarted = (int) $room['started'] === 1;
+    /* После старта карта/режим/трасса не меняются (NET-11): иначе клиенты
+       перезагружали уровень посреди заезда, а отчёт расходился с настройками
+       комнаты. Исключение — переход турнирного раунда: сервер сам валидирует
+       фазу ниже (tournamentPhase). */
+    if ($roomStarted) {
+        $map = (string) $room['map'];
+    }
+    $allowRaceChange = !$roomStarted || ($isTournament && isset($control['tournamentPhase']));
+    if (array_key_exists('mode', $control) && !$roomStarted) {
         $params['mode'] = flySanitizeMode((string) $control['mode']);
     }
-    if (array_key_exists('race', $control)) {
+    if (array_key_exists('race', $control) && $allowRaceChange) {
         $race = flySanitizeRace((string) $control['race']);
         if ($race !== '') {
             $params['race'] = $race;

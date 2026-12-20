@@ -11,7 +11,7 @@ import { normalizeQuat, slerpQuat, sampleAt, replayDuration } from '../public/re
 import { replayApiMode, replayListUrl, replayGetUrl, replayDownloadUrl, replayDownloadZipUrl, replayDeleteUrl } from '../public/replay-api.js';
 import {
   createStudioState, studioSetEnabled, studioManualView, studioClearOverride,
-  studioStep, studioFocusIds, studioReasonLabel, leaderGroupIds,
+  studioStep, studioFocusIds, studioReasonLabel, leaderGroupIds, applyServerResults,
   STUDIO_MAX_HOLD_MS, STUDIO_OVERRIDE_MS, STUDIO_PLACE_MOVE_TTL_MS,
 } from '../public/studio-director.js';
 
@@ -472,6 +472,34 @@ check('лидер-группа: единая функция с гистерез�
   assert.deepEqual(wide, ['1', '2', '3']);
   const single = leaderGroupIds(active, { leadIds: [] }, { max: 1 });
   assert.deepEqual(single, ['1']);
+});
+
+check('студия: серверные результаты сопоставляются по sid, однофамильцы не путаются', () => {
+  const pilots = [
+    { id: 11, name: 'Иванов Иван' },
+    { id: 22, name: 'Иванов Иван' },
+  ];
+  const sidByPilot = new Map([[11, 501], [22, 502]]);
+  const nameBySid = new Map([[501, 'Иванов Иван'], [502, 'Иванов Иван']]);
+  const srv = [
+    { sid: 501, place: 2, done: true, failed: false, fin: 50, time: 50, prog: 40 },
+    { sid: 502, place: 1, done: true, failed: false, fin: 45, time: 45, prog: 40 },
+  ];
+  const out = applyServerResults(pilots, srv, sidByPilot, nameBySid);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].place, 1);
+  assert.equal(out[0].id, 22, 'первое место (sid 502) — у борта 22');
+  assert.equal(out[1].place, 2);
+  assert.equal(out[1].id, 11, 'второе место (sid 501) — у борта 11');
+  /* Без sid — прежний фолбэк по имени. */
+  const fallback = applyServerResults(
+    [{ id: 7, name: 'Аня' }],
+    [{ sid: 900, place: 1, done: true, fin: 40, time: 40, prog: 40 }],
+    new Map(),
+    new Map([[900, 'Аня']]),
+  );
+  assert.equal(fallback[0].id, 7);
+  assert.equal(fallback[0].place, 1);
 });
 
 if (failed) {

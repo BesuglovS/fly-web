@@ -7,7 +7,7 @@ import { replayApiMode, replayGetUrl } from './replay-api.js';
 import {
   createStudioState, studioReset, studioSetEnabled, studioManualView,
   studioClearOverride, studioStep, studioFocusIds, studioReasonLabel,
-  STUDIO_OVERRIDE_MS, leaderGroupIds,
+  STUDIO_OVERRIDE_MS, leaderGroupIds, applyServerResults,
 } from './studio-director.js';
 /* Виртуальный «сборник» возможностей трансляции: ?broadcast=1 включает
    раскладку «эфир» и скрывает курсор для захвата окна OBS. */
@@ -2959,9 +2959,15 @@ function relayRoomUpdate(m){
 }
 /* Смена хоста не должна оставить нового организатора без watchdog и кнопок. */
 function netTournamentHostMaybeChanged(prevHost){
-  if(!netIsTournament() || !netRoom.info) return;
+  if(!netRoom.info) return;
   const host = netRoom.info.host_user_id;
   if(Number(prevHost) === Number(host)) return;
+  /* Обычная сетевая гонка: новый хост должен перевзвести watchdog отчёта,
+     иначе таймаут-DNF никто не отправит (NET-12). */
+  if(!netIsTournament()){
+    if(host === netRoom.selfId) netRaceArmReportWatchdog();
+    return;
+  }
   const st = netTournamentState() || {};
   if(host === netRoom.selfId){
     if(st.phase === 'racing'){
@@ -5371,6 +5377,22 @@ function netRaceReportRacers(){
 }
 /* Итоговая таблица рейтинговой/тренировочной гонки — только на сайте,
    от имени хоста. Сервер сам проверяет комнату и пересчитывает места. */
+/* Перевзвести таймер принудительного отчёта (DNF по таймауту) для хоста
+   обычной сетевой гонки: вызывается на старте заезда и при смене хоста. */
+function netRaceArmReportWatchdog(){
+  if(netIsComp() || netIsTournament()) return;
+  if(!netRace.active || netRace.phase !== 'running') return;
+  if(!netRaceIsHost() || !netRoom.info || !netRoom.info.started) return;
+  if(!netRace.startedAt) return;
+  const lvInfo = LEVELS[currentLevelIndex] || {};
+  const limit = Number(lvInfo.timeLimit) || 180;
+  const elapsed = Math.max(0, (performance.now() - netRace.startedAt) / 1000);
+  if(netRace.reportTimer) clearTimeout(netRace.reportTimer);
+  netRace.reportTimer = setTimeout(
+    () => netTryReportRace(true),
+    Math.max(1000, (limit + 15 - elapsed) * 1000),
+  );
+}
 function netTryReportRace(force){
   if(netIsComp() || netIsTournament()) return;
   if(!netRace.active) return;
@@ -5432,8 +5454,19 @@ function netTryReportRace(force){
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  }).then((res) => {
-    if(!res.ok) netRace.reportedKey = '';
+  }).then(async (res) => {
+    let data = null;
+    try{ data = await res.json(); }catch(_){}
+    if(!res.ok){
+      netRace.reportedKey = '';
+      if(data && data.error) reportNotice('Отчёт не принят: ' + data.error);
+      return;
+    }
+    if(data && data.status === 'rated_once'){
+      reportNotice('Комната уже засчитана в рейтинге в прошлом заезде — этот заезд не вошёл в рейтинг и историю.');
+    } else if(data && data.rated === false){
+      reportNotice('Заезд без финиша сохранён как тренировочный.');
+    }
   }).catch(() => { netRace.reportedKey = ''; });
 }
 /* ---------- сайтовый турнир: заезды, очки и общий зачёт ---------- */
@@ -5770,6 +5803,20 @@ function renderCameraPick(left){
   countdownEl.classList.remove('wait');
   countdownEl.classList.add('show', 'pick');
 }
+/* Доступность (UX-01a): объявление смены состояния скринридеру (SR-only
+   регион #srAnnounce). Не дублируем одинаковый текст. */
+let _srAnnounceLast = '';
+let _srAnnounceAt = 0;
+function srAnnounce(text){
+  const msg = String(text || '').trim();
+  if(!msg) return;
+  const now = performance.now();
+  if(msg === _srAnnounceLast && now - _srAnnounceAt < 1500) return;
+  _srAnnounceLast = msg;
+  _srAnnounceAt = now;
+  const el = document.getElementById('srAnnounce');
+  if(el) el.textContent = msg;
+}
 function renderCountdown(){
   if(!countdownEl) return;
   if(netRace.phase === 'waiting'){
@@ -5788,10 +5835,37 @@ function renderCountdown(){
     const n = Math.ceil(netRace.countdown);
     countdownEl.textContent = n > 0 ? String(n) : 'СТАРТ!';
     countdownEl.classList.add('show');
+    if(countdownEl._srN !== n){
+      countdownEl._srN = n;
+      srAnnounce(n > 0 ? 'Отсчёт: ' + n : 'Старт!');
+    }
     return;
   }
   countdownEl.classList.remove('show', 'wait', 'pick');
   countdownEl._pickHtml = '';
+  countdownEl._srN = null;
+}
+/* Уведомление хосту на итоговом табло (например, rated_once — комната уже
+   засчитана в рейтинге в прошлом заезде). UX-06. */
+let _reportNoticeLast = '';
+function reportNotice(text){
+  try{
+    _reportNoticeLast = String(text || '').trim();
+    let el = document.getElementById('reportNote');
+    if(!_reportNoticeLast){
+      if(el){ el.hidden = true; el.textContent = ''; }
+      return;
+    }
+    if(!el){
+      el = document.createElement('div');
+      el.id = 'reportNote';
+      el.className = 'report-note';
+      el.setAttribute('role', 'status');
+      (overlayEl.querySelector('.card') || overlayEl).appendChild(el);
+    }
+    el.textContent = _reportNoticeLast;
+    el.hidden = false;
+  }catch(_){}
 }
 /* Итоговое табло гонки (оверлей поверх всего). */
 function showRaceResult(){
@@ -5800,6 +5874,12 @@ function showRaceResult(){
   overlayEl.classList.add('show');
   makeCollapsible(overlayEl);
   paused = true;
+  const topRows = netRaceSortRows();
+  const top = topRows[0];
+  srAnnounce('Гонка завершена.' + (top
+    ? ' Первое место: ' + (top.name || 'пилот') +
+      (top.fin != null && Number.isFinite(Number(top.fin)) ? ', ' + Number(top.fin).toFixed(1) + ' секунд.' : '.')
+    : ''));
   netTryReportRace(false);
 }
 function renderRaceResult(){
@@ -5823,6 +5903,7 @@ function renderRaceResult(){
       '<button data-action="menu">К уровням</button></div>' +
     (host ? '' : '<p>Перезапустить гонку может хост.</p>') +
     '</div>';
+  if(_reportNoticeLast) reportNotice(_reportNoticeLast);
 }
 /* Итоги для админа-наблюдателя: показываем, когда оба гонщика финишировали/сошли. */
 function netSpectatorMaybeResult(){
@@ -6252,6 +6333,9 @@ const SPEC_INSTANT_MS = 10000;
 const specInstant = { active: false, fromMs: 0, toMs: 0, startWall: 0, snaps: null, savedVis: null };
 const specRing = new Map();
 let specFreecamDrag = null;
+/* UX-01b: пропуск PiP через кадр на медленных ПК (средний кадр > 34 мс). */
+let specPipSkipFlag = false;
+let specFrameEma = 0.016;
 const _specMapV = new THREE.Vector3();
 const _specCamV = new THREE.Vector3();
 const _specCamDesired = new THREE.Vector3();
@@ -6467,25 +6551,29 @@ function specLeaderGroup(racers){
 
 function specTelemetry(p, now){
   if(!p || !p.obj) return;
-  const pos = p.obj.position;
-  if(p._specLastT){
-    const dt = (now - p._specLastT) / 1000;
-    if(dt > 0.08){
-      const inst = Math.hypot(
-        pos.x - p._specLastPos.x,
-        pos.y - p._specLastPos.y,
-        pos.z - p._specLastPos.z
-      ) / dt;
-      p.specSpeed = (p.specSpeed || 0) * 0.55 + inst * 0.45;
-      p._specLastPos.copy(pos);
+  /* Во время мгновенного повтора позы бортов подменены записанными (STU-06):
+     не считаем по ним скорость/высоту и не пишем их в кольцевой буфер. */
+  if(!specInstant.active){
+    const pos = p.obj.position;
+    if(p._specLastT){
+      const dt = (now - p._specLastT) / 1000;
+      if(dt > 0.08){
+        const inst = Math.hypot(
+          pos.x - p._specLastPos.x,
+          pos.y - p._specLastPos.y,
+          pos.z - p._specLastPos.z
+        ) / dt;
+        p.specSpeed = (p.specSpeed || 0) * 0.55 + inst * 0.45;
+        p._specLastPos.copy(pos);
+        p._specLastT = now;
+      }
+    } else {
+      p._specLastPos = pos.clone();
       p._specLastT = now;
+      p.specSpeed = 0;
     }
-  } else {
-    p._specLastPos = pos.clone();
-    p._specLastT = now;
-    p.specSpeed = 0;
+    p.specAlt = Math.max(0, pos.y - GROUND_REST - groundHeightAt(pos.x, pos.z));
   }
-  p.specAlt = Math.max(0, pos.y - GROUND_REST - groundHeightAt(pos.x, pos.z));
   specRingRecord(p, now);
 }
 
@@ -7162,6 +7250,10 @@ function specGateCamera(gateIndex, targetPilot, aspect){
 function renderStudioPip(shot, racers){
   const W = innerWidth, H = innerHeight;
   if(!specStudioPipVisible(W, H) || !shot || (shot.kind !== 'battle' && shot.kind !== 'gate')) return;
+  if(specFrameEma > 0.034){
+    specPipSkipFlag = !specPipSkipFlag;
+    if(specPipSkipFlag) return;
+  }
   const p = specStudioPipPilot(shot, racers);
   if(!p || !p.obj) return;
   if(!specApplyCamera(specCamPip, p)) return;
@@ -7185,6 +7277,7 @@ function renderDirector(dt){
   renderer.setViewport(0, 0, W, H);
   /* Свободная камера оператора (V): рендер с ручной камеры, студия ждёт. */
   if(specFreecam.on){ renderFreecam(dt); return; }
+  specFrameEma = specFrameEma * 0.9 + Math.max(0.001, Math.min(0.25, Number(dt) || 0.016)) * 0.1;
   /* Мгновенный повтор −10 с: подменяем позы на записанные из кольцевого
      буфера (чисто клиентски), камеры/планы работают по этим позам. */
   specInstantApply();
@@ -7340,11 +7433,15 @@ addEventListener('wheel', (e) => {
 }, { passive: true });
 
 function specRingRecord(p, now){
-  if(!p || !p.obj) return;
+  if(!p) return;
+  /* Источник — сетевые targetPos/targetQuat: их не подменяет ни интерполяция,
+     ни мгновенный повтор (STU-06), поэтому буфер всегда хранит живой полёт. */
+  const pos = (p.targetPos && Number.isFinite(p.targetPos.x)) ? p.targetPos : (p.obj ? p.obj.position : null);
+  const q = p.targetQuat || (p.obj ? p.obj.quaternion : null);
+  if(!pos || !q) return;
   const key = String(p.userId);
   let ring = specRing.get(key);
   if(!ring){ ring = []; specRing.set(key, ring); }
-  const pos = p.obj.position, q = p.obj.quaternion;
   ring.push([
     now,
     Math.round(pos.x * 100) / 100, Math.round(pos.y * 100) / 100, Math.round(pos.z * 100) / 100,
@@ -7620,25 +7717,13 @@ function specStudioTick(now, racers, rows, total){
     const srvHeat = netRoom.comp.lastHeat || netRoom.comp.currentHeat || null;
     if(srvHeat && Array.isArray(srvHeat.results) && srvHeat.results.length){
       const nameById = new Map((netRoom.comp.students || []).map(s => [Number(s.id), s.name]));
-      const srvRows = srvHeat.results.slice()
-        .sort((a, b) => (Number(a.place) || 99) - (Number(b.place) || 99));
-      const used = new Set();
-      const serverPilots = srvRows.map((r) => {
-        const name = nameById.get(Number(r.sid)) || ('Ученик ' + r.sid);
-        const peer = pilots.find(p => !used.has(p.id) && p.name === name);
-        if(peer) used.add(peer.id);
-        const base = peer || { id: 'sid:' + r.sid, name, x: null, y: null, z: null, speed: 0, alt: 0 };
-        return Object.assign({}, base, {
-          name,
-          place: Number(r.place) || 0,
-          prog: Number(r.prog) || 0,
-          done: !!r.done,
-          failed: !!r.failed,
-          disconnected: false,
-          fin: r.fin != null ? Number(r.fin) : null,
-          time: Number(r.time) || 0,
-        });
-      });
+      /* STU-07: сопоставление по sid из race-сообщений, имя — только fallback. */
+      const sidByPilot = new Map();
+      for(const p of pilots){
+        const pr = netRace.results.get(Number(p.id));
+        if(pr && Number(pr.sid) > 0) sidByPilot.set(p.id, Number(pr.sid));
+      }
+      const serverPilots = applyServerResults(pilots, srvHeat.results, sidByPilot, nameById);
       pilots.length = 0;
       for(const sp of serverPilots) pilots.push(sp);
     }
@@ -17218,15 +17303,7 @@ function animate(){
         if(netRaceIsHost() && !netIsComp()) hostControl({ raceStartedAt: Date.now() });
         renderCountdown();
         netRaceSendState(true);
-        if(netRaceIsHost() && !netIsComp()){
-          if(netRace.reportTimer) clearTimeout(netRace.reportTimer);
-          const limit = (LEVELS[currentLevelIndex] && LEVELS[currentLevelIndex].timeLimit) || 180;
-          const elapsed = Math.max(0, (performance.now() - netRace.startedAt) / 1000);
-          netRace.reportTimer = setTimeout(
-            () => netTryReportRace(true),
-            Math.max(1000, (limit + 15 - elapsed) * 1000),
-          );
-        }
+        if(netRaceIsHost() && !netIsComp()) netRaceArmReportWatchdog();
       }
     } else if(performance.now() > netRace.waitUntil){
       netRaceGo();   /* хост — по готовности/таймауту; гость — аварийный таймаут */
@@ -17471,6 +17548,7 @@ function replayRenderHud(data){
   }
 
   const results = Array.isArray(data.results) ? data.results.slice() : [];
+  const hasFin = results.some(r => r && r.fin != null && Number.isFinite(Number(r.fin)) && Number(r.fin) > 0);
   let sideHtml = '';
   if(results.length){
     results.sort((a, b) => (Number(a.place) || 99) - (Number(b.place) || 99));
@@ -17515,7 +17593,7 @@ function replayRenderHud(data){
             '<option value="2">2×</option>' +
           '</select>' +
           '<span class="rp-time" id="rpTime">0.0 с / ' + escapeHtml(replayFmtTime(replayState.durationMs)) + '</span>' +
-          '<button type="button" class="rp-jump" id="rpJumpFin" title="Перейти к первому финишу">⏱ К финишу</button>' +
+          (hasFin ? '<button type="button" class="rp-jump" id="rpJumpFin" title="Перейти к первому финишу">⏱ К финишу</button>' : '') +
           '<span class="rp-hint">Пробел — пауза · ←/→ — 5 с</span>' +
         '</div>' +
         '<div class="rp-seek-wrap">' +
@@ -17733,7 +17811,8 @@ function replayFrame(dt){
   if(spinDt > 0){
     for(const p of replayState.pilots){
       if(!p.obj || !p.obj.visible) continue;
-      for(const prop of p.props) prop.rotation.y += prop.userData.dir * 10 * spinDt;
+      const propSpeed = Math.max(0.1, Number(replayState.speed) || 1);
+      for(const prop of p.props) prop.rotation.y += prop.userData.dir * 10 * propSpeed * spinDt;
     }
   }
   if(replayState.view === 'leaders'){

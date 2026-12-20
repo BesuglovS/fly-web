@@ -113,6 +113,71 @@ test('одиночный рекорд: время и звёзды проверя
   assert.equal(Number(row.stars), 2, 'звёзды считаются по времени, а не по запросу клиента');
 });
 
+test('RAT-01: рейтинговый заезд без единого финиша не меняет Elo и races', (t) => {
+  const dir = initWith([]);
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: 'test-token' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+  const comp = {
+    id: 9, title: 'Турнир', classId: '', className: '7 А', track: 'utt1', mode: 'angle',
+    format: 'heats', rated: true,
+    students: [{ id: 101, name: 'A', className: '7 А' }, { id: 102, name: 'B', className: '7 А' }],
+  };
+  const mkHeat = (id, rows) => ({
+    id, track: 'utt1', round: 1, label: 'Заезд ' + id, participants: [101, 102], results: rows,
+  });
+  /* Заезд 1: все DNS/DNF — не рейтинговый. */
+  results.archiveCompHeat(comp, mkHeat(1, [
+    { sid: 101, place: 1, fin: null, time: 12, prog: 3, done: false, failed: true, dns: false },
+    { sid: 102, place: 2, fin: null, time: 10, prog: 5, done: false, failed: true, dns: false },
+  ]), 'admin');
+  assert.equal(results.ratingFor(101), null, 'заезд без финиша не создаёт рейтинг');
+  /* Заезд 2: есть финиш — рейтинговый, Elo и races учитываются один раз. */
+  results.archiveCompHeat(comp, mkHeat(2, [
+    { sid: 101, place: 1, fin: 45, time: 45, prog: 10, done: true, failed: false, dns: false },
+    { sid: 102, place: 2, fin: 50, time: 50, prog: 10, done: true, failed: false, dns: false },
+  ]), 'admin');
+  const a = results.ratingFor(101);
+  assert.ok(a, 'рейтинговый заезд с финишем учитывается');
+  assert.equal(a.races, 1, 'все-DNF заезд не увеличил races');
+});
+
+test('RES-01: улучшение solo-рекорда на релее — строгое сравнение', (t) => {
+  const dir = initWith([]);
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: 'test-token' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+  assert.equal(results.archiveSoloResult({ name: 'P', track: 'utt1', mode: 'angle', time: 40.004 }), true);
+  assert.equal(results.archiveSoloResult({ name: 'P', track: 'utt1', mode: 'angle', time: 39.999 }), true);
+  const board = results.records(new URL('http://relay/api/results/records?kind=solo&track=utt1'));
+  const row = (board.groups || []).flatMap((g) => g.rows).find((r) => r.name === 'P');
+  assert.ok(row, 'рекорд на доске');
+  assert.equal(Number(row.time), 39.999, '39.999 улучшает 40.004 (без допуска 0.005)');
+  assert.equal(Number(row.stars), 3, 'новое время 39.999 даёт 3 звезды (star3=40)');
+});
+
+test('UX-04: даты доски рекордов — по школьному поясу (UTC+4)', (t) => {
+  const mk = (key, finishedAt, name) => {
+    const ev = makeEvent(key);
+    ev.finishedAt = finishedAt;
+    ev.rows = [
+      { user_id: 1, name, class_name: '', place: 1, fin: 30, time: 30, prog: 10, done: 1, failed: 0, points: 0 },
+      { user_id: 2, name: name + '-2', class_name: '', place: 2, fin: 40, time: 40, prog: 10, done: 1, failed: 0, points: 0 },
+    ];
+    return ev;
+  };
+  /* 09.01 23:00 Самары = 09.01 19:00 UTC; 10.01 01:00 Самары = 09.01 21:00 UTC. */
+  const evJan9 = mk('comp:tz9', Date.UTC(2026, 0, 9, 19, 0, 0), 'Девятое');
+  const evJan10 = mk('comp:tz10', Date.UTC(2026, 0, 9, 21, 0, 0), 'Десятое');
+  const dir = initWith([evJan9, evJan10]);
+  results.initResults({ dataDir: dir, syncUrl: 'http://sync.test', syncToken: 'test-token' });
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+  const day10 = results.records(new URL('http://relay/api/results/records?kind=comp&track=utt1&from=2026-01-10&to=2026-01-10'));
+  const names10 = (day10.groups || []).flatMap((g) => g.rows).map((r) => r.name).sort();
+  assert.deepEqual(names10, ['Десятое', 'Десятое-2'], '10 января по Самаре — только заезд 01:00');
+  const day9 = results.records(new URL('http://relay/api/results/records?kind=comp&track=utt1&from=2026-01-09&to=2026-01-09'));
+  const names9 = (day9.groups || []).flatMap((g) => g.rows).map((r) => r.name).sort();
+  assert.deepEqual(names9, ['Девятое', 'Девятое-2'], '9 января по Самаре — только заезд 23:00');
+});
+
 test('число целей трассы известно серверу', () => {
   assert.equal(results.raceGateCount('utt1'), 10);
   assert.equal(results.raceGateCount('utt2'), 8);

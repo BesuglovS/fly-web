@@ -330,18 +330,44 @@ $check('tournament: final archive event', (int) $db->query(
     "SELECT COUNT(*) FROM race_events WHERE record_key = 'comp:{$tRoom}:site-test:final'"
 )->fetchColumn(), 1);
 
-/* Уборка временного каталога. */
-foreach (['signaling.db', 'signaling.db-wal', 'signaling.db-shm'] as $f) {
-    @unlink($tmp . DIRECTORY_SEPARATOR . $f);
-}
-@unlink($goFile);
-@rmdir($tmp);
+/* RAT-01: рейтинговый заезд без единого финиша (все DNS/DNF) — тренировка. */
+$dnfRoom = $makeRoom($db, ['mode' => 'angle', 'race' => 'utt1', 'rated' => 1], $now, 'Все DNF');
+flyApplyControl($db, $dnfRoom, 101, ['started' => true], $now);
+$dnfRows = [
+    ['user_id' => 101, 'name' => 'A', 'done' => false, 'failed' => true, 'time' => 12.0, 'prog' => 3],
+    ['user_id' => 102, 'name' => 'B', 'done' => false, 'failed' => true, 'time' => 10.0, 'prog' => 5],
+];
+$dnfRes = $report(['room_id' => $dnfRoom, 'race_key' => 'dnf1', 'rows' => $dnfRows, 'track' => 'utt1']);
+$check('rat01: all-dnf report accepted', $dnfRes['status'], 'accepted');
+$check('rat01: event downgraded to training',
+    (int) $db->query("SELECT rated FROM race_events WHERE record_key = 'net:{$dnfRoom}:dnf1'")->fetchColumn(), 0);
+$check('rat01: response rated false', $dnfRes['rated'], false);
+$check('rat01: room lock released',
+    (int) $db->query("SELECT COUNT(*) FROM settings WHERE key = 'rated_net_room:{$dnfRoom}'")->fetchColumn(), 0);
+/* Следующий нормальный заезд в той же комнате снова может стать рейтинговым. */
+$goodRes = $report(['room_id' => $dnfRoom, 'race_key' => 'good1', 'rows' => $rows(), 'track' => 'utt1']);
+$check('rat01: next finished race accepted', $goodRes['status'], 'accepted');
+$check('rat01: next finished race is rated', $goodRes['rated'], true);
+$check('rat01: next event stored as rated',
+    (int) $db->query("SELECT rated FROM race_events WHERE record_key = 'net:{$dnfRoom}:good1'")->fetchColumn(), 1);
 
 /* NEW-01: форс-обновление справочников классов — не чаще раза в 30 с. */
 $forceFirst = flyResultsForceClassRefreshAllowed($db, 30);
 $check('classes force: first refresh allowed', $forceFirst, true);
 $check('classes force: second throttled', flyResultsForceClassRefreshAllowed($db, 30), false);
 $check('classes force: zero interval always', flyResultsForceClassRefreshAllowed($db, 0), true);
+
+/* Уборка временного каталога (закрыть PDO — Windows не удаляет открытые файлы SQLite;
+   сначала обнуляем замыкания и подготовленные выражения, держащие соединение). */
+$report = $reportError = $state = $ageTournament = null;
+$stmt = null;
+$db = null;
+FlyDb::close();
+foreach (['signaling.db', 'signaling.db-wal', 'signaling.db-shm'] as $f) {
+    @unlink($tmp . DIRECTORY_SEPARATOR . $f);
+}
+@unlink($goFile);
+@rmdir($tmp);
 
 if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");

@@ -1,0 +1,305 @@
+#!/usr/bin/env node
+/**
+ * Браузерная проверка режима студии:
+ *   живой релей + Chrome-хост директорской комнаты, два WS-гонщика шлют
+ *   st/race; на странице наблюдателя проверяются студийный план (дуэль),
+ *   плашка фокуса и лента событий, колонка отставания, ручной override и
+ *   выключение студии без JS-исключений.
+ *
+ *   node tools/test-browser-studio.mjs
+ *   CHROME_BIN=/usr/bin/google-chrome node tools/test-browser-studio.mjs
+ */
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import WebSocket from '../relay/node_modules/ws/wrapper.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const chrome = [
+  process.env.CHROME_BIN,
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  '/usr/bin/google-chrome',
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+].filter(Boolean).find((p) => existsSync(p));
+if (!chrome) {
+  console.log('SKIP: Chrome/Chromium не найден (укажите CHROME_BIN)');
+  process.exit(0);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const relayPort = 19900 + Math.floor(Math.random() * 80);
+const cdpPort = 19990 + Math.floor(Math.random() * 80);
+const dataDir = mkdtempSync(join(tmpdir(), 'fly-studio-relay-'));
+const profile = mkdtempSync(join(tmpdir(), 'fly-studio-chrome-'));
+const adminKey = 'studio-test-key';
+let relay = null;
+let browser = null;
+let cdp = null;
+const sockets = [];
+let stTimer = null;
+let raceTimer = null;
+
+async function waitHttp(url, attempts = 60) {
+  for (let i = 0; i < attempts; i++) {
+    try { if ((await fetch(url)).ok) return true; } catch (_) {}
+    await sleep(120);
+  }
+  return false;
+}
+
+function wsClient() {
+  const ws = new WebSocket(`ws://127.0.0.1:${relayPort}/ws`);
+  const queue = [];
+  const waiters = [];
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+    const i = waiters.findIndex((w) => w.match(msg));
+    if (i >= 0) {
+      const w = waiters.splice(i, 1)[0];
+      clearTimeout(w.timer);
+      w.resolve(msg);
+    } else {
+      queue.push(msg);
+    }
+  });
+  const api = {
+    ws,
+    open: new Promise((res, rej) => { ws.once('open', res); ws.once('error', rej); }),
+    send(obj) { try { ws.send(JSON.stringify(obj)); } catch (_) {} },
+    wait(match, ms = 4000) {
+      const pre = queue.findIndex(match);
+      if (pre >= 0) return Promise.resolve(queue.splice(pre, 1)[0]);
+      return new Promise((resolve, reject) => {
+        const w = { match, resolve };
+        w.timer = setTimeout(() => reject(new Error('ws timeout')), ms);
+        waiters.push(w);
+      });
+    },
+    close() { try { ws.close(); } catch (_) {} },
+  };
+  sockets.push(api);
+  return api;
+}
+
+const cdpState = { id: 0, pending: new Map(), exceptions: [] };
+function cdpCall(method, params) {
+  return new Promise((resolveCall) => {
+    const id = ++cdpState.id;
+    cdpState.pending.set(id, resolveCall);
+    cdp.send(JSON.stringify({ id, method, params: params || {} }));
+  });
+}
+async function evalJs(expression) {
+  const out = await cdpCall('Runtime.evaluate', {
+    expression, returnByValue: true, awaitPromise: true,
+  });
+  if (out.result?.exceptionDetails) {
+    throw new Error('eval exception: ' + (out.result.exceptionDetails.text || ''));
+  }
+  return out.result?.result?.value;
+}
+async function waitExpr(fn, timeoutMs, label) {
+  const end = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < end) {
+    last = await evalJs(`(${fn.toString()})()`);
+    if (last) return last;
+    await sleep(180);
+  }
+  throw new Error('timeout: ' + label + ' (last=' + JSON.stringify(last) + ')');
+}
+
+try {
+  relay = spawn(process.execPath, [join(ROOT, 'relay', 'server.js')], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      PORT: String(relayPort),
+      FLY_DATA_DIR: dataDir,
+      ADMIN_KEY: adminKey,
+      FLY_SYNC_TOKEN: '',
+      FLY_SYNC_URL: '',
+      FLY_EXPORT_TOKEN: '',
+    },
+    stdio: 'ignore',
+  });
+  if (!(await waitHttp(`http://127.0.0.1:${relayPort}/healthz`))) {
+    throw new Error('релей не запустился');
+  }
+
+  browser = spawn(chrome, [
+    '--headless=new', '--disable-gpu', '--enable-unsafe-swiftshader',
+    '--no-first-run', '--no-default-browser-check',
+    `--remote-debugging-port=${cdpPort}`,
+    `--user-data-dir=${profile}`,
+    `http://127.0.0.1:${relayPort}/?lan&debug&admin=${adminKey}&director=1`,
+  ], { stdio: 'ignore' });
+
+  let page = null;
+  for (let i = 0; i < 60; i += 1) {
+    await sleep(120);
+    try {
+      const tabs = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json();
+      page = tabs.find((t) => t.type === 'page');
+      if (page) break;
+    } catch (_) {}
+  }
+  if (!page) throw new Error('CDP не поднялся');
+  cdp = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { cdp.once('open', res); cdp.once('error', rej); });
+  cdp.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(String(raw)); } catch (_) { return; }
+    if (msg.method === 'Runtime.exceptionThrown') cdpState.exceptions.push(msg.params.exceptionDetails);
+    const pending = msg.id && cdpState.pending.get(msg.id);
+    if (pending) { cdpState.pending.delete(msg.id); pending(msg); }
+  });
+  await cdpCall('Runtime.enable', {});
+
+  await waitExpr(() => {
+    const s = window.flyDebugNet && window.flyDebugNet.snapshot();
+    return !!(s && s.relayReady);
+  }, 12000, 'relayReady');
+  await waitExpr(() => {
+    const b = document.getElementById('netDirector');
+    return !!(b && !b.disabled);
+  }, 8000, 'netDirector button');
+  await evalJs('document.getElementById("netDirector").click()');
+  const room = await waitExpr(() => {
+    const s = flyDebugNet && flyDebugNet.snapshot();
+    return s && s.active && s.roomId ? s : null;
+  }, 8000, 'director room');
+
+  const guests = [];
+  for (const name of ['Аня', 'Боря']) {
+    const g = wsClient();
+    await g.open;
+    g.send({ t: 'hello', name });
+    await g.wait((m) => m.t === 'hello');
+    g.send({ t: 'join', roomId: room.roomId });
+    await g.wait((m) => m.t === 'welcome');
+    guests.push(g);
+  }
+  await waitExpr(() => {
+    const s = flyDebugNet && flyDebugNet.snapshot();
+    return !!(s && s.peers.filter((p) => p.open).length >= 2);
+  }, 8000, 'host sees two guests');
+
+  await evalJs('flyDebugNet.start()');
+  await waitExpr(() => {
+    const s = flyDebugNet && flyDebugNet.snapshot();
+    return !!(s && s.active && s.raceActive);
+  }, 8000, 'race started');
+  await evalJs(`(() => {
+    const r = window.flyDebugRace;
+    r.active = true; r.phase = 'running';
+    r.startedAt = performance.now() - 5000;
+    r.countdown = 0; r.countdownEndsAt = 0;
+  })()`);
+
+  stTimer = setInterval(() => {
+    const t = Date.now() / 1000;
+    guests[0].send({ t: 'st', p: [0.2 * Math.sin(t), 2.5, 4 + 2 * Math.sin(t * 0.5)], q: [0, 0, 0, 1] });
+    guests[1].send({ t: 'st', p: [0.6 + 0.2 * Math.cos(t), 2.6, 5 + 2 * Math.sin(t * 0.5)], q: [0, 0, 0, 1] });
+  }, 55);
+  raceTimer = setInterval(() => {
+    const prog = 10;
+    guests[0].send({ t: 'race', name: 'Аня', prog, time: 5.0, done: false, failed: false, fin: null, track: 'utt1' });
+    guests[1].send({ t: 'race', name: 'Боря', prog, time: 5.0, done: false, failed: false, fin: null, track: 'utt1' });
+  }, 160);
+
+  const hud = await waitExpr(() => {
+    const h = document.getElementById('specHud');
+    if (!h || !h.classList.contains('studio')) return null;
+    const btn = document.querySelector('#specViews .studio-toggle.on');
+    const title = document.getElementById('studioCardTitle');
+    const body = document.getElementById('studioCardBody');
+    const table = document.getElementById('specTableBody');
+    if (!btn || !title || !body || !table) return null;
+    const rows = table.querySelectorAll('.st-row');
+    if (!rows.length || !table.querySelector('.st-gap')) return null;
+    const titleText = title.textContent || '';
+    const bodyText = body.textContent || '';
+    const focusRows = table.querySelectorAll('.st-row.focus').length;
+    if (!titleText || titleText === 'Старт' || !bodyText.includes('Ворота') || focusRows < 1) return null;
+    return {
+      badge: (document.getElementById('specBadge') || {}).textContent || '',
+      title: titleText,
+      body: bodyText,
+      btn: btn.textContent || '',
+      focusRows,
+      mapTitle: (document.getElementById('specMapTitle') || {}).textContent || '',
+    };
+  }, 9000, 'studio HUD');
+  if (!hud.badge.includes('СТУДИЯ') || !hud.title.trim() || !hud.body.includes('Ворота')) {
+    throw new Error('студийная плашка пустая: ' + JSON.stringify(hud));
+  }
+  if (hud.focusRows < 1) throw new Error('в таблице нет подсветки фокуса: ' + JSON.stringify(hud));
+
+  clearInterval(raceTimer);
+  raceTimer = null;
+  guests[0].send({ t: 'race', name: 'Аня', prog: 40, time: 12.3, done: true, failed: false, fin: 12.3, track: 'utt1' });
+  const finished = await waitExpr(() => {
+    const feed = document.getElementById('studioFeed');
+    const badge = document.getElementById('specBadge');
+    const text = (feed && feed.textContent) || '';
+    const bt = (badge && badge.textContent) || '';
+    if (!text.includes('Финиш') || !bt.includes('СТУДИЯ')) return null;
+    return { feed: text, badge: bt };
+  }, 5000, 'finish event feed');
+
+  await evalJs('document.querySelector("#specViews button[data-view=\\"overview\\"]").click()');
+  const manual = await waitExpr(() => {
+    const tag = document.getElementById('studioTag');
+    const title = document.getElementById('studioCardTitle');
+    const btn = document.querySelector('#specViews .studio-toggle');
+    if (!tag || tag.textContent !== 'РУЧНОЙ ВЫБОР') return null;
+    return { tag: tag.textContent, title: (title && title.textContent) || '', btn: (btn && btn.textContent) || '' };
+  }, 4000, 'manual override');
+  if (!manual.btn.includes('с')) throw new Error('нет отсчёта ручного override: ' + JSON.stringify(manual));
+
+  await evalJs('document.querySelector("#specViews .studio-toggle").click()');
+  const off = await waitExpr(() => {
+    const h = document.getElementById('specHud');
+    const btn = document.querySelector('#specViews .studio-toggle');
+    if (!h || h.classList.contains('studio') || !btn) return null;
+    return { btn: btn.textContent || '', on: btn.classList.contains('on') };
+  }, 4000, 'studio off');
+  if (off.on) throw new Error('кнопка студии осталась активной');
+
+  clearInterval(stTimer);
+  stTimer = null;
+  if (cdpState.exceptions.length) {
+    throw new Error('JS exceptions: ' + JSON.stringify(
+      cdpState.exceptions.map((e) => e.exception?.description || e.text),
+    ));
+  }
+  console.log(JSON.stringify({
+    ok: true,
+    room: room.roomId,
+    hud: { badge: hud.badge, title: hud.title, focusRows: hud.focusRows },
+    finish: finished.feed,
+    manual,
+    off,
+  }));
+  console.log('OK: режим студии — авто-план, события, таблица, override и выключение');
+} catch (err) {
+  console.error('FAIL: ' + (err && err.stack ? err.stack : err));
+  process.exitCode = 1;
+} finally {
+  if (stTimer) clearInterval(stTimer);
+  if (raceTimer) clearInterval(raceTimer);
+  for (const s of sockets) { try { s.close(); } catch (_) {} }
+  try { cdp?.close(); } catch (_) {}
+  try { browser?.kill(); } catch (_) {}
+  try { relay?.kill(); } catch (_) {}
+  await sleep(300);
+  try { rmSync(profile, { recursive: true, force: true }); } catch (_) {}
+  try { rmSync(dataDir, { recursive: true, force: true }); } catch (_) {}
+}

@@ -9,6 +9,10 @@ import { escapeHtml, fmtSec, fmtTime } from '../public/ui-format.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from '../public/net-clock.js';
 import { normalizeQuat, slerpQuat, sampleAt, replayDuration } from '../public/replay-player.js';
 import { replayApiMode, replayListUrl, replayGetUrl, replayDownloadUrl, replayDownloadZipUrl, replayDeleteUrl } from '../public/replay-api.js';
+import {
+  createStudioState, studioSetEnabled, studioManualView, studioStep,
+  studioFocusIds, studioReasonLabel, STUDIO_MAX_HOLD_MS, STUDIO_OVERRIDE_MS,
+} from '../public/studio-director.js';
 
 let failed = 0;
 function check(name, fn) {
@@ -154,6 +158,121 @@ check('повторы: API локального релея и сайта', () =>
   assert.equal(replayDownloadUrl('r-1'), '/api/results/replays_download.php?id=r-1');
   assert.equal(replayDownloadZipUrl(['a', 'b']), '/api/results/replays_download.php?ids=a%2Cb');
   assert.equal(replayDeleteUrl(), '/api/results/replays_delete.php');
+});
+
+check('студия: старт показывает обзор, одиночный лидер — FPV', () => {
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const start = studioStep(s, {
+    running: false, phase: 'countdown', totalGates: 40, clockMs: 0,
+    pilots: [
+      { id: 1, name: 'Аня', place: 0, prog: 0, x: 0, y: 1, z: 0 },
+      { id: 2, name: 'Боря', place: 0, prog: 0, x: 4, y: 1, z: 0 },
+    ],
+  }, 1000);
+  assert.equal(start.shot.kind, 'overview');
+  assert.equal(studioReasonLabel(start.shot), 'СТАРТ');
+
+  const snap = {
+    running: true, phase: 'running', totalGates: 40, clockMs: 1000,
+    pilots: [
+      { id: 1, name: 'Аня', place: 1, prog: 10, x: 0, y: 1, z: 0 },
+      { id: 2, name: 'Боря', place: 2, prog: 4, x: 0, y: 1, z: 120 },
+    ],
+  };
+  const lead = studioStep(s, snap, 1200);
+  assert.equal(lead.shot.kind, 'fpv');
+  assert.equal(lead.shot.pilotId, '1');
+  assert.equal(lead.shot.reason, 'leader');
+  assert.match(lead.shot.label, /Лидер/);
+});
+
+check('студия: близкая борьба даёт парный план и держится до ротации', () => {
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const pilot = (id, place, prog, z) => ({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z, speed: 5, alt: 2,
+  });
+  const snap = {
+    running: true, phase: 'running', totalGates: 40, clockMs: 2000,
+    pilots: [pilot(1, 1, 10, 0), pilot(2, 2, 10, 10)],
+  };
+  const first = studioStep(s, snap, 1000);
+  assert.equal(first.shot.kind, 'battle');
+  assert.deepEqual(first.shot.ids, ['1', '2']);
+  assert.match(first.shot.label, /Дуэль за 1-е место/);
+  const held = studioStep(s, snap, 2000);
+  assert.equal(held.shot.key, first.shot.key, 'план не меняется внутри минимального удержания');
+  let rotated = null;
+  for (let t = 3000; t <= 1000 + STUDIO_MAX_HOLD_MS + 300; t += 200) {
+    rotated = studioStep(s, snap, t);
+  }
+  assert.notEqual(rotated.shot.key, first.shot.key, 'после максимального удержания план ротируется');
+  assert.notEqual(rotated.shot.kind, 'battle');
+});
+
+check('студия: обгон, смена лидера, финиш и сход попадают в ленту', () => {
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const p = (id, place, prog, z, extra) => Object.assign({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z, speed: 5, alt: 2,
+  }, extra || {});
+  const base = (pilots, clock) => ({
+    running: true, phase: 'running', totalGates: 40, clockMs: clock, pilots,
+  });
+  studioStep(s, base([p(1, 1, 10, 0), p(2, 2, 10, 20), p(3, 3, 10, 40)], 1000), 1000);
+
+  const overtake = studioStep(s, base([
+    p(1, 1, 10, 0), p(3, 2, 10, 22), p(2, 3, 10, 40),
+  ], 1200), 1200);
+  assert.ok(overtake.events.some(e => e.kind === 'overtake'
+    && e.text.includes('П3') && e.text.includes('обошёл') && e.text.includes('П2')));
+
+  const lead = studioStep(s, base([
+    p(2, 1, 11, 0), p(1, 2, 10, 20), p(3, 3, 10, 40),
+  ], 1400), 1400);
+  assert.ok(lead.events.some(e => e.kind === 'lead'
+    && e.text.includes('Новый лидер: П2') && e.text.includes('П1')));
+
+  const finish = studioStep(s, base([
+    p(2, 1, 40, 0, { done: true, fin: 15.5 }),
+    p(1, 2, 20, 20), p(3, 3, 10, 40),
+  ], 1600), 1600);
+  assert.ok(finish.events.some(e => e.kind === 'finish' && e.text.includes('Финиш: П2')));
+  assert.equal(finish.shot.kind, 'finish');
+  assert.equal(finish.shot.pilotId, '2');
+
+  const fail = studioStep(s, base([
+    p(2, 1, 40, 0, { done: true, fin: 15.5 }),
+    p(1, 2, 25, 20), p(3, 3, 10, 40, { failed: true }),
+  ], 1800), 1800);
+  assert.ok(fail.events.some(e => e.kind === 'fail' && e.text.includes('Сход: П3')));
+});
+
+check('студия: ручной выбор перекрывает авто и возвращает его через таймаут', () => {
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const snap = {
+    running: true, phase: 'running', totalGates: 40, clockMs: 1000,
+    pilots: [
+      { id: 1, name: 'Аня', place: 1, prog: 10, x: 0, y: 1, z: 0 },
+      { id: 2, name: 'Боря', place: 2, prog: 4, x: 0, y: 1, z: 120 },
+    ],
+  };
+  const t = 5000;
+  studioManualView(s, 'overview', t);
+  const manual = studioStep(s, snap, t + 100);
+  assert.equal(manual.manual, true);
+  assert.equal(manual.shot.kind, 'overview');
+  assert.ok(manual.overrideLeftMs > 0 && manual.overrideLeftMs <= STUDIO_OVERRIDE_MS);
+  const resumed = studioStep(s, snap, t + STUDIO_OVERRIDE_MS + 101);
+  assert.equal(resumed.manual, false);
+  assert.equal(resumed.shot.kind, 'fpv');
+  assert.equal(studioFocusIds(resumed.shot)[0], '1');
+  assert.deepEqual(studioFocusIds({ kind: 'overview', ids: ['1'], pilotId: '' }), []);
+  assert.deepEqual(studioFocusIds({ kind: 'battle', ids: ['1', '2'], pilotId: '' }), ['1', '2']);
 });
 
 if (failed) {

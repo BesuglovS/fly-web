@@ -109,6 +109,32 @@ $status0 = flyReplaysStatus($db);
 $check('initial used 0', $status0['usedBytes'], 0);
 $check('initial full false', $status0['full'], false);
 
+/* BD-13: нормализатор сохраняет v2-хвост сэмплов [vx,vy,vz,ct], timeline,
+   gt и events; старые 8-элементные сэмплы остаются валидными. */
+$v2 = replayPayload('r-test-v2', 1700000000500, 'v2');
+$v2['v'] = 2;
+$v2['pilots'][0]['samples'][0] = [0, 0, 1, 0, 0, 0, 0, 1, 1.5, -2, 3, 0.12];
+$v2['pilots'][0]['timeline'] = [[0, 1, 500, 0], [500, 2, 1200, 1, 1200]];
+$v2['pilots'][0]['gt'] = [100, 300];
+$v2['events'] = [[0, 'start', 3, '101']];
+$v2Norm = flyReplaysNormalize($v2);
+$v2Full = $v2Norm['full'];
+$check('v2 full version is 2', $v2Full['v'], 2);
+$check('v2 sample tail preserved', count($v2Full['pilots'][0]['samples'][0]), 12);
+$check('v2 sample tail velocity', $v2Full['pilots'][0]['samples'][0][8], 1.5);
+$check('v2 timeline preserved', $v2Full['pilots'][0]['timeline'][1][4], 1200);
+$check('v2 gt preserved', $v2Full['pilots'][0]['gt'], [100, 300]);
+$check('v2 events preserved', $v2Full['events'][0], [0, 'start', 3, '101']);
+$v2Bad = $v2;
+$v2Bad['pilots'][0]['gt'] = [300, 100];
+$v2BadRejected = false;
+try {
+    flyReplaysNormalize($v2Bad);
+} catch (InvalidArgumentException $e) {
+    $v2BadRejected = true;
+}
+$check('v2 non-monotonic gt rejected', $v2BadRejected, true);
+
 $resA = flyReplaysUpload($db, $gzA);
 $check('upload A accepted', $resA['status'], 'accepted');
 $check('upload A id', $resA['id'], 'r-test-0001');

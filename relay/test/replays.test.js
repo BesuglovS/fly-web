@@ -158,6 +158,8 @@ test('модуль записи: телеметрия, переподключе�
     /* Боря «перезагрузил страницу»: новый clientId, то же имя — трек продолжается. */
     replays.clientLeft(7, 2);
     assert.equal(replays.addSample(7, { clientId: 22, name: 'Боря' }, [5, 6, 7], [0, 0, 0, 1], 1400), true);
+    assert.equal(replays.addSample(7, { clientId: 1, name: 'Аня' }, [3, 3, 4], [0, 0, 0, 1], 1420, { v: [1.5, -2, 3], ct: 0.12 }), true);
+    assert.equal(replays.addEvent(7, { kind: 'start', priority: 3, ids: [] }, 1100), true);
     /* Таймлайн race-состояния для режиссёрского вида: изменения, gt, без дублей. */
     assert.equal(replays.addRace(7, { clientId: 1 }, { prog: 2, time: 0.4, done: false, failed: false, gt: [100, 350] }, 1500), true);
     assert.equal(replays.addRace(7, { clientId: 1 }, { prog: 2, time: 0.4, done: false, failed: false, gt: [100, 350] }, 1550), true);
@@ -175,7 +177,7 @@ test('модуль записи: телеметрия, переподключе�
     assert.equal(entry.id, sid);
     assert.equal(entry.durationMs, 12500);
     assert.equal(entry.pilots.length, 2);
-    assert.equal(entry.pilots[0].sampleCount, 2);
+    assert.equal(entry.pilots[0].sampleCount, 3);
     assert.equal(entry.pilots[1].sampleCount, 1, 'выборка после переподключения попала в тот же трек');
     assert.equal(entry.results.length, 2);
     assert.ok(entry.sizeBytes > 0);
@@ -186,9 +188,12 @@ test('модуль записи: телеметрия, переподключе�
     assert.equal(list[0].id, sid);
     const full = replays.get(sid);
     assert.ok(full);
-    assert.equal(full.pilots[0].samples.length, 2);
+    assert.equal(full.pilots[0].samples.length, 3);
     assert.deepEqual(full.pilots[0].samples[0].slice(0, 4), [200, 1, 2, 3]);
     assert.equal(full.pilots[0].samples[0][7], 1, 'кватернион нормализован');
+    assert.equal(full.pilots[0].samples[2].length, 12, 'хвост v/ct добавлен к сэмплу');
+    assert.deepEqual(full.pilots[0].samples[2].slice(8), [1.5, -2, 3, 0.12]);
+    assert.deepEqual(full.events[0], [100, 'start', 3, ''], 'канал событий эфира сохранён (BD-13)');
     assert.equal(full.results[0].pilotId, 1);
     assert.equal(full.results[1].pilotId, 2);
     /* v2: таймлайн race-состояния и времена ворот сохранены в файле повтора. */
@@ -761,9 +766,11 @@ test('живой релей: заезд соревнования пишется 
   admin.send({ t: 'comp_start' });
   await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'countdown');
   await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'running', 20000);
-  st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1], ct: 0.5, v: [1.5, -2, 3] });
+  st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1], ct: 0.5, v: [1.5, -2, 3], lq: { loss: 0.1, jit: 12, rtt: 38 }, bat: 0.82 });
   const adminSt = await admin.wait((m) => m.t === 'st' && Array.isArray(m.v));
   assert.deepEqual(adminSt.v, [1.5, -2, 3], 'вектор скорости st.v форвардится');
+  assert.equal(adminSt.lq.loss, 0.1, 'опциональный lq форвардится');
+  assert.equal(adminSt.bat, 0.82, 'опциональная батарея bat форвардится');
   st2.send({ t: 'st', p: [4, 5, 6], q: [0, 0, 0, 1] });
   await sleep(40);
   /* REP-01: comp-race несёт sid ученика; st — наклон камеры ct (DIR-01).
@@ -774,7 +781,7 @@ test('живой релей: заезд соревнования пишется 
   assert.deepEqual(adminRace.gt, [500, 1000]);
   st2.send({ t: 'race', prog: 2, time: 1.1, done: false, failed: false, gt: [1200, 600] });
   const badGt = await admin.wait((m) => m.t === 'race' && Number(m.sid) === 102);
-  assert.equal(badGt.gt, undefined, 'немонотонный gt отброшен, пакет не сломан');
+  assert.deepEqual(badGt.gt, [1200], 'немонотонный gt: сохранён монотонный префикс, пакет не сломан');
   admin.send({ t: 'comp_finish' });
 
   const list = await waitReplays(port, 1);
@@ -792,6 +799,9 @@ test('живой релей: заезд соревнования пишется 
   const doneSnap = await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.lastHeat
     && m.comp.lastHeat.status === 'done');
   assert.equal(doneSnap.comp.lastHeat.replayId, rec.id);
+  assert.equal(doneSnap.comp.lastHeat.official, true, 'завершённый заезд помечен официальным (BD-12/13)');
+  assert.ok(Number(doneSnap.comp.lastHeat.gateCount) > 0, 'gateCount отдаётся в снимке заезда');
+  assert.ok(Number(doneSnap.comp.lastHeat.finishedAt) > 0, 'finishedAt отдаётся в снимке заезда');
   const detail = (await fetchJson('http://127.0.0.1:' + port + '/api/replays/' + rec.id)).data;
   assert.equal(detail.pilots.length, 2);
   assert.ok(detail.pilots.every((p) => p.samples.length >= 1));
@@ -804,5 +814,6 @@ test('живой релей: заезд соревнования пишется 
   assert.equal(pFirst.timeline[0][1], 5, 'prog из race-пакета в таймлайне');
   assert.deepEqual(pFirst.gt, [500, 1000], 'gt в таймлайне');
   assert.ok(Array.isArray(pSecond.timeline) && pSecond.timeline.length >= 1, 'таймлайн второго борта записан');
-  assert.equal(pSecond.gt, undefined, 'невалидный gt не попал в запись');
+  assert.deepEqual(pSecond.gt, [1200], 'монотонный префикс gt попал в запись');
+  assert.ok(pFirst.samples.every((s) => s.length === 12), 'st.v/ct пишутся хвостом сэмпла (BD-13)');
 });

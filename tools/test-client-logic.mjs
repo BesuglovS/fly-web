@@ -7,11 +7,12 @@ import assert from 'node:assert/strict';
 import { compassTicks, activeRaceTime } from '../public/fpv-utils.js';
 import { escapeHtml, fmtSec, fmtTime } from '../public/ui-format.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from '../public/net-clock.js';
-import { normalizeQuat, slerpQuat, sampleAt, replayDuration, replayHasTimeline, timelineStateAt, timelineRevision } from '../public/replay-player.js';
+import { normalizeQuat, slerpQuat, sampleAt, replayDuration, replayHasTimeline, timelineStateAt, timelineRevision, gateTimesAt, sampleMetaAt, sampleExtrasAt } from '../public/replay-player.js';
 import { replayApiMode, replayListUrl, replayGetUrl, replayDownloadUrl, replayDownloadZipUrl, replayDeleteUrl } from '../public/replay-api.js';
 import {
-  createStudioState, studioSetEnabled, studioManualView, studioClearOverride,
-  studioStep, studioFocusIds, studioReasonLabel, leaderGroupIds, applyServerResults,
+  createStudioState, studioSetEnabled, studioManualView, studioManualShot, studioArmBit,
+  studioClearOverride, studioStep, studioFocusIds, studioReasonLabel, leaderGroupIds,
+  applyServerResults, gatePaceMs, pairTimeGap, pilotEta, sectorTimes, linkStatsFromIntervals,
   STUDIO_MAX_HOLD_MS, STUDIO_OVERRIDE_MS, STUDIO_PLACE_MOVE_TTL_MS,
   studioSetCfg, EVENT_PRIORITY, EVENT_MAJOR_MIN, STUDIO_CATCH_ETA,
 } from '../public/studio-director.js';
@@ -200,7 +201,7 @@ check('студия: старт показывает обзор, одиночн�
       { id: 2, name: 'Боря', place: 0, prog: 0, x: 4, y: 1, z: 0 },
     ],
   }, 1000);
-  assert.equal(start.shot.kind, 'overview');
+  assert.equal(start.shot.kind, 'grid');
   assert.equal(studioReasonLabel(start.shot), 'СТАРТ');
 
   const snap = {
@@ -350,7 +351,7 @@ check('студия: старт заезда, подиум и гистерези
     p(1, 1, 40, 0, { done: true, fin: 10.2 }),
     p(2, 2, 35, 0, { done: true, fin: 11.1 }),
   ], 12000), 1000);
-  assert.equal(podium.shot.kind, 'overview');
+  assert.equal(podium.shot.kind, 'podium');
   assert.equal(podium.shot.reason, 'podium');
   assert.match(podium.shot.label, /Победитель/);
   assert.equal(studioReasonLabel(podium.shot), 'ПОДИУМ');
@@ -423,7 +424,7 @@ check('студия: фаза подготовки — «Ожидание зае
       { id: 2, name: 'Боря', place: 0, prog: 0 },
     ],
   }, 1000);
-  assert.equal(prep.shot.kind, 'overview');
+  assert.equal(prep.shot.kind, 'grid');
   assert.equal(prep.shot.reason, 'idle');
   assert.match(prep.shot.label, /Ожидание заезда/);
   const done = studioStep(s, {
@@ -707,6 +708,137 @@ check('студия: серверные результаты сопоставл�
   );
   assert.equal(fallback[0].id, 7);
   assert.equal(fallback[0].place, 1);
+});
+
+check('повтор: gateTimesAt без утечки будущего, хвост сэмплов и метаданные кольца', () => {
+  assert.deepEqual(gateTimesAt([100, 300, 600], 350), [100, 300]);
+  assert.equal(gateTimesAt([100, 300], 50), null);
+  assert.equal(gateTimesAt([], 100), null);
+  assert.equal(gateTimesAt([100], 100).length, 1);
+  const samples = [
+    [0, 0, 0, 0, 0, 0, 0, 1, 1.5, -2, 0.25, 0.12],
+    [100, 1, 0, 0, 0, 0, 0, 1, 2.5, -1, 0.5, 0.2],
+  ];
+  const ex = sampleExtrasAt(samples, 50, 500);
+  assert.ok(ex);
+  assert.equal(ex.ct, 0.12);
+  assert.equal(ex.vx, 1.5);
+  const ring = [[0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 1500]];
+  const meta = sampleMetaAt(ring, 10, 500);
+  assert.equal(meta.prog, 3);
+  assert.equal(meta.timeMs, 1500);
+  assert.equal(meta.done, false);
+  assert.equal(sampleExtrasAt([[0, 0, 0, 0, 0, 0, 0, 1]], 0, 500), null);
+  const ls = linkStatsFromIntervals([50, 50, 150, 50]);
+  assert.ok(ls.loss > 0, 'пропуск пакета виден в loss');
+  assert.ok(ls.jitter > 0);
+});
+
+check('студия: срочный фотофиниш пробивает minHold', () => {
+  const p = (id, place, prog, z) => ({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z, speed: 5, alt: 2,
+  });
+  const snap = (pilots, clock) => ({
+    running: true, phase: 'running', totalGates: 40, clockMs: clock, dataRev: 1, pilots,
+  });
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const first = studioStep(s, snap([p(1, 1, 10, 0), p(2, 2, 10, 10)], 5000), 1000);
+  assert.equal(first.shot.kind, 'battle');
+  const pf = studioStep(s, snap([p(1, 1, 39, 0), p(2, 2, 39, 8)], 5200), 1500);
+  assert.equal(pf.shot.kind, 'gate');
+  assert.equal(pf.shot.reason, 'photo-finish');
+  assert.equal(pf.shot.urgent, true);
+});
+
+check('студия: секундная дуэль по gt (BD-03): Δt=4 с — не дуэль, Δt=0.4 с — дуэль', () => {
+  const mk = (id, place, gt) => ({
+    id, name: 'П' + id, place, prog: 5, gt,
+    done: false, failed: false, x: 0, y: 1, z: 0, speed: 5, alt: 2,
+  });
+  const snap = (pilots) => ({
+    running: true, phase: 'running', totalGates: 40, clockMs: 5000, pilots,
+  });
+  const sFar = createStudioState();
+  studioSetEnabled(sFar, true, 0);
+  const far = studioStep(sFar, snap([
+    mk(1, 1, [1000, 2000, 3000, 4000, 5000]),
+    mk(2, 2, [1000, 3000, 5000, 7000, 9000]),
+  ]), 1000);
+  assert.notEqual(far.shot.kind, 'battle');
+  const sClose = createStudioState();
+  studioSetEnabled(sClose, true, 0);
+  const close = studioStep(sClose, snap([
+    mk(1, 1, [1000, 2000, 3000, 4000, 5000]),
+    mk(2, 2, [1000, 2000, 3000, 4000, 5400]),
+  ]), 1000);
+  assert.equal(close.shot.kind, 'battle');
+  assert.ok(close.shot.gapS <= 0.41, 'gapS ' + close.shot.gapS);
+  assert.ok(gatePaceMs([1000, 2000, 3000, 4000], 4) === 1000);
+  assert.equal(pilotEta({ prog: 4, gt: [1000, 2000, 3000, 4000] }, 10, 5000).finishS, 6);
+  assert.equal(sectorTimes([1000, 2000, 3000, 4000, 5000, 6000], 6).length, 3);
+  assert.equal(pairTimeGap(mk(1,1,[1000,2000,3000,4000,5000]), mk(2,2,[1000,2000,3000,4000,5400])).gapS, 0.4);
+});
+
+check('студия: события start/duel/sector и DNS в серверных результатах', () => {
+  const mk = (id, place, prog, gt) => ({
+    id, name: 'П' + id, place, prog, gt,
+    done: false, failed: false, x: 0, y: 1, z: 0, speed: 5, alt: 2,
+  });
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  const snap = {
+    running: true, phase: 'running', totalGates: 6, clockMs: 1000, pilots: [
+      mk(1, 1, 4, [0, 1200, 2400, 3600]),
+      mk(2, 2, 4, [0, 1000, 2000, 3700]),
+    ],
+  };
+  const r = studioStep(s, snap, 1000);
+  assert.ok(r.events.some(e => e.kind === 'start'));
+  assert.ok(r.events.some(e => e.kind === 'duel'));
+  const s2 = createStudioState();
+  studioSetEnabled(s2, true, 0);
+  studioStep(s2, {
+    running: true, phase: 'running', totalGates: 6, clockMs: 5000, pilots: [
+      mk(1, 1, 1, [1000]), mk(2, 2, 0, []),
+    ],
+  }, 1000);
+  const r2 = studioStep(s2, {
+    running: true, phase: 'running', totalGates: 6, clockMs: 5200, pilots: [
+      mk(1, 1, 4, [1000, 2000, 3000, 4000]), mk(2, 2, 1, [1000]),
+    ],
+  }, 1200);
+  assert.ok(r2.events.some(e => e.kind === 'gate' || e.kind === 'sector'));
+  const out = applyServerResults(
+    [{ id: 1, name: 'Аня' }],
+    [{ sid: 501, place: 2, done: false, failed: true, dns: true, fin: null, time: 0, prog: 0 }],
+    new Map([[1, 501]]),
+    new Map([[501, 'Аня']]),
+  );
+  assert.equal(out[0].dns, true);
+  assert.equal(out[0].failed, false);
+});
+
+check('студия: ручной TAKE любого плана и возврат авто при пропаже борта', () => {
+  const p = (id, place, prog, z) => ({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z, speed: 5, alt: 2,
+  });
+  const snap = (pilots, clock) => ({
+    running: true, phase: 'running', totalGates: 40, clockMs: clock, pilots,
+  });
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  studioStep(s, snap([p(1, 1, 10, 0), p(2, 2, 10, 10)], 5000), 1000);
+  studioManualShot(s, { key: 'chase:1', kind: 'chase', ids: ['1'], pilotId: '1', label: 'Погоня', reason: 'manual', score: 0 }, 1200, false);
+  const taken = studioStep(s, snap([p(1, 1, 10, 0), p(2, 2, 10, 10)], 5200), 1500);
+  assert.equal(taken.manual, true);
+  assert.equal(taken.shot.kind, 'chase');
+  const gone = studioStep(s, snap([p(2, 2, 10, 10)], 5400), 1600);
+  assert.equal(gone.manual, false, 'исчезнувший борт возвращает авто');
+  studioArmBit(s, 'battle', 1700);
+  assert.equal(s.armedBit.bit, 'battle');
 });
 
 if (failed) {

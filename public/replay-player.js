@@ -181,3 +181,77 @@ export function timelineRevision(pilots, timeMs) {
   }
   return sum;
 }
+
+/**
+ * Времена ворот, уже пройденные к моменту timeMs (срез по времени, без
+ * «утечки будущего» из полного gt). Бинарный поиск по неубывающему массиву.
+ */
+export function gateTimesAt(gt, timeMs) {
+  if (!Array.isArray(gt) || !gt.length) return null;
+  const t = Number(timeMs);
+  if (!Number.isFinite(t)) return null;
+  let lo = 0, hi = gt.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (Number(gt[mid]) <= t) lo = mid + 1; else hi = mid;
+  }
+  return lo ? gt.slice(0, lo) : null;
+}
+
+function tailSampleAt(samples, timeMs, gapMs) {
+  if (!Array.isArray(samples) || !samples.length) return null;
+  const t = Number(timeMs);
+  if (!Number.isFinite(t)) return null;
+  const gap = Number.isFinite(Number(gapMs)) && Number(gapMs) > 0 ? Number(gapMs) : 2500;
+  const first = samples[0];
+  if (!validSample(first) || t < Number(first[0])) return null;
+  const last = samples[samples.length - 1];
+  if (!validSample(last)) return null;
+  if (t >= Number(last[0])) return last;
+  let lo = 0, hi = samples.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (Number(samples[mid][0]) <= t) lo = mid; else hi = mid;
+  }
+  const a = samples[lo], b = samples[hi];
+  if (!validSample(a) || !validSample(b)) return null;
+  if (Number(b[0]) - Number(a[0]) > gap) return null;
+  return a;
+}
+
+/**
+ * Метаданные program-clock из хвоста кольца задержки (индексы 8..10:
+ * prog, flags, время заезда мс). Дискретное состояние берём по левому сэмплу.
+ */
+export function sampleMetaAt(samples, timeMs, gapMs) {
+  const s = tailSampleAt(samples, timeMs, gapMs);
+  if (!s) return null;
+  if (s.length < 11) return { prog: 0, flags: 0, done: false, failed: false, timeMs: 0 };
+  const prog = Number(s[8]) || 0;
+  const flags = Number(s[9]) || 0;
+  const raceMs = Number(s[10]) || 0;
+  return {
+    prog,
+    flags,
+    done: !!(flags & 1),
+    failed: !!(flags & 2),
+    timeMs: Math.max(0, raceMs),
+  };
+}
+
+/**
+ * Хвост сэмпла повтора v2 (индексы 8..11: vx, vy, vz, ct) — для FPV-наклона
+ * камеры и точной скорости. Старые 8-элементные сэмплы возвращают null.
+ */
+export function sampleExtrasAt(samples, timeMs, gapMs) {
+  const s = tailSampleAt(samples, timeMs, gapMs);
+  if (!s || s.length < 9) return null;
+  const vx = Number(s[8]), vy = Number(s[9]), vz = Number(s[10]);
+  const ct = s.length >= 12 ? Number(s[11]) : 0;
+  return {
+    vx: Number.isFinite(vx) ? vx : 0,
+    vy: Number.isFinite(vy) ? vy : 0,
+    vz: Number.isFinite(vz) ? vz : 0,
+    ct: Number.isFinite(ct) ? Math.max(-0.8, Math.min(1.1, ct)) : 0,
+  };
+}

@@ -235,6 +235,8 @@ try {
     throw new Error('HUD повтора неверен: ' + JSON.stringify(hud));
   }
   if (hud.directorDisabled) throw new Error('кнопка режиссёра disabled для записи с таймлайном: ' + JSON.stringify(hud));
+  const edl = await evalJs(`(() => { const a = document.getElementById('rpEdlJson'); const b = document.getElementById('rpEdlCsv'); return !!(a && b); })()`);
+  if (!edl) throw new Error('нет кнопок экспорта EDL повтора (BD-08b)');
 
   const t1 = await evalJs(`document.getElementById('rpTime').textContent`);
   await sleep(300);

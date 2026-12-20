@@ -1721,6 +1721,9 @@ function compHeatPublic(heat) {
     track: heat.track || '',
     kind: heat.kind || '',
     status: heat.status,
+    finishedAt: Number(heat.finishedAt) || 0,
+    gateCount: results.raceGateCount(heat.track || comp.track) || 0,
+    official: heat.status === 'done',
     participants: heat.participants.slice(),
     sources: heat.sources.map((s) => ({ heatId: s.heatId, place: s.place })),
     results: heat.results.map((r) => ({
@@ -2405,6 +2408,7 @@ function compStartHeat(adminClient) {
       station: (assignments && assignments[sid]) || '',
     })),
   });
+  replays.addEvent(comp.roomId, { kind: 'start', priority: 3, ids: '' }, plannedStartAt);
 
   const replayWarning = replaySiteWarning();
   if (replayWarning && adminClient && adminClient.ws) {
@@ -3109,20 +3113,34 @@ function compNextRebindDelay(heat) {
 /* Времена пересечения ворот из race-пакета станции (мс от старта). Поле
    опциональное и недоверенное: невалидный массив отбрасываем целиком, не
    ломая сам пакет; в результаты/рейтинг эти времена не попадают. */
-function sanitizeCompGateTimes(raw, gateCount, elapsedSec) {
+function sanitizeCompGateTimes(raw, gateCount, elapsedSec, opts) {
   if (!Array.isArray(raw)) return null;
   const cap = Math.max(0, Math.min(1000, Number(gateCount) || 0));
   if (!cap || !raw.length || raw.length > cap) return null;
   const maxMs = Math.max(0, Number(elapsedSec) || 0) * 1000 + 2000;
+  const repair = !opts || opts.repair !== false;
   const out = [];
   let prev = -1;
   for (const v of raw) {
     const n = Number(v);
-    if (!Number.isFinite(n) || n < 0 || n > maxMs || n < prev) return null;
-    out.push(Math.round(n));
-    prev = n;
+    if (!Number.isFinite(n) || n < 0) {
+      if (!repair) return null;
+      break;
+    }
+    if (repair) {
+      /* BD-14: чиним монотонный префикс (clamp к серверному elapsed),
+         хвост после первого нарушения отбрасываем вместо потери всего gt. */
+      const clamped = Math.min(maxMs, Math.round(n));
+      if (clamped < prev) break;
+      out.push(clamped);
+      prev = clamped;
+    } else {
+      if (n > maxMs || n < prev) return null;
+      out.push(Math.round(n));
+      prev = n;
+    }
   }
-  return out;
+  return out.length ? out : null;
 }
 function compHandleRace(client, msg) {
   if (!comp || comp.phase !== 'running') return;
@@ -3538,6 +3556,7 @@ function beginRoomReplay(room) {
     startedAt: room.raceStartedAt,
     pilots,
   });
+  replays.addEvent(room.id, { kind: 'start', priority: 3, ids: '' }, room.raceStartedAt);
 }
 
 function applyControl(room, client, ctrl) {
@@ -4047,18 +4066,36 @@ wss.on('connection', (ws, req) => {
         const vel = validVec(msg.v, 3)
           ? msg.v.map((n) => Math.max(-80, Math.min(80, Math.round(Number(n) * 100) / 100)))
           : null;
+        const ct = sanitizeCamTilt(msg.ct);
+        /* Опциональные lq/bat (BD-13): невалидные поля просто отбрасываем. */
+        let lq = null;
+        if (msg.lq && typeof msg.lq === 'object' && !Array.isArray(msg.lq)) {
+          const loss = Number(msg.lq.loss);
+          const jit = Number(msg.lq.jit);
+          const rtt = Number(msg.lq.rtt);
+          const o = {};
+          if (Number.isFinite(loss)) o.loss = Math.max(0, Math.min(1, loss));
+          if (Number.isFinite(jit)) o.jit = Math.max(0, Math.min(500, jit));
+          if (Number.isFinite(rtt)) o.rtt = Math.max(0, Math.min(2000, rtt));
+          if (Object.keys(o).length) lq = o;
+        }
+        const batRaw = Number(msg.bat);
+        const bat = Number.isFinite(batRaw) ? Math.max(0, Math.min(1, batRaw)) : null;
+        const extra = { v: vel, ct };
         if (room.params && room.params.competition) {
           if (!comp || comp.phase !== 'running' || !compClientActive(client, room)) break;
           replays.addSample(room.id, {
             clientId: client.id,
             pilotKey: client.compSid ? ('sid:' + client.compSid) : '',
             name: client.name,
-          }, msg.p, msg.q, Date.now());
+          }, msg.p, msg.q, Date.now(), extra);
           const out = {
             t: 'st', id: client.id, p: msg.p, q: msg.q,
-            ct: sanitizeCamTilt(msg.ct),
+            ct,
           };
           if (vel) out.v = vel;
+          if (lq) out.lq = lq;
+          if (bat != null) out.bat = bat;
           for (const c of room.members.values()) {
             if (c.ws === ws) continue;
             if (c.id === room.hostId || compClientActive(c, room) || c.compViewer) send(c.ws, out);
@@ -4069,12 +4106,14 @@ wss.on('connection', (ws, req) => {
           clientId: client.id,
           resumeToken: client.resumeToken,
           name: client.name,
-        }, msg.p, msg.q, Date.now());
+        }, msg.p, msg.q, Date.now(), extra);
         const out = {
           t: 'st', id: client.id, p: msg.p, q: msg.q,
-          ct: sanitizeCamTilt(msg.ct),
+          ct,
         };
         if (vel) out.v = vel;
+        if (lq) out.lq = lq;
+        if (bat != null) out.bat = bat;
         for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);
         break;
       }

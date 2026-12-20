@@ -14,8 +14,11 @@
  *       timeline?: [[t, prog, timeMs, flags, finMs?], ...],
  *       gt?: [gateMs, ...]
  *     }],
- *     results: [{ pilotId, name, place, fin, time, prog, done, failed, dns }]
+ *     results: [{ pilotId, name, place, fin, time, prog, done, failed, dns }],
+ *     events?: [[t, kind, priority, idsCsv], ...]
  *   }
+ * samples: [t,x,y,z,qx,qy,qz,qw, vx?,vy?,vz?,ct?] — хвост скорости/наклона
+ * камеры опционален (BD-13), старые 8-элементные выборки читаются как раньше.
  * t — миллисекунды от старта заезда. Позиция округлена до см, кватернион —
  * до 0.001 (при проигрывании нормализуется). timeline — изменения race-состояния
  * борта (prog, время заезда, флаги done=1/failed=2, финиш) для режиссёрского
@@ -618,6 +621,7 @@ function begin(opts) {
       startedAt,
       createdAt: Date.now(),
       finishedAt: 0,
+      events: [],
       pilots,
       pilotByKey: new Map(pilots.map((p) => [p.key, p])),
       clientToPilot: new Map(),
@@ -672,7 +676,7 @@ function resolvePilot(session, info) {
   return pilot;
 }
 
-function addSample(roomId, info, p, q, now) {
+function addSample(roomId, info, p, q, now, extras) {
   if (!state.initialized) return false;
   try {
     const session = state.active.get(Number(roomId) || 0);
@@ -689,17 +693,39 @@ function addSample(roomId, info, p, q, now) {
 
     let qx = Number(q[0]) || 0, qy = Number(q[1]) || 0;
     let qz = Number(q[2]) || 0, qw = Number(q[3]) || 0;
+    let e = extras && typeof extras === 'object' ? extras : null;
+    let tail = null;
+    if (e) {
+      const ev = Array.isArray(e.v) && e.v.length >= 3
+        && e.v.slice(0, 3).every((x) => Number.isFinite(Number(x)));
+      const ect = e.ct != null && Number.isFinite(Number(e.ct));
+      if (ev || ect) {
+        tail = [];
+        if (ev) {
+          tail.push(
+            round(Math.max(-80, Math.min(80, Number(e.v[0]))), 100),
+            round(Math.max(-80, Math.min(80, Number(e.v[1]))), 100),
+            round(Math.max(-80, Math.min(80, Number(e.v[2]))), 100),
+          );
+        } else {
+          tail.push(0, 0, 0);
+        }
+        tail.push(ect ? Math.max(-0.8, Math.min(1.1, round(Number(e.ct), 1000))) : 0);
+      }
+    }
     const len = Math.hypot(qx, qy, qz, qw);
     if (len > 1e-6) {
       qx /= len; qy /= len; qz /= len; qw /= len;
     } else {
       qx = 0; qy = 0; qz = 0; qw = 1;
     }
-    pilot.samples.push([
+    const row = [
       t,
       round(p[0], 100), round(p[1], 100), round(p[2], 100),
       round(qx, 1000), round(qy, 1000), round(qz, 1000), round(qw, 1000),
-    ]);
+    ];
+    if (tail) row.push(...tail);
+    pilot.samples.push(row);
     if (t > session.maxT) session.maxT = t;
     return true;
   } catch (err) {
@@ -754,6 +780,31 @@ function addRace(roomId, info, race, now) {
     return true;
   } catch (err) {
     warn('race timeline failed:', err && err.message ? err.message : err);
+    return false;
+  }
+}
+
+/* Опциональный канал событий эфира (BD-13): [t, kind, priority, idsCsv]. */
+function addEvent(roomId, event, now) {
+  if (!state.initialized) return false;
+  try {
+    const session = state.active.get(Number(roomId) || 0);
+    if (!session || session.finished) return false;
+    const ev = event && typeof event === 'object' ? event : {};
+    if (!Array.isArray(session.events)) session.events = [];
+    if (session.events.length >= 2000) return false;
+    const ts = Number(now) || Date.now();
+    const t = Math.max(0, Math.min(state.maxRecordMs, Math.round(ts - session.startedAt)));
+    const kind = sanitizeText(ev.kind, 24);
+    if (!kind) return false;
+    const priority = Math.max(0, Math.min(20, Math.round(Number(ev.priority) || 1)));
+    const ids = Array.isArray(ev.ids)
+      ? ev.ids.map((x) => sanitizeText(x, 20)).filter(Boolean).join(',')
+      : sanitizeText(ev.ids, 200);
+    session.events.push([t, kind, priority, ids.slice(0, 200)]);
+    return true;
+  } catch (err) {
+    warn('event failed:', err && err.message ? err.message : err);
     return false;
   }
 }
@@ -938,6 +989,7 @@ function finish(roomId, opts) {
       pilots: pilotsOut,
       results,
     };
+    if (Array.isArray(session.events) && session.events.length) full.events = session.events;
     const gz = zlib.gzipSync(Buffer.from(JSON.stringify(full), 'utf8'), { level: 6 });
     const entry = normalizeEntry({
       id: full.id,
@@ -1091,6 +1143,7 @@ module.exports = {
   begin,
   addSample,
   addRace,
+  addEvent,
   clientLeft,
   finish,
   flushActive,

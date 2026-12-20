@@ -258,6 +258,15 @@ try {
   if (hud.pipName !== 'Боря') {
     throw new Error('PiP должен показывать преследователя (Боря): ' + JSON.stringify(hud));
   }
+  const desk = await waitExpr(() => {
+    const d = document.getElementById('studioDesk');
+    if (!d || d.hidden) return null;
+    const bits = d.querySelectorAll('.desk-bit');
+    const preview = document.getElementById('studioDeskPreview');
+    return bits.length >= 6 && preview && preview.textContent.trim() !== '—'
+      ? { bits: bits.length, preview: preview.textContent.trim() } : null;
+  }, 4000, 'studio desk v2');
+  if (!desk || desk.bits < 6) throw new Error('пульт v2 не отрисован: ' + JSON.stringify(desk));
 
   await evalJs('document.getElementById("specLayoutBtn").click()');
   const compactLayout = await waitExpr(() => {
@@ -487,7 +496,7 @@ try {
     locked,
     backAuto,
     off,
-    features: { feedFilter, soundBtn, tunePanel, tuneSaved, presetSaved, freecam, instant },
+    features: { feedFilter, soundBtn, tunePanel, tuneSaved, presetSaved, freecam, instant, desk },
   }));
   console.log('OK: режим студии — план, события, раскладки, фиксация и возврат к авто');
 } catch (err) {

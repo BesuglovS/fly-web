@@ -91,6 +91,18 @@ body.replay-mode #app canvas{touch-action:none}
   color:#ffe9a8;font-size:11.5px;line-height:1.35;white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis}
 #replayHud .rp-dir-status[hidden]{display:none}
+#replayHud .rp-pip-label{position:absolute;right:14px;bottom:340px;width:240px;height:135px;
+  border:1px solid rgba(159,208,255,.45);border-radius:6px;pointer-events:none;
+  box-shadow:0 0 0 1px rgba(6,12,20,.6)}
+#replayHud .rp-pip-label[hidden]{display:none}
+#replayHud .rp-pip-label span{position:absolute;left:6px;top:6px;background:rgba(6,12,20,.8);
+  color:#9fd0ff;font-size:9px;font-weight:700;letter-spacing:.4px;padding:2px 5px;border-radius:4px}
+#replayHud .rp-pip-label b{position:absolute;left:6px;bottom:6px;max-width:calc(100% - 12px);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:rgba(6,12,20,.8);
+  color:#eaf6ff;font-size:11px;padding:2px 6px;border-radius:4px}
+@media (max-width:900px), (max-height:620px){
+  #replayHud .rp-pip-label{display:none!important}
+}
 #replayHud .rp-hint{color:#8fa6bd;font-size:11px;margin-left:auto;white-space:nowrap}
 
 #replayHud .rp-side{pointer-events:auto;flex:0 1 300px;max-height:42vh;overflow:auto;

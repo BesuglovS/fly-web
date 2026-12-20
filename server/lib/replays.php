@@ -15,6 +15,10 @@ const FLY_REPLAYS_UPLOAD_MAX = 6 * 1024 * 1024;
 const FLY_REPLAYS_MAX_PILOTS = 12;
 const FLY_REPLAYS_MAX_SAMPLES = 60000;
 const FLY_REPLAYS_MAX_DURATION_MS = 20 * 60 * 1000;
+const FLY_REPLAYS_MAX_TIMELINE = 12000;
+const FLY_REPLAYS_MAX_GATE_TIMES = 1000;
+const FLY_REPLAYS_MAX_RACE_MS = 3600 * 1000;
+const FLY_REPLAYS_MAX_EVENTS = 2000;
 const FLY_REPLAYS_TRACKS = [
     'utt1', 'utt2', 'utt5', 'utt4', 'forest', 'city', 'village',
     'quarry', 'port', 'alpine', 'metro', 'skyport', 'foundry',
@@ -208,7 +212,91 @@ function flyReplaysNormalize(array $raw): array
                     $row[] = round($num, 4);
                 }
             }
+            /* BD-13: аддитивный хвост [vx,vy,vz,ct] (арность 12). Старые
+               8-элементные выборки читаются без изменений. */
+            if (count($s) >= 12) {
+                $extraVals = [];
+                for ($j = 8; $j < 12; $j++) {
+                    $v = $s[$j];
+                    if (!is_int($v) && !is_float($v) && !(is_string($v) && is_numeric($v))) {
+                        throw new InvalidArgumentException('bad sample tail');
+                    }
+                    $num = (float) $v;
+                    if (!is_finite($num)) {
+                        throw new InvalidArgumentException('bad sample tail');
+                    }
+                    if ($j <= 10 && abs($num) > 100) {
+                        throw new InvalidArgumentException('bad sample velocity');
+                    }
+                    if ($j === 11 && abs($num) > 2) {
+                        throw new InvalidArgumentException('bad sample camtilt');
+                    }
+                    $extraVals[] = $j <= 10 ? round($num, 2) : round($num, 3);
+                }
+                foreach ($extraVals as $ev) {
+                    $row[] = $ev;
+                }
+            }
             $samples[] = $row;
+        }
+        /* BD-13/v2: timeline race-состояния и времена ворот gt. */
+        $timelineOut = [];
+        $timelineRaw = $p['timeline'] ?? null;
+        if (is_array($timelineRaw) && $timelineRaw) {
+            if (count($timelineRaw) > FLY_REPLAYS_MAX_TIMELINE) {
+                throw new InvalidArgumentException('too many timeline rows');
+            }
+            $prevTimelineT = -1;
+            foreach ($timelineRaw as $rec) {
+                if (!is_array($rec) || count($rec) < 4) {
+                    throw new InvalidArgumentException('bad timeline row');
+                }
+                $rec = array_values($rec);
+                foreach ([0, 1, 2, 3] as $j) {
+                    if (!is_numeric($rec[$j])) {
+                        throw new InvalidArgumentException('bad timeline value');
+                    }
+                }
+                $rt = (int) round((float) $rec[0]);
+                $rprog = max(0, min(1000, (int) round((float) $rec[1])));
+                $rtime = max(0, min(FLY_REPLAYS_MAX_RACE_MS, (int) round((float) $rec[2])));
+                $rflags = max(0, min(3, (int) round((float) $rec[3])));
+                if ($rt < 0 || $rt > FLY_REPLAYS_MAX_DURATION_MS || $rt < $prevTimelineT) {
+                    throw new InvalidArgumentException('bad timeline time');
+                }
+                $prevTimelineT = $rt;
+                $rowT = [$rt, $rprog, $rtime, $rflags];
+                if (array_key_exists(4, $rec) && $rec[4] !== null) {
+                    if (!is_numeric($rec[4])) {
+                        throw new InvalidArgumentException('bad timeline fin');
+                    }
+                    $rowT[] = max(0, min(FLY_REPLAYS_MAX_RACE_MS, (int) round((float) $rec[4])));
+                }
+                $timelineOut[] = $rowT;
+            }
+        }
+        $gtOut = [];
+        $gtRaw = $p['gt'] ?? null;
+        if (is_array($gtRaw) && $gtRaw) {
+            if (count($gtRaw) > FLY_REPLAYS_MAX_GATE_TIMES) {
+                throw new InvalidArgumentException('too many gate times');
+            }
+            $prevGate = -1;
+            foreach ($gtRaw as $g) {
+                if (!is_numeric($g)) {
+                    throw new InvalidArgumentException('bad gate time');
+                }
+                $gv = (float) $g;
+                if (!is_finite($gv) || $gv < 0 || $gv > FLY_REPLAYS_MAX_RACE_MS) {
+                    throw new InvalidArgumentException('bad gate time');
+                }
+                $gi = (int) round($gv);
+                if ($gi < $prevGate) {
+                    throw new InvalidArgumentException('gate time order');
+                }
+                $prevGate = $gi;
+                $gtOut[] = $gi;
+            }
         }
         $totalSamples += count($samples);
         if ($totalSamples > FLY_REPLAYS_MAX_PILOTS * FLY_REPLAYS_MAX_SAMPLES) {
@@ -221,13 +309,20 @@ function flyReplaysNormalize(array $raw): array
             'color' => $color,
             'sampleCount' => count($samples),
         ];
-        $fullPilots[] = [
+        $fullPilot = [
             'id' => $pid,
             'name' => $name,
             'station' => $station,
             'color' => $color,
             'samples' => $samples,
         ];
+        if ($timelineOut) {
+            $fullPilot['timeline'] = $timelineOut;
+        }
+        if ($gtOut) {
+            $fullPilot['gt'] = $gtOut;
+        }
+        $fullPilots[] = $fullPilot;
     }
 
     $resultsRaw = is_array($raw['results'] ?? null) ? $raw['results'] : [];
@@ -251,6 +346,24 @@ function flyReplaysNormalize(array $raw): array
             'failed' => !empty($r['failed']),
             'dns' => !empty($r['dns']),
         ];
+    }
+
+    $eventsOut = [];
+    $eventsRaw = $raw['events'] ?? null;
+    if (is_array($eventsRaw) && $eventsRaw) {
+        if (count($eventsRaw) > FLY_REPLAYS_MAX_EVENTS) {
+            throw new InvalidArgumentException('too many replay events');
+        }
+        foreach ($eventsRaw as $ev) {
+            if (!is_array($ev) || count($ev) < 3) continue;
+            $ev = array_values($ev);
+            if (!is_numeric($ev[0]) || !is_numeric($ev[2])) continue;
+            $et = max(0, min(FLY_REPLAYS_MAX_DURATION_MS, (int) round((float) $ev[0])));
+            $ekind = flyReplaysText((string) $ev[1], 24);
+            $eprio = max(0, min(20, (int) round((float) $ev[2])));
+            $eids = flyReplaysText((string) ($ev[3] ?? ''), 200);
+            $eventsOut[] = [$et, $ekind, $eprio, $eids];
+        }
     }
 
     $startedAt = (int) ($raw['startedAt'] ?? 0);
@@ -286,8 +399,16 @@ function flyReplaysNormalize(array $raw): array
         'results' => $results,
     ];
     $full = $meta;
-    $full['v'] = 1;
+    $vIn = (int) ($raw['v'] ?? 1);
+    $hasExtras = false;
+    foreach ($fullPilots as $fp) {
+        if (!empty($fp['timeline']) || !empty($fp['gt'])) { $hasExtras = true; break; }
+    }
+    $full['v'] = max($vIn, $hasExtras ? 2 : 1) >= 2 ? 2 : 1;
     $full['pilots'] = $fullPilots;
+    if ($eventsOut) {
+        $full['events'] = $eventsOut;
+    }
     return ['meta' => $meta, 'full' => $full];
 }
 

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fly-Web · оверлей эфира</title>
+<link rel="stylesheet" href="broadcast-overlay.css">
+</head>
+<body>
+<div id="ovRoot" class="ov-root" data-state="idle">
+  <div class="ov-top">
+    <div class="ov-heat" id="ovHeat"></div>
+    <div class="ov-clock" id="ovClock">0.0 с</div>
+  </div>
+  <div class="ov-program">
+    <div class="ov-kicker" id="ovKicker">ЭФИР</div>
+    <div class="ov-title" id="ovTitle">Ожидание плана…</div>
+    <div class="ov-sub" id="ovSub"></div>
+    <div class="ov-next" id="ovNext"></div>
+  </div>
+  <div class="ov-side">
+    <div class="ov-side-title" id="ovStandTitle">ПОЛОЖЕНИЕ</div>
+    <div id="ovStand" class="ov-stand"></div>
+  </div>
+  <div class="ov-feed" id="ovFeed"></div>
+</div>
+<script type="module" src="broadcast-overlay.js"></script>
+</body>
+</html>

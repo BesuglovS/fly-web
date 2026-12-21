@@ -252,21 +252,40 @@ scene.add(sun.target);
 /* ============================================================
    Земля и ориентиры
    ============================================================ */
+/* Базовая подложка карты — вода (как на «Порте»), а не клетчатая зелёная сетка.
+   Текстура повторяет makeWaterTexture(), но без rnd(): подложка создаётся до
+   инициализации seed. */
 function makeGroundTexture(){
-  const s=256, c=document.createElement('canvas'); c.width=c.height=s;
+  const W=256, H=256, c=document.createElement('canvas'); c.width=W; c.height=H;
   const g=c.getContext('2d');
-  g.fillStyle='#3f6b43'; g.fillRect(0,0,s,s);
-  g.fillStyle='#467a4a'; g.fillRect(0,0,s/2,s/2); g.fillRect(s/2,s/2,s/2,s/2);
-  g.strokeStyle='rgba(255,255,255,.10)'; g.lineWidth=2; g.strokeRect(0,0,s,s);
-  g.strokeStyle='rgba(0,0,0,.12)'; g.beginPath(); g.moveTo(s/2,0); g.lineTo(s/2,s); g.moveTo(0,s/2); g.lineTo(s,s/2); g.stroke();
+  g.fillStyle='#2f6f8f'; g.fillRect(0,0,W,H);
+  g.strokeStyle='rgba(190,225,240,.18)'; g.lineWidth=2;
+  for(let y=8;y<H;y+=14){
+    g.beginPath();
+    for(let x=0;x<=W;x+=16){
+      const yy=y+Math.sin((x+y)*0.09)*3;
+      if(x) g.lineTo(x,yy); else g.moveTo(x,yy);
+    }
+    g.stroke();
+  }
+  g.fillStyle='rgba(255,255,255,.08)';
+  let s=1337;
+  const r=()=>{ s=(s*1664525+1013904223)%4294967296; return s/4294967296; };
+  for(let i=0;i<300;i++) g.fillRect(r()*W, r()*H, 2, 1);
   const t=new THREE.CanvasTexture(c);
-  t.wrapS=t.wrapT=THREE.RepeatWrapping; t.repeat.set(160,160);
+  t.colorSpace=THREE.SRGBColorSpace;
+  t.wrapS=t.wrapT=THREE.RepeatWrapping; t.repeat.set(46,46);
   t.anisotropy = renderer.capabilities.getMaxAnisotropy();
   return t;
 }
 const ground = new THREE.Mesh(
   new THREE.PlaneGeometry(1200,1200),
-  new THREE.MeshStandardMaterial({ map:makeGroundTexture(), roughness:1, metalness:0 })
+  new THREE.MeshStandardMaterial({
+    map:makeGroundTexture(), color:0x9fd0e0, roughness:.45, metalness:.15,
+    /* Подложка лежит под дорогами/брусчаткой/задниками карт на 2–15 см:
+       сдвиг по глубине убирает z-fight с ними на дистанции. */
+    polygonOffset:true, polygonOffsetFactor:1, polygonOffsetUnits:1,
+  })
 );
 ground.rotation.x = -Math.PI/2;
 ground.receiveShadow = true;

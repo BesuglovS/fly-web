@@ -723,6 +723,16 @@ check('повтор: gateTimesAt без утечки будущего, хвос�
   assert.ok(ex);
   assert.equal(ex.ct, 0.12);
   assert.equal(ex.vx, 1.5);
+  assert.equal(ex.lx, 0, 'без стиков — нейтраль');
+  const stickSamples = [
+    [0, 0, 0, 0, 0, 0, 0, 1, 1.5, -2, 0.25, 0.12, 0.256, -1.2, 0.5, 1],
+  ];
+  const sx = sampleExtrasAt(stickSamples, 0, 500);
+  assert.ok(sx);
+  assert.equal(sx.lx, 0.256);
+  assert.equal(sx.ly, -1, 'стик клампится в −1…1');
+  assert.equal(sx.rx, 0.5);
+  assert.equal(sx.ry, 1);
   const ring = [[0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 1500]];
   const meta = sampleMetaAt(ring, 10, 500);
   assert.equal(meta.prog, 3);

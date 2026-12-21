@@ -342,6 +342,18 @@ function sanitizeCamTilt(v) {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(-0.8, Math.min(1.1, Math.round(n * 1000) / 1000)) : 0;
 }
+/* Положение обоих стиков пилота: 4 числа −1…1 (левый X/Y, правый X/Y).
+   Невалидный массив отбрасываем целиком, иначе клампим и округляем до 0.01. */
+function sanitizeSticks(v) {
+  if (!Array.isArray(v) || v.length < 4) return null;
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    const n = Number(v[i]);
+    if (!Number.isFinite(n)) return null;
+    out.push(Math.max(-1, Math.min(1, Math.round(n * 100) / 100)));
+  }
+  return out;
+}
 function sanitizeResumeToken(v) {
   return String(v == null ? '' : v).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
 }
@@ -4067,6 +4079,7 @@ wss.on('connection', (ws, req) => {
           ? msg.v.map((n) => Math.max(-80, Math.min(80, Math.round(Number(n) * 100) / 100)))
           : null;
         const ct = sanitizeCamTilt(msg.ct);
+        const sticks = sanitizeSticks(msg.s);
         /* Опциональные lq/bat (BD-13): невалидные поля просто отбрасываем. */
         let lq = null;
         if (msg.lq && typeof msg.lq === 'object' && !Array.isArray(msg.lq)) {
@@ -4081,7 +4094,7 @@ wss.on('connection', (ws, req) => {
         }
         const batRaw = Number(msg.bat);
         const bat = Number.isFinite(batRaw) ? Math.max(0, Math.min(1, batRaw)) : null;
-        const extra = { v: vel, ct };
+        const extra = { v: vel, ct, s: sticks };
         if (room.params && room.params.competition) {
           if (!comp || comp.phase !== 'running' || !compClientActive(client, room)) break;
           replays.addSample(room.id, {

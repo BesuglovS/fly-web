@@ -372,6 +372,9 @@ const cfg = loadCfg();
 
 let batteryCharge = 1;   // 0..1 (0 — пустая батарея)
 let appliedThrottle = 0.5;   // фактический газ прошлого кадра (для расхода/эффектов)
+/* Положение обоих стиков кадра (после клавиатуры/пульта, −1…1) — для записи
+   в 3D-повтор и разбора полёта (st.s, 20 Гц). */
+const appliedSticks = { lx: 0, ly: 0, rx: 0, ry: 0 };
 const BASE_ENDURANCE = 540;   // сек полёта на полном заряде для эталонной сборки
 
 function model(){
@@ -1067,6 +1070,13 @@ const sticks = [];
    иначе борт продолжает лететь по последней команде. */
 function zeroSticks(){
   stickL.x = stickL.y = stickR.x = stickR.y = 0;
+}
+/* Квантованный снимок стиков для сети/записи повтора: 4 числа −1…1 до 0.01
+   (порядок: левый X/газ, левый Y/рыскание, правый X/крен, правый Y/тангаж —
+   так же, как [lx,ly,rx,ry] в updatePhysics и в хвосте сэмпла повтора). */
+function netStickSnapshot(){
+  const q = (v) => Math.round(clamp(Number(v) || 0, -1, 1) * 100) / 100;
+  return [q(appliedSticks.lx), q(appliedSticks.ly), q(appliedSticks.rx), q(appliedSticks.ry)];
 }
 
 function knobRadius(el){
@@ -6301,7 +6311,7 @@ setInterval(()=>{
     if(!netRoom.active || !relayReady) return;
     const qr = state.quat;
     const v = [Math.round(state.vel.x * 100) / 100, Math.round(state.vel.y * 100) / 100, Math.round(state.vel.z * 100) / 100];
-    relaySend(Object.assign({ t:'st', p:[state.pos.x, state.pos.y, state.pos.z], q:[qr.x, qr.y, qr.z, qr.w], ct: Math.round(camTilt * 1000) / 1000, v }, stOptional));
+    relaySend(Object.assign({ t:'st', p:[state.pos.x, state.pos.y, state.pos.z], q:[qr.x, qr.y, qr.z, qr.w], ct: Math.round(camTilt * 1000) / 1000, v, s: netStickSnapshot() }, stOptional));
     return;
   }
   if(netRoom.peers.size === 0) return;
@@ -10789,6 +10799,8 @@ function updatePhysics(dt){
   const camAdj = keys.ShiftLeft || keys.ShiftRight;
   const ry = clamp(stickR.y + (camAdj?0:(keys.ArrowUp?1:0)) - (camAdj?0:(keys.ArrowDown?1:0)), -1, 1);
   syncStickVisuals(lx, ly, rx, ry);
+  appliedSticks.lx = lx; appliedSticks.ly = ly;
+  appliedSticks.rx = rx; appliedSticks.ry = ry;
 
   const throttle = stickThrottle(ly);   // центр стика = расчётное висение (Acro)
 

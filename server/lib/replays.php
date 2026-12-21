@@ -212,8 +212,9 @@ function flyReplaysNormalize(array $raw): array
                     $row[] = round($num, 4);
                 }
             }
-            /* BD-13: аддитивный хвост [vx,vy,vz,ct] (арность 12). Старые
-               8-элементные выборки читаются без изменений. */
+            /* BD-13: аддитивный хвост [vx,vy,vz,ct] (арность 12), плюс стики
+               [lx,ly,rx,ry] (арность 16). Старые 8- и 12-элементные выборки
+               читаются без изменений. */
             if (count($s) >= 12) {
                 $extraVals = [];
                 for ($j = 8; $j < 12; $j++) {
@@ -232,6 +233,19 @@ function flyReplaysNormalize(array $raw): array
                         throw new InvalidArgumentException('bad sample camtilt');
                     }
                     $extraVals[] = $j <= 10 ? round($num, 2) : round($num, 3);
+                }
+                if (count($s) >= 16) {
+                    for ($j = 12; $j < 16; $j++) {
+                        $v = $s[$j];
+                        if (!is_int($v) && !is_float($v) && !(is_string($v) && is_numeric($v))) {
+                            throw new InvalidArgumentException('bad sample sticks');
+                        }
+                        $num = (float) $v;
+                        if (!is_finite($num) || abs($num) > 2) {
+                            throw new InvalidArgumentException('bad sample sticks');
+                        }
+                        $extraVals[] = round($num, 2);
+                    }
                 }
                 foreach ($extraVals as $ev) {
                     $row[] = $ev;

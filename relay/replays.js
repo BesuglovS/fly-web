@@ -17,14 +17,16 @@
  *     results: [{ pilotId, name, place, fin, time, prog, done, failed, dns }],
  *     events?: [[t, kind, priority, idsCsv], ...]
  *   }
- * samples: [t,x,y,z,qx,qy,qz,qw, vx?,vy?,vz?,ct?] — хвост скорости/наклона
- * камеры опционален (BD-13), старые 8-элементные выборки читаются как раньше.
- * t — миллисекунды от старта заезда. Позиция округлена до см, кватернион —
- * до 0.001 (при проигрывании нормализуется). timeline — изменения race-состояния
- * борта (prog, время заезда, флаги done=1/failed=2, финиш) для режиссёрского
- * вида в 3D-повторе; gt — времена пересечения ворот в мс от старта заезда.
- * Старые записи без timeline/gt остаются совместимыми. Список записей без
- * телеметрии лежит в index.json; старые записи вытесняются по числу и размеру.
+ * samples: [t,x,y,z,qx,qy,qz,qw, vx?,vy?,vz?,ct?, lx?,ly?,rx?,ry?] — хвост
+ * скорости/наклона камеры (BD-13) и положения стиков пилота (ст. 12..15:
+ * левый X/Y, правый X/Y, −1…1) опционален; старые 8- и 12-элементные выборки
+ * читаются как раньше. t — миллисекунды от старта заезда. Позиция округлена
+ * до см, кватернион — до 0.001 (при проигрывании нормализуется), стики — до
+ * 0.01. timeline — изменения race-состояния борта (prog, время заезда, флаги
+ * done=1/failed=2, финиш) для режиссёрского вида в 3D-повторе; gt — времена
+ * пересечения ворот в мс от старта заезда. Старые записи без timeline/gt
+ * остаются совместимыми. Список записей без телеметрии лежит в index.json;
+ * старые записи вытесняются по числу и размеру.
  */
 
 const fs = require('fs');
@@ -699,7 +701,10 @@ function addSample(roomId, info, p, q, now, extras) {
       const ev = Array.isArray(e.v) && e.v.length >= 3
         && e.v.slice(0, 3).every((x) => Number.isFinite(Number(x)));
       const ect = e.ct != null && Number.isFinite(Number(e.ct));
-      if (ev || ect) {
+      /* Стики пилота (левый X/Y, правый X/Y): клампим −1…1, до 0.01. */
+      const es = Array.isArray(e.s) && e.s.length >= 4
+        && e.s.slice(0, 4).every((x) => Number.isFinite(Number(x)));
+      if (ev || ect || es) {
         tail = [];
         if (ev) {
           tail.push(
@@ -711,6 +716,11 @@ function addSample(roomId, info, p, q, now, extras) {
           tail.push(0, 0, 0);
         }
         tail.push(ect ? Math.max(-0.8, Math.min(1.1, round(Number(e.ct), 1000))) : 0);
+        if (es) {
+          for (let i = 0; i < 4; i++) {
+            tail.push(round(Math.max(-1, Math.min(1, Number(e.s[i]))), 100));
+          }
+        }
       }
     }
     const len = Math.hypot(qx, qy, qz, qw);

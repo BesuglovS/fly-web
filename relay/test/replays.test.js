@@ -158,7 +158,7 @@ test('модуль записи: телеметрия, переподключе�
     /* Боря «перезагрузил страницу»: новый clientId, то же имя — трек продолжается. */
     replays.clientLeft(7, 2);
     assert.equal(replays.addSample(7, { clientId: 22, name: 'Боря' }, [5, 6, 7], [0, 0, 0, 1], 1400), true);
-    assert.equal(replays.addSample(7, { clientId: 1, name: 'Аня' }, [3, 3, 4], [0, 0, 0, 1], 1420, { v: [1.5, -2, 3], ct: 0.12 }), true);
+    assert.equal(replays.addSample(7, { clientId: 1, name: 'Аня' }, [3, 3, 4], [0, 0, 0, 1], 1420, { v: [1.5, -2, 3], ct: 0.12, s: [0.126, -1.2, 0.5, 1] }), true);
     assert.equal(replays.addEvent(7, { kind: 'start', priority: 3, ids: [] }, 1100), true);
     /* Таймлайн race-состояния для режиссёрского вида: изменения, gt, без дублей. */
     assert.equal(replays.addRace(7, { clientId: 1 }, { prog: 2, time: 0.4, done: false, failed: false, gt: [100, 350] }, 1500), true);
@@ -191,8 +191,10 @@ test('модуль записи: телеметрия, переподключе�
     assert.equal(full.pilots[0].samples.length, 3);
     assert.deepEqual(full.pilots[0].samples[0].slice(0, 4), [200, 1, 2, 3]);
     assert.equal(full.pilots[0].samples[0][7], 1, 'кватернион нормализован');
-    assert.equal(full.pilots[0].samples[2].length, 12, 'хвост v/ct добавлен к сэмплу');
-    assert.deepEqual(full.pilots[0].samples[2].slice(8), [1.5, -2, 3, 0.12]);
+    assert.equal(full.pilots[0].samples[2].length, 16, 'хвост v/ct + стики добавлен к сэмплу');
+    assert.deepEqual(full.pilots[0].samples[2].slice(8, 12), [1.5, -2, 3, 0.12]);
+    assert.deepEqual(full.pilots[0].samples[2].slice(12), [0.13, -1, 0.5, 1], 'стики −1…1 до 0.01');
+    assert.equal(full.pilots[0].samples[0].length, 8, 'старая 8-элементная выборка не растёт');
     assert.deepEqual(full.events[0], [100, 'start', 3, ''], 'канал событий эфира сохранён (BD-13)');
     assert.equal(full.results[0].pilotId, 1);
     assert.equal(full.results[1].pilotId, 2);
@@ -766,7 +768,7 @@ test('живой релей: заезд соревнования пишется 
   admin.send({ t: 'comp_start' });
   await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'countdown');
   await admin.wait((m) => m.t === 'comp' && m.comp && m.comp.phase === 'running', 20000);
-  st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1], ct: 0.5, v: [1.5, -2, 3], lq: { loss: 0.1, jit: 12, rtt: 38 }, bat: 0.82 });
+  st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1], ct: 0.5, v: [1.5, -2, 3], s: [0.25, -0.5, 0.75, -1], lq: { loss: 0.1, jit: 12, rtt: 38 }, bat: 0.82 });
   const adminSt = await admin.wait((m) => m.t === 'st' && Array.isArray(m.v));
   assert.deepEqual(adminSt.v, [1.5, -2, 3], 'вектор скорости st.v форвардится');
   assert.equal(adminSt.lq.loss, 0.1, 'опциональный lq форвардится');
@@ -815,5 +817,7 @@ test('живой релей: заезд соревнования пишется 
   assert.deepEqual(pFirst.gt, [500, 1000], 'gt в таймлайне');
   assert.ok(Array.isArray(pSecond.timeline) && pSecond.timeline.length >= 1, 'таймлайн второго борта записан');
   assert.deepEqual(pSecond.gt, [1200], 'монотонный префикс gt попал в запись');
-  assert.ok(pFirst.samples.every((s) => s.length === 12), 'st.v/ct пишутся хвостом сэмпла (BD-13)');
+  assert.ok(pFirst.samples.every((s) => s.length === 16), 'st.v/ct/стики пишутся хвостом сэмпла (BD-13)');
+  assert.deepEqual(pFirst.samples[0].slice(12), [0.25, -0.5, 0.75, -1], 'стики пилота в сэмпле повтора');
+  assert.ok(pSecond.samples.every((s) => s.length === 12), 'без стиков хвост остаётся 12-элементным');
 });

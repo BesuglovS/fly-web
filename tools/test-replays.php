@@ -125,6 +125,23 @@ $check('v2 sample tail velocity', $v2Full['pilots'][0]['samples'][0][8], 1.5);
 $check('v2 timeline preserved', $v2Full['pilots'][0]['timeline'][1][4], 1200);
 $check('v2 gt preserved', $v2Full['pilots'][0]['gt'], [100, 300]);
 $check('v2 events preserved', $v2Full['events'][0], [0, 'start', 3, '101']);
+/* Стики пилота: аддитивный хвост сэмпла (арность 16, индексы 12..15). */
+$v2Sticks = $v2;
+$v2Sticks['pilots'][0]['samples'][0] = [0, 0, 1, 0, 0, 0, 0, 1, 1.5, -2, 3, 0.12, 0.256, -1, 0.5, 0.004];
+$sticksNorm = flyReplaysNormalize($v2Sticks);
+$sticksRow = $sticksNorm['full']['pilots'][0]['samples'][0];
+$check('sticks sample preserved', count($sticksRow), 16);
+$check('sticks sample rounded', $sticksRow[12], 0.26);
+$check('sticks sample tail', $sticksRow[15], 0.0);
+$badSticks = $v2Sticks;
+$badSticks['pilots'][0]['samples'][0][12] = 'oops';
+$badSticksRejected = false;
+try {
+    flyReplaysNormalize($badSticks);
+} catch (InvalidArgumentException $e) {
+    $badSticksRejected = true;
+}
+$check('bad sample sticks rejected', $badSticksRejected, true);
 $v2Bad = $v2;
 $v2Bad['pilots'][0]['gt'] = [300, 100];
 $v2BadRejected = false;

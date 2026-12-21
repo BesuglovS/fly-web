@@ -3,7 +3,9 @@
  * времени, интерполяция позиции и кватерниона. Не зависит от DOM/three.js,
  * поэтому проверяется в tools/test-client-logic.mjs.
  *
- * Формат выборки: [t, x, y, z, qx, qy, qz, qw]; t — миллисекунды от старта.
+ * Формат выборки: [t, x, y, z, qx, qy, qz, qw, vx?,vy?,vz?,ct?, lx?,ly?,rx?,ry?];
+ * t — миллисекунды от старта; стики (индексы 12..15) — положение обоих стиков
+ * пилота −1…1 (левый X/Y, правый X/Y), в старых записях отсутствуют.
  */
 
 export function normalizeQuat(qx, qy, qz, qw) {
@@ -241,17 +243,28 @@ export function sampleMetaAt(samples, timeMs, gapMs) {
 
 /**
  * Хвост сэмпла повтора v2 (индексы 8..11: vx, vy, vz, ct) — для FPV-наклона
- * камеры и точной скорости. Старые 8-элементные сэмплы возвращают null.
+ * камеры и точной скорости; стики (индексы 12..15: lx, ly, rx, ry) — в записях
+ * новых версий. Старые 8-элементные сэмплы возвращают null, отсутствующие
+ * стики — нули (нейтраль).
  */
 export function sampleExtrasAt(samples, timeMs, gapMs) {
   const s = tailSampleAt(samples, timeMs, gapMs);
   if (!s || s.length < 9) return null;
   const vx = Number(s[8]), vy = Number(s[9]), vz = Number(s[10]);
   const ct = s.length >= 12 ? Number(s[11]) : 0;
+  const stick = (idx) => {
+    if (s.length < 16) return 0;
+    const n = Number(s[idx]);
+    return Number.isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0;
+  };
   return {
     vx: Number.isFinite(vx) ? vx : 0,
     vy: Number.isFinite(vy) ? vy : 0,
     vz: Number.isFinite(vz) ? vz : 0,
     ct: Number.isFinite(ct) ? Math.max(-0.8, Math.min(1.1, ct)) : 0,
+    lx: stick(12),
+    ly: stick(13),
+    rx: stick(14),
+    ry: stick(15),
   };
 }

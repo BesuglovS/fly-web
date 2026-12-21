@@ -501,6 +501,20 @@
   #specHud .studio-p-place{color:#9fd0ff;font-size:10px;white-space:nowrap;font-variant-numeric:tabular-nums}
   #specHud .studio-p-meta{color:#b9cde4;font-size:10px;line-height:1.4;font-variant-numeric:tabular-nums;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* Мини-пады стиков: две площадки «Л»/«П» с точкой положения (без чисел). */
+  #specHud .stick-widget{display:flex;gap:3px;align-items:center;flex:0 0 auto;margin-left:auto;
+    padding:2px;border-radius:6px;background:rgba(8,15,24,.72);border:1px solid rgba(159,208,255,.22)}
+  #specHud .stick-widget[hidden]{display:none}
+  #specHud .stick-pad{position:relative;width:24px;height:24px;border-radius:4px;flex:0 0 auto;
+    background:rgba(8,15,24,.92);border:1px solid rgba(159,208,255,.34);overflow:hidden}
+  #specHud .stick-dot{position:absolute;width:6px;height:6px;border-radius:50%;left:50%;top:50%;
+    transform:translate(-50%,-50%);background:#ffe066;box-shadow:0 0 5px rgba(255,224,102,.65)}
+  #specHud .stick-letter{position:absolute;left:2px;top:1px;font-style:normal;font-size:7px;
+    line-height:1;font-weight:700;color:#8fb8e0}
+  #specHud .stick-pad::before,#specHud .stick-pad::after{content:"";position:absolute;
+    background:rgba(159,208,255,.16);pointer-events:none}
+  #specHud .stick-pad::before{left:50%;top:4px;bottom:4px;width:1px;transform:translateX(-50%)}
+  #specHud .stick-pad::after{top:50%;left:4px;right:4px;height:1px;transform:translateY(-50%)}
   #specHud .studio-duel{margin-top:3px;padding-top:4px;border-top:1px solid rgba(159,208,255,.14);
     color:#b9cde4;font-size:10px;font-variant-numeric:tabular-nums}
   #specHud .studio-duel b{color:#ffe066}
@@ -539,6 +553,10 @@
     padding:2px 6px;border-radius:5px;background:rgba(6,12,20,.8);
     border:1px solid rgba(159,208,255,.3);color:#eaf6ff;font-size:11px;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #specHud .studio-pip-sticks{position:absolute;right:6px;bottom:6px;z-index:2;display:flex;gap:3px;
+    padding:2px;border-radius:5px;background:rgba(6,12,20,.78);border:1px solid rgba(159,208,255,.3)}
+  #specHud .studio-pip-sticks[hidden]{display:none}
+  #specHud .studio-pip-sticks .stick-pad{width:22px;height:22px}
   @media (max-width:899px), (max-height:619px){
     #specHud .studio-pip-label{display:none!important}
   }

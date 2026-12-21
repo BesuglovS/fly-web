@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { compassTicks, activeRaceTime } from '../public/fpv-utils.js';
 import { escapeHtml, fmtSec, fmtTime } from '../public/ui-format.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from '../public/net-clock.js';
-import { normalizeQuat, slerpQuat, sampleAt, replayDuration, replayHasTimeline, timelineStateAt, timelineRevision, gateTimesAt, sampleMetaAt, sampleExtrasAt } from '../public/replay-player.js';
+import { normalizeQuat, slerpQuat, sampleAt, replayDuration, replayHasTimeline, timelineStateAt, timelineRevision, gateTimesAt, sampleMetaAt, sampleExtrasAt, sampleSticksAt } from '../public/replay-player.js';
 import { replayApiMode, replayListUrl, replayGetUrl, replayDownloadUrl, replayDownloadZipUrl, replayDeleteUrl } from '../public/replay-api.js';
 import {
   createStudioState, studioSetEnabled, studioManualView, studioManualShot, studioArmBit,
@@ -733,6 +733,14 @@ check('повтор: gateTimesAt без утечки будущего, хвос�
   assert.equal(sx.ly, -1, 'стик клампится в −1…1');
   assert.equal(sx.rx, 0.5);
   assert.equal(sx.ry, 1);
+  /* sampleSticksAt: запись повтора (base 12), кольцо задержки (base 11),
+     отсутствие стиков в старых сэмплах — null, а не ложный нейтраль. */
+  assert.deepEqual(sampleSticksAt(stickSamples, 0, 500, 12), { lx: 0.256, ly: -1, rx: 0.5, ry: 1 });
+  assert.equal(sampleSticksAt(samples, 50, 500, 12), null, '12-элементный сэмпл без стиков');
+  assert.equal(sampleSticksAt(samples.map(r => r.slice(0, 8)), 50, 500, 12), null, '8-элементный сэмпл без стиков');
+  const ringSticks = [[0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 1500, 0.1, -0.2, 0.3, -0.4]];
+  assert.deepEqual(sampleSticksAt(ringSticks, 0, 500, 11), { lx: 0.1, ly: -0.2, rx: 0.3, ry: -0.4 });
+  assert.equal(sampleSticksAt(ringSticks, 0, 500, 12), null, 'кольцевой сэмпл короткий для offset 12');
   const ring = [[0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 1500]];
   const meta = sampleMetaAt(ring, 10, 500);
   assert.equal(meta.prog, 3);

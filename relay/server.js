@@ -4111,7 +4111,11 @@ wss.on('connection', (ws, req) => {
           if (bat != null) out.bat = bat;
           for (const c of room.members.values()) {
             if (c.ws === ws) continue;
-            if (c.id === room.hostId || compClientActive(c, room) || c.compViewer) send(c.ws, out);
+            const observer = c.id === room.hostId || !!c.compViewer;
+            if (!(observer || compClientActive(c, room))) continue;
+            /* Стики нужны только наблюдателям/режиссёру/администратору
+               (студия, PiP, OBS-оверлей); гонщикам их не рассылаем. */
+            send(c.ws, (observer && sticks) ? Object.assign({}, out, { s: sticks }) : out);
           }
           break;
         }
@@ -4127,7 +4131,13 @@ wss.on('connection', (ws, req) => {
         if (vel) out.v = vel;
         if (lq) out.lq = lq;
         if (bat != null) out.bat = bat;
-        for (const c of room.members.values()) if (c.ws !== ws) send(c.ws, out);
+        for (const c of room.members.values()) {
+          if (c.ws === ws) continue;
+          /* В комнате с наблюдателем (режиссёрская трансляция) стики
+             получает только хост-наблюдатель; парная гонка не меняется. */
+          const studioObserver = !!(room.director && c.id === room.hostId);
+          send(c.ws, (studioObserver && sticks) ? Object.assign({}, out, { s: sticks }) : out);
+        }
         break;
       }
 

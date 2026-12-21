@@ -771,8 +771,17 @@ test('живой релей: заезд соревнования пишется 
   st1.send({ t: 'st', p: [1, 2, 3], q: [0, 0, 0, 1], ct: 0.5, v: [1.5, -2, 3], s: [0.25, -0.5, 0.75, -1], lq: { loss: 0.1, jit: 12, rtt: 38 }, bat: 0.82 });
   const adminSt = await admin.wait((m) => m.t === 'st' && Array.isArray(m.v));
   assert.deepEqual(adminSt.v, [1.5, -2, 3], 'вектор скорости st.v форвардится');
+  assert.deepEqual(adminSt.s, [0.25, -0.5, 0.75, -1], 'стики st.s форвардятся наблюдателю/админу');
   assert.equal(adminSt.lq.loss, 0.1, 'опциональный lq форвардится');
   assert.equal(adminSt.bat, 0.82, 'опциональная батарея bat форвардится');
+  const racerSt = await st2.wait((m) => m.t === 'st' && Array.isArray(m.p) && m.p[0] === 1);
+  assert.equal(racerSt.s, undefined, 'гоночным станциям стики не форвардятся');
+  st1.send({ t: 'st', p: [9, 9, 9], q: [0, 0, 0, 1], s: [3, -2, 0.555, 0] });
+  const clampSt = await admin.wait((m) => m.t === 'st' && Array.isArray(m.p) && m.p[0] === 9);
+  assert.deepEqual(clampSt.s, [1, -1, 0.56, 0], 'стики клампятся в −1…1 и округляются до 0.01');
+  st1.send({ t: 'st', p: [8, 8, 8], q: [0, 0, 0, 1], s: [0.5, 'bad', 0, 0] });
+  const badSt = await admin.wait((m) => m.t === 'st' && Array.isArray(m.p) && m.p[0] === 8);
+  assert.equal(badSt.s, undefined, 'невалидный массив стиков отбрасывается целиком');
   st2.send({ t: 'st', p: [4, 5, 6], q: [0, 0, 0, 1] });
   await sleep(40);
   /* REP-01: comp-race несёт sid ученика; st — наклон камеры ct (DIR-01).
@@ -817,7 +826,9 @@ test('живой релей: заезд соревнования пишется 
   assert.deepEqual(pFirst.gt, [500, 1000], 'gt в таймлайне');
   assert.ok(Array.isArray(pSecond.timeline) && pSecond.timeline.length >= 1, 'таймлайн второго борта записан');
   assert.deepEqual(pSecond.gt, [1200], 'монотонный префикс gt попал в запись');
-  assert.ok(pFirst.samples.every((s) => s.length === 16), 'st.v/ct/стики пишутся хвостом сэмпла (BD-13)');
+  assert.ok(pFirst.samples.some((s) => s.length === 16), 'st.v/ct/стики пишутся хвостом сэмпла (BD-13)');
+  assert.ok(pFirst.samples.every((s) => s.length === 16 || s.length === 12),
+    'невалидные стики не дописываются — сэмпл остаётся 12-элементным');
   assert.deepEqual(pFirst.samples[0].slice(12), [0.25, -0.5, 0.75, -1], 'стики пилота в сэмпле повтора');
   assert.ok(pSecond.samples.every((s) => s.length === 12), 'без стиков хвост остаётся 12-элементным');
 });

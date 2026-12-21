@@ -242,6 +242,29 @@ export function sampleMetaAt(samples, timeMs, gapMs) {
 }
 
 /**
+ * Положение обоих стиков пилота (lx, ly, rx, ry) из хвоста выборки.
+ * baseIndex задаёт начало четырёх чисел: 12 — сэмплы записи повтора
+ * (индексы 12..15), 11 — кольцо задержки эфира (индексы 11..14).
+ * Если в выборке стиков нет (старые записи), возвращает null — UI может
+ * отличить отсутствие данных от нейтрального положения.
+ */
+export function sampleSticksAt(samples, timeMs, gapMs, baseIndex) {
+  const base = Number.isFinite(Number(baseIndex)) ? Math.max(0, Math.floor(Number(baseIndex))) : 12;
+  const s = tailSampleAt(samples, timeMs, gapMs);
+  if (!s || s.length < base + 4) return null;
+  const stick = (idx) => {
+    const n = Number(s[idx]);
+    return Number.isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0;
+  };
+  return {
+    lx: stick(base),
+    ly: stick(base + 1),
+    rx: stick(base + 2),
+    ry: stick(base + 3),
+  };
+}
+
+/**
  * Хвост сэмпла повтора v2 (индексы 8..11: vx, vy, vz, ct) — для FPV-наклона
  * камеры и точной скорости; стики (индексы 12..15: lx, ly, rx, ry) — в записях
  * новых версий. Старые 8-элементные сэмплы возвращают null, отсутствующие
@@ -252,19 +275,15 @@ export function sampleExtrasAt(samples, timeMs, gapMs) {
   if (!s || s.length < 9) return null;
   const vx = Number(s[8]), vy = Number(s[9]), vz = Number(s[10]);
   const ct = s.length >= 12 ? Number(s[11]) : 0;
-  const stick = (idx) => {
-    if (s.length < 16) return 0;
-    const n = Number(s[idx]);
-    return Number.isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0;
-  };
+  const sticks = sampleSticksAt(samples, timeMs, gapMs, 12) || { lx: 0, ly: 0, rx: 0, ry: 0 };
   return {
     vx: Number.isFinite(vx) ? vx : 0,
     vy: Number.isFinite(vy) ? vy : 0,
     vz: Number.isFinite(vz) ? vz : 0,
     ct: Number.isFinite(ct) ? Math.max(-0.8, Math.min(1.1, ct)) : 0,
-    lx: stick(12),
-    ly: stick(13),
-    rx: stick(14),
-    ry: stick(15),
+    lx: sticks.lx,
+    ly: sticks.ly,
+    rx: sticks.rx,
+    ry: sticks.ry,
   };
 }

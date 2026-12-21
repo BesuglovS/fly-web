@@ -4,7 +4,7 @@ import { compassTicks, activeRaceTime } from './fpv-utils.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from './net-clock.js';
 import {
   sampleAt, replayDuration, replayHasTimeline, timelineStateAt, timelineRevision,
-  gateTimesAt, sampleMetaAt, sampleExtrasAt,
+  gateTimesAt, sampleMetaAt, sampleExtrasAt, sampleSticksAt,
 } from './replay-player.js';
 import { replayApiMode, replayGetUrl } from './replay-api.js';
 import {
@@ -6398,7 +6398,7 @@ const specCamFree = new THREE.PerspectiveCamera(70, 1, 0.1, 2500);
 const specFreecam = { on: false, yaw: 0, pitch: -0.25, fov: 70 };
 const SPEC_INSTANT_MS = 10000;
 const SPEC_RING_MS = 20000;
-const specInstant = { active: false, fromMs: 0, toMs: 0, startWall: 0, speed: 1, snaps: null, savedVis: null, label: '' };
+const specInstant = { active: false, fromMs: 0, toMs: 0, startWall: 0, speed: 1, tPlay: 0, snaps: null, savedVis: null, label: '' };
 const specRing = new Map();
 const specReplayQueue = [];
 let specAutoReplayCooldownUntil = 0;
@@ -6494,6 +6494,9 @@ let specProgramNow = 0;
 let specProgramCoverage = 0;
 let specDelayedRev = 0;
 let specDelayedRevKey = '';
+/* Стики пилотов на момент программы (live или задержанный эфир): Map id → {lx,ly,rx,ry}|null.
+   Заполняется в specStudioTick(); используется плашкой фокуса, PiP и OBS-оверлеем. */
+let specProgramSticks = new Map();
 const specDesk = {
   on: false, preview: null, previewIdx: 0, gateIdx: 0, queue: [], autoTake: true,
   lastTakeAt: 0, seq: 0, lastPubAt: 0, pubKey: '', top3: null, next: null,
@@ -6861,8 +6864,25 @@ function specLeaderGroup(racers){
   return res.ids.map(id => res.byId.get(id)).filter(Boolean);
 }
 
-/* Приём st: поза, ct, скорость, качество связи и батарея (BD-11/BD-13).
-   Качество связи оцениваем по интервалам прибытия; lq со станции — приоритет. */
+/* Стики в st.s: 4 числа −1…1 (левый X/Y, правый X/Y). Невалидный массив
+   отбрасываем целиком, иначе клампим и округляем до 0.01 — как релей/повтор. */
+function specParseSticks(raw){
+  if(!Array.isArray(raw) || raw.length < 4) return null;
+  const out = [];
+  for(let i = 0; i < 4; i++){
+    const n = Number(raw[i]);
+    if(!Number.isFinite(n)) return null;
+    out.push(Math.max(-1, Math.min(1, Math.round(n * 100) / 100)));
+  }
+  return { lx: out[0], ly: out[1], rx: out[2], ry: out[3] };
+}
+function specSticksSig(v){
+  if(!v) return '-';
+  return [v.lx, v.ly, v.rx, v.ry].map(n => Math.round(Number(n) * 100) / 100).join(',');
+}
+/* Приём st: поза, ct, скорость, качество связи, батарея и стики (BD-11/BD-13).
+   Качество связи оцениваем по интервалам прибытия; lq со станции — приоритет.
+   Стики s присылаются только наблюдателям/режиссёру (студия, PiP, оверлей). */
 function specNetStApply(p, m){
   if(!p || !m || !Array.isArray(m.p) || !Array.isArray(m.q)) return;
   const now = performance.now();
@@ -6891,6 +6911,37 @@ function specNetStApply(p, m){
     if(Number.isFinite(Number(m.lq.jit))) p.linkJitter = Math.max(0, Number(m.lq.jit));
   }
   if(Number.isFinite(Number(m.bat))) p.battery = Math.max(0, Math.min(1, Number(m.bat)));
+  const sticks = specParseSticks(m.s);
+  if(sticks){
+    p.netSticks = sticks;
+    p.netSticksAt = now;
+  }
+}
+const SPEC_STICKS_FRESH_MS = 2500;
+function specLiveSticks(p, now){
+  if(!p || !p.netSticks || !p.netSticksAt) return null;
+  if(now - p.netSticksAt > SPEC_STICKS_FRESH_MS) return null;
+  return p.netSticks;
+}
+function specDelayedSticks(ring, t){
+  return ring ? sampleSticksAt(ring, t, 2000, 11) : null;
+}
+/* Стики текущего программного времени: при задержке эфира — из кольца на
+   момент программы, при мгновенном повторе — из снимка повтора, иначе live. */
+function specProgramSticksForPilot(p, now){
+  if(!p) return null;
+  const id = String(p.userId != null ? p.userId : p.id);
+  if(specInstant.active && specInstant.snaps){
+    const snap = specInstant.snaps.get(id);
+    if(snap && snap.length){
+      const tPlay = specInstant.tPlay > 0
+        ? specInstant.tPlay
+        : Math.max(0, specInstant.fromMs + (now - specInstant.startWall) * (Number(specInstant.speed) || 1));
+      const st = sampleSticksAt(snap, tPlay, 900, 11);
+      if(st) return st;
+    }
+  }
+  return specProgramSticks.has(id) ? specProgramSticks.get(id) : specLiveSticks(p, now);
 }
 
 function specTelemetry(p, now){
@@ -8025,12 +8076,22 @@ function specRingRecord(p, now){
   const raceMs = rr ? Math.max(0, Math.round((Number(rr.time) || 0) * 1000)) : 0;
   const last = ring.length ? ring[ring.length - 1] : null;
   const metaChanged = !last || Number(last[8]) !== prog || Number(last[9]) !== flags || Number(last[10]) !== raceMs;
-  if(!moved && !metaChanged){
+  /* Стики (хвост 11..14: lx, ly, rx, ry) в кольце задержки/мгновенного повтора.
+     Записываем только свежие данные; старые записи без стиков остаются 11-элементными. */
+  const sticks = specLiveSticks(p, now);
+  const lastSt = (last && last.length >= 15)
+    ? { lx: Number(last[11]), ly: Number(last[12]), rx: Number(last[13]), ry: Number(last[14]) }
+    : null;
+  const sticksChanged = sticks
+    ? (!lastSt || lastSt.lx !== sticks.lx || lastSt.ly !== sticks.ly
+      || lastSt.rx !== sticks.rx || lastSt.ry !== sticks.ry)
+    : !!lastSt;
+  if(!moved && !metaChanged && !sticksChanged){
     /* Неподвижный, но живой борт: heartbeat раз в 250 мс, чтобы задержка
        и повтор не считали висение обрывом. Свежесть связи ведём отдельно
        по _specPoseAt (обновляется только при реальном движении). */
     if(now - lastT < 250) return;
-  } else if(moved && !metaChanged && !p.nearGate && lastT && now - lastT < 40){
+  } else if((moved || sticksChanged) && !metaChanged && !p.nearGate && lastT && now - lastT < 40){
     /* Децимация до 25 Гц (BD-19): 20 с кольца ≈ 500 выборок на борт. */
     return;
   } else if(moved){
@@ -8042,13 +8103,15 @@ function specRingRecord(p, now){
     p._specRingLastPos = pos.clone ? pos.clone() : { x: pos.x, y: pos.y, z: pos.z };
     p._specRingLastQ = q.clone ? q.clone() : { x: q.x, y: q.y, z: q.z, w: q.w };
   }
-  ring.push([
+  const row = [
     now,
     Math.round(pos.x * 100) / 100, Math.round(pos.y * 100) / 100, Math.round(pos.z * 100) / 100,
     Math.round(q.x * 1000) / 1000, Math.round(q.y * 1000) / 1000,
     Math.round(q.z * 1000) / 1000, Math.round(q.w * 1000) / 1000,
     prog, flags, raceMs,
-  ]);
+  ];
+  if(sticks) row.push(sticks.lx, sticks.ly, sticks.rx, sticks.ry);
+  ring.push(row);
   while(ring.length && ring[0][0] < now - SPEC_RING_MS) ring.shift();
   if(ring.length > 1200) ring.splice(0, ring.length - 1200);
 }
@@ -8113,6 +8176,7 @@ function specInstantRestore(){
   specInstant.snaps = null;
   specInstant.savedVis = null;
   specInstant.label = '';
+  specInstant.tPlay = 0;
   specReplayFrameSync();
 }
 function specReplayFrameSync(){
@@ -8138,6 +8202,7 @@ function specInstantStart(fromMs, toMs, speed, label){
   specInstant.fromMs = Math.max(0, Number(fromMs) || 0);
   specInstant.toMs = Math.max(specInstant.fromMs + 100, Number(toMs) || 0);
   specInstant.startWall = performance.now();
+  specInstant.tPlay = specInstant.fromMs;
   specInstant.speed = Math.max(0.1, Math.min(4, Number(speed) || 1));
   specInstant.snaps = snaps;
   specInstant.label = String(label || '');
@@ -8177,6 +8242,7 @@ function specInstantApply(){
   if(!specInstant.active) return;
   const wall = performance.now();
   const tPlay = specInstant.fromMs + (wall - specInstant.startWall) * (specInstant.speed || 1);
+  specInstant.tPlay = tPlay;
   if(tPlay >= specInstant.toMs){
     specInstant.active = false;
     specInstantRestore();
@@ -8284,6 +8350,7 @@ function specHudBuild(){
     '</div>' +
     '<div class="studio-pip-label" id="studioPipLabel">' +
       '<span>FPV · ПРЕСЛЕДОВАТЕЛЬ</span><b id="studioPipName"></b>' +
+      '<div class="studio-pip-sticks" id="studioPipSticks" hidden>' + specStickPadsMarkup() + '</div>' +
     '</div>' +
     '<div class="studio-replay-frame" id="studioReplayFrame" hidden><span>⟲ REPLAY</span></div>' +
     '<div class="studio-debug" id="studioDebug" hidden></div>';
@@ -8494,7 +8561,7 @@ function specDelayReady(now){
 }
 function specDelayedTelemetry(ring, t){
   const pose = ring ? sampleAt(ring, t, 2000) : null;
-  if(!pose) return { pose: null, vx: 0, vy: 0, vz: 0, speed: 0 };
+  if(!pose) return { pose: null, vx: 0, vy: 0, vz: 0, speed: 0, sticks: null };
   let vx = 0, vy = 0, vz = 0, speed = 0;
   const prev = t > 100 ? sampleAt(ring, t - 100, 2000) : null;
   if(prev){
@@ -8503,7 +8570,7 @@ function specDelayedTelemetry(ring, t){
     vz = (pose.z - prev.z) / 0.1;
     speed = Math.hypot(vx, vy, vz);
   }
-  return { pose, vx, vy, vz, speed };
+  return { pose, vx, vy, vz, speed, sticks: specDelayedSticks(ring, t) };
 }
 function specOfficialEnrich(serverPilots){
   const map = new Map();
@@ -8535,11 +8602,14 @@ function specStudioTick(now, racers, rows, total){
       delete p._specRingLastQ;
       delete p._specPoseAt;
       delete p._specNetAt;
+      delete p.netSticks;
+      delete p.netSticksAt;
       delete p._linkLastAt;
       delete p._linkIntervals;
       delete p.linkLoss;
       delete p.linkJitter;
     }
+    specProgramSticks = new Map();
     specShotLogReset();
     if(specInstant.active){ specInstant.active = false; specInstantRestore(); }
     specReplayQueue.length = 0;
@@ -8570,11 +8640,13 @@ function specStudioTick(now, racers, rows, total){
     specStudioLast = null;
     specStudioFocus = [];
     specDesk.on = false;
+    specProgramSticks = new Map();
     specProgramNow = now;
     specProgramCoverage = specDelayMs > 0 ? specProgramCoverageAt(now) : 1;
     return;
   }
   const useDelay = specDelayReady(now);
+  specProgramSticks = new Map();
   specProgramNow = useDelay ? now - specDelayMs : now;
   specProgramCoverage = specProgramCoverageAt(now);
   const nowArg = specProgramNow;
@@ -8645,6 +8717,8 @@ function specStudioTick(now, racers, rows, total){
       }
       const poseAt = p._specNetAt || p._specPoseAt;
       const staleMs = poseAt ? Math.max(0, now - poseAt) : null;
+      const sticks = pose ? (e.tm.sticks || null) : null;
+      specProgramSticks.set(String(p.userId), sticks);
       return {
         id: String(p.userId),
         name: p.name || (e.r && e.r.name) || 'Гонщик',
@@ -8661,6 +8735,7 @@ function specStudioTick(now, racers, rows, total){
         alt: pose ? Math.max(0, y - GROUND_REST - groundHeightAt(x, z)) : 0,
         staleMs,
         nearGate,
+        sticks,
         gt: e.gt,
         linkLoss: Number(p.linkLoss) || 0,
         linkJitter: Number(p.linkJitter) || 0,
@@ -8683,6 +8758,8 @@ function specStudioTick(now, racers, rows, total){
       const poseAt = p._specNetAt || p._specPoseAt;
       const staleMs = poseAt ? Math.max(0, now - poseAt) : null;
       const hasLivePos = !!(p.obj || (p.targetPos && Number.isFinite(p.targetPos.x)));
+      const sticks = specLiveSticks(p, now);
+      specProgramSticks.set(id, sticks);
       return {
         id,
         name: p.name || 'Гонщик',
@@ -8703,6 +8780,7 @@ function specStudioTick(now, racers, rows, total){
         alt: Number(p.specAlt) || 0,
         staleMs,
         nearGate,
+        sticks,
         gt: r && Array.isArray(r.gt) ? r.gt : null,
         linkLoss: Number(p.linkLoss) || 0,
         linkJitter: Number(p.linkJitter) || 0,
@@ -8756,8 +8834,64 @@ function specStudioTick(now, racers, rows, total){
   if(res && res.next) specDesk.next = res.next;
 }
 
+/* ---------- мини-пады стиков (студия, PiP, повтор, OBS-оверлей) ---------- */
+function specStickPadsMarkup(){
+  return '<div class="stick-pad" title="Левый стик: рыскание / газ">' +
+      '<i class="stick-dot"></i><i class="stick-letter">Л</i>' +
+    '</div>' +
+    '<div class="stick-pad" title="Правый стик: крен / тангаж">' +
+      '<i class="stick-dot"></i><i class="stick-letter">П</i>' +
+    '</div>';
+}
+function specStickDotSet(pad, x, y){
+  if(!pad) return;
+  const dot = pad.querySelector('.stick-dot');
+  if(!dot) return;
+  const cx = Math.max(-1, Math.min(1, Number(x) || 0));
+  const cy = Math.max(-1, Math.min(1, Number(y) || 0));
+  dot.style.left = (50 + cx * 38).toFixed(1) + '%';
+  dot.style.top = (50 - cy * 38).toFixed(1) + '%';
+}
+/* Обновляет две площадки внутри контейнера (widget / PiP / карточка повтора).
+   Без данных скрывает контейнер; кэширует подпись, чтобы не трогать DOM зря. */
+function specStickPadsApply(el, sticks){
+  if(!el) return;
+  const vals = sticks ? [sticks.lx, sticks.ly, sticks.rx, sticks.ry].map(Number) : null;
+  if(!vals || vals.some(v => !Number.isFinite(v))){
+    if(!el.hidden) el.hidden = true;
+    el.dataset.sticks = '';
+    return;
+  }
+  if(el.hidden) el.hidden = false;
+  const sig = specSticksSig(sticks);
+  if(el.dataset.sticks === sig) return;
+  el.dataset.sticks = sig;
+  const pads = el.querySelectorAll('.stick-pad');
+  specStickDotSet(pads[0], vals[0], vals[1]);
+  specStickDotSet(pads[1], vals[2], vals[3]);
+}
+function specStickWidgetHtml(pilotId, extraClass){
+  const id = String(pilotId == null ? '' : pilotId);
+  return '<div class="stick-widget' + (extraClass ? ' ' + extraClass : '') +
+    '" data-stick-pilot="' + escapeHtml(id) + '" hidden>' + specStickPadsMarkup() + '</div>';
+}
+function specStudioSticksForId(id, racers, now){
+  const key = String(id);
+  const p = specPilotById(racers, key)
+    || (specOfficialPilotsById ? specOfficialPilotsById.get(key) : null);
+  if(p) return specProgramSticksForPilot(p, now);
+  return specProgramSticks.has(key) ? specProgramSticks.get(key) : null;
+}
+function specStudioSticksApply(root, racers, now){
+  if(!root) return;
+  const widgets = root.querySelectorAll('.stick-widget[data-stick-pilot]');
+  for(const w of widgets){
+    const st = specStudioSticksForId(w.dataset.stickPilot, racers, now);
+    specStickPadsApply(w, st);
+  }
+}
 /* ---------- студийная плашка фокуса и лента событий ---------- */
-function specStudioPilotRowHtml(p, racers, rows, total){
+function specStudioPilotRowHtml(p, racers, rows, total, withSticks){
   if(!p) return '';
   const r = p && p._raceResult ? p._raceResult : netRace.results.get(p.userId);
   const idx = rows.findIndex(x => String(x.id) === String(p.userId));
@@ -8818,6 +8952,7 @@ function specStudioPilotRowHtml(p, racers, rows, total){
   const linkTag = Number.isFinite(loss) && (loss > 0.01 || Number(p.linkJitter) > 15)
     ? ' · связь ' + Math.max(0, Math.round((1 - loss) * 100)) + '%' : '';
   const sectorTag = specSectorTagHtml(p, r, total);
+  const stickWidget = withSticks ? specStickWidgetHtml(p.userId != null ? p.userId : p.id) : '';
   return '<div class="studio-p' + (r && r.disconnected && !r.done && !r.failed ? ' lost' : '') + '">' +
     '<span class="st-num dot' + ((ri % SPEC_COLORS.length) + 1) + '">' + (ri + 1) + '</span>' +
     '<div class="studio-p-main">' +
@@ -8829,6 +8964,7 @@ function specStudioPilotRowHtml(p, racers, rows, total){
       '<div class="studio-progress" aria-hidden="true"><span class="pct-' + pct + '"></span></div>' +
       '<div class="studio-p-meta">' + speed + ' м/с · высота ' + alt + ' м' + camTag + linkTag + etaTag + '</div>' +
     '</div>' +
+    stickWidget +
   '</div>';
 }
 function specCompTournamentParts(comp){
@@ -9061,7 +9197,43 @@ function specCompTickerHtml(){
       '<span class="studio-tick-row"><b>' + escapeHtml(compPlaceText(r.place)) + '</b> ' +
       escapeHtml(r.name || 'Ученик') + (r.note ? ' <em>' + escapeHtml(r.note) + '</em>' : '') + '</span>').join('');
 }
-function specBroadcastSnapshot(studio){
+/* Пакет стиков для OBS-оверлея: фокус плана (одиночный пилот/дуэль) + пилот PiP. */
+function specBroadcastSticksPack(studio, now){
+  const shot = studio && studio.shot;
+  const racers = specRacers();
+  const focus = [];
+  const pushPilot = (arr, p) => {
+    if(!p) return;
+    const id = String(p.userId != null ? p.userId : p.id);
+    const st = specProgramSticksForPilot(p, now);
+    if(!st) return;
+    arr.push({ id, name: p.name || 'Гонщик', lx: st.lx, ly: st.ly, rx: st.rx, ry: st.ry });
+  };
+  if(shot){
+    const ids = studioFocusIds(shot).map(String);
+    if(ids.length === 1 || shot.kind === 'battle'){
+      for(const id of ids.slice(0, 2)){
+        const p = specPilotById(racers, id)
+          || (specOfficialPilotsById ? specOfficialPilotsById.get(id) : null);
+        if(p) pushPilot(focus, p);
+      }
+    }
+  }
+  const pipPilot = specStudioPipPilot(shot, racers);
+  let pip = null;
+  if(pipPilot){
+    const arr = [];
+    pushPilot(arr, pipPilot);
+    if(arr.length) pip = arr[0];
+  }
+  return { focus, pip };
+}
+function specBroadcastSticksKey(pack){
+  if(!pack) return '';
+  const sig = (r) => r.id + ':' + specSticksSig(r);
+  return 'f=' + (pack.focus || []).map(sig).join(';') + '|p=' + (pack.pip ? sig(pack.pip) : '');
+}
+function specBroadcastSnapshot(studio, sticksPack){
   const shot = studio && studio.shot;
   const comp = netRoom.comp || null;
   const heat = comp ? (comp.activeHeat || comp.currentHeat || null) : null;
@@ -9098,6 +9270,7 @@ function specBroadcastSnapshot(studio){
       track: heat ? heat.track : '', phase: comp ? comp.phase : '',
     },
     standings,
+    sticks: sticksPack || { focus: [], pip: null },
     events: ((studio && studio.events) || []).slice(-4).map((ev) => ({
       id: ev.id, kind: ev.kind, text: ev.text, priority: Number(ev.priority) || 0,
       clockMs: Number(ev.clockMs) || 0,
@@ -9110,12 +9283,14 @@ function specPublishBroadcast(studio, now){
   const shot = studio.shot;
   const next = studio.next;
   const evs = studio.events || [];
+  const sticksPack = specBroadcastSticksPack(studio, now);
   const key = [shot.key, shot.reason, shot.label, next ? next.key : '',
-    netRoom.comp ? netRoom.comp.phase : '', evs.length ? evs[evs.length - 1].id : 0].join('|');
+    netRoom.comp ? netRoom.comp.phase : '', evs.length ? evs[evs.length - 1].id : 0,
+    specBroadcastSticksKey(sticksPack)].join('|');
   if(key === specDesk.pubKey && now - specDesk.lastPubAt < 1000) return;
   specDesk.pubKey = key;
   specDesk.lastPubAt = now;
-  const snap = specBroadcastSnapshot(studio);
+  const snap = specBroadcastSnapshot(studio, sticksPack);
   try{
     if(!specBroadcastCh && typeof BroadcastChannel !== 'undefined'){
       specBroadcastCh = new BroadcastChannel('fly-studio');
@@ -9150,6 +9325,7 @@ function specStudioEventHook(studio, evsAll){
           } : null,
           manual: !!(studio && studio.manual),
           locked: !!(studio && studio.locked),
+          sticks: specBroadcastSticksPack(studio, performance.now()),
           events: ((studio && studio.events) || []).slice(-4).map(ev => ({
             id: ev.id, kind: ev.kind, text: ev.text, clockMs: ev.clockMs,
             priority: Number(ev.priority) || 0,
@@ -9210,7 +9386,10 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
   if(focusIds.length && shot.kind !== 'overview'){
     const limit = shot.kind === 'battle' ? 2 : (shot.kind === 'leaders' ? 4 : 1);
     const list = focusIds.map(id => specPilotOrResult(racers, id)).filter(Boolean).slice(0, limit);
-    bodyHtml = list.map(p => specStudioPilotRowHtml(p, racers, rows, total)).join('');
+    /* Пады стиков — на одиночном фокусе и в дуэли; у «Лидеров» (4 строки) не
+       загромождаем плашку. */
+    const withSticks = focusIds.length === 1 || shot.kind === 'battle';
+    bodyHtml = list.map(p => specStudioPilotRowHtml(p, racers, rows, total, withSticks)).join('');
     if(shot.kind === 'battle' && list.length >= 2){
       const rA = netRace.results.get(list[0].userId);
       const rB = netRace.results.get(list[1].userId);
@@ -9329,6 +9508,14 @@ function specStudioHudUpdate(studio, racers, rows, total, now){
       if(pipSpan) pipSpan.textContent = pipTitle;
       if(pipNameEl) pipNameEl.textContent = pipLabel;
     }
+  }
+  /* Пады стиков карточки и PiP обновляются каждый тик, даже если HTML карточки
+     не менялся (позиции стиков меняются чаще текста). */
+  specStudioSticksApply(bodyEl, racers, now);
+  const pipSticksEl = document.getElementById('studioPipSticks');
+  if(pipSticksEl){
+    const pipSticks = pipShown ? specProgramSticksForPilot(pipPilot, now) : null;
+    specStickPadsApply(pipSticksEl, pipSticks);
   }
   /* Полоса сближения обновляется каждый тик, даже если текст карточки тот же. */
   if(duelPct != null){
@@ -18775,6 +18962,7 @@ const replayState = {
   directorLog: [],
   directorShotKey: '',
   directorCache: new Map(),
+  stickHudKey: '',
 };
 const _replayV = new THREE.Vector3();
 const _replayV2 = new THREE.Vector3();
@@ -18935,6 +19123,7 @@ function replayBuildDrones(data){
       linkLoss: link.loss,
       linkJitter: link.jitter,
       camTilt: 0,
+      sticks: null,
       obj,
       props: built.props || [],
       label,
@@ -19032,6 +19221,10 @@ function replayRenderHud(data){
         '</div>' +
         '<div class="rp-views" id="rpViews">' + views.join('') + '</div>' +
         '<div class="rp-dir-status" id="rpDirStatus" hidden></div>' +
+        '<div class="rp-stick-panel" id="rpStickPanel" hidden>' +
+          '<div class="rp-stick-title" id="rpStickTitle"></div>' +
+          '<div class="rp-stick-pads" id="rpStickPads"></div>' +
+        '</div>' +
       '</div>' +
       '<div class="rp-pip-label" id="rpPipLabel" hidden><span></span><b></b></div>' +
       '<div class="rp-side">' +
@@ -19110,6 +19303,7 @@ function replayApplyPoses(timeMs){
     const pose = sampleAt(p.samples, timeMs, 2500);
     const ex = pose ? sampleExtrasAt(p.samples, timeMs, 2500) : null;
     p.camTilt = ex ? Number(ex.ct) || 0 : 0;
+    p.sticks = pose ? sampleSticksAt(p.samples, timeMs, 2500, 12) : null;
     if(!pose){
       if(p.obj) p.obj.visible = false;
       continue;
@@ -19249,6 +19443,7 @@ function replayRacers(){
     camTilt: Number(p.camTilt) || 0,
     linkLoss: Number(p.linkLoss) || 0,
     linkJitter: Number(p.linkJitter) || 0,
+    sticks: p.sticks || null,
   }));
 }
 /* Снимок для studioStep на момент времени повтора: pose из samples, прогресс/
@@ -19352,6 +19547,7 @@ function replayDirectorSnapshot(timeMs){
       linkLoss: Number(p.linkLoss) || 0,
       linkJitter: Number(p.linkJitter) || 0,
       camTilt: Number(p.camTilt) || 0,
+      sticks: pose ? sampleSticksAt(p.samples, timeMs, 2500, 12) : null,
     };
   });
   return {
@@ -19560,6 +19756,70 @@ function replayDirectorHudSync(res){
     }
   }
 }
+/* Стики фокусного борта в режиссёрском повторе (и выбранного борта при
+   ручном слежении): данные из сэмплов повтора (sampleSticksAt), для старых
+   записей без стиков блок скрыт. */
+function replayStickFocusPilots(res){
+  const shot = res && res.shot;
+  if(!shot) return [];
+  const pick = (id) => replayState.pilots.find(p => String(p.id) === String(id)) || null;
+  const ids = [];
+  if(shot.kind === 'battle'){
+    for(const id of studioFocusIds(shot)) ids.push(String(id));
+  } else if(shot.kind === 'gate'){
+    const list = (shot.ids && shot.ids.length ? shot.ids : studioFocusIds(shot)).map(String);
+    if(shot.reason === 'photo-finish'){
+      for(const id of list.slice(0, 2)) ids.push(id);
+    } else {
+      const id = list[0] || String(shot.pilotId || '');
+      if(id) ids.push(id);
+    }
+  } else if(shot.kind === 'fpv' || shot.kind === 'finish' || shot.kind === 'chase'){
+    const id = String(shot.pilotId || ((shot.ids && shot.ids[0]) || ''))
+      || String(studioFocusIds(shot)[0] || '');
+    if(id) ids.push(id);
+  }
+  const out = [];
+  for(const id of ids){
+    const p = pick(id);
+    if(p && !out.some(x => x.id === p.id)) out.push(p);
+  }
+  return out;
+}
+function replayStickHudSync(res){
+  const panel = document.getElementById('rpStickPanel');
+  const titleEl = document.getElementById('rpStickTitle');
+  const padsEl = document.getElementById('rpStickPads');
+  if(!panel || !titleEl || !padsEl) return;
+  let list = [];
+  if(replayState.view === 'director' && replayState.hasTimeline){
+    list = replayStickFocusPilots(res || replayState.directorResult);
+  } else if(typeof replayState.view === 'number'){
+    const p = replayState.pilots.find(x => x.id === replayState.view);
+    if(p) list = [p];
+  }
+  list = list.filter(p => p && p.sticks);
+  if(!list.length){
+    if(!panel.hidden) panel.hidden = true;
+    replayState.stickHudKey = '';
+    return;
+  }
+  const key = list.map(p => p.id + ':' + (p.name || '')).join('|');
+  if(key !== replayState.stickHudKey){
+    replayState.stickHudKey = key;
+    titleEl.textContent = 'СТИКИ · ' + list.map(p => p.name || 'Гонщик').join(' · ');
+    padsEl.innerHTML = list.map(p =>
+      '<div class="rp-stick-item" data-stick-replay="' + p.id + '">' +
+        '<div class="rp-stick-name">' + escapeHtml(p.name || 'Гонщик') + '</div>' +
+        specStickPadsMarkup() +
+      '</div>').join('');
+  }
+  panel.hidden = false;
+  for(const p of list){
+    const item = padsEl.querySelector('[data-stick-replay="' + p.id + '"]');
+    if(item) specStickPadsApply(item, p.sticks);
+  }
+}
 function replayFrame(dt){
   const W = innerWidth, H = innerHeight;
   if(!W || !H) return;
@@ -19601,6 +19861,7 @@ function replayFrame(dt){
   if(replayState.view === 'director' && replayState.hasTimeline){
     const res = replayDirectorTick(replayState.timeMs);
     replayDirectorHudSync(res);
+    replayStickHudSync(res);
     const shot = res && res.shot;
     if(shot){ replayRenderDirectorShot(shot, stepDt); return; }
   } else if(replayState.view === 'director'){
@@ -19608,7 +19869,9 @@ function replayFrame(dt){
     replayUpdatePlayState();
   } else if(replayState.directorHudKey){
     replayDirectorHudSync(null);
+    replayStickHudSync(null);
   }
+  if(replayState.view !== 'director') replayStickHudSync(null);
   if(replayState.view === 'leaders'){
     const group = replayLeaderGroup(replayState.pilots);
     const visible = replayState.pilots.filter(p => p.obj && p.obj.visible);

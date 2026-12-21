@@ -206,8 +206,10 @@ try {
 
   stTimer = setInterval(() => {
     const t = Date.now() / 1000;
-    guests[0].send({ t: 'st', p: [0.2 * Math.sin(t), 2.5, 4 + 2 * Math.sin(t * 0.5)], q: [0, 0, 0, 1] });
-    guests[1].send({ t: 'st', p: [0.6 + 0.2 * Math.cos(t), 2.6, 5 + 2 * Math.sin(t * 0.5)], q: [0, 0, 0, 1] });
+    guests[0].send({ t: 'st', p: [0.2 * Math.sin(t), 2.5, 4 + 2 * Math.sin(t * 0.5)], q: [0, 0, 0, 1],
+      s: [0.55 * Math.sin(t * 1.7), 0.35 * Math.cos(t * 1.3), 0.4 * Math.cos(t), -0.3 * Math.sin(t * 0.9)] });
+    guests[1].send({ t: 'st', p: [0.6 + 0.2 * Math.cos(t), 2.6, 5 + 2 * Math.sin(t * 0.5)], q: [0, 0, 0, 1],
+      s: [-0.45 * Math.cos(t * 1.5), -0.25 * Math.sin(t * 1.1), 0.5 * Math.sin(t * 1.8), 0.35 * Math.cos(t * 0.8)] });
   }, 55);
   raceTimer = setInterval(() => {
     guests[0].send({ t: 'race', name: 'Аня', prog: 10, time: 5.0, done: false, failed: false, fin: null, track: 'utt1' });
@@ -230,6 +232,11 @@ try {
     if (!titleText || titleText === 'Старт' || !bodyText.includes('Ворота') || focusRows < 1) return null;
     const pip = document.getElementById('studioPipLabel');
     const pipName = document.getElementById('studioPipName');
+    const stickWidgets = Array.from(body.querySelectorAll('.stick-widget'))
+      .filter((w) => !w.hidden && w.querySelectorAll('.stick-dot').length === 2);
+    const firstDot = stickWidgets.length ? stickWidgets[0].querySelector('.stick-dot') : null;
+    const pipSticks = document.getElementById('studioPipSticks');
+    const pipStickDots = pipSticks ? pipSticks.querySelectorAll('.stick-dot') : [];
     return {
       badge: (document.getElementById('specBadge') || {}).textContent || '',
       title: titleText,
@@ -240,6 +247,9 @@ try {
       mapTitle: (document.getElementById('specMapTitle') || {}).textContent || '',
       pipShown: !!(pip && pip.classList.contains('show')),
       pipName: (pipName && pipName.textContent) || '',
+      stickCount: stickWidgets.length,
+      stickLeft: firstDot ? firstDot.style.left : '',
+      pipSticks: !!(pipSticks && !pipSticks.hidden && pipStickDots.length === 2),
     };
   }, 9000, 'studio HUD');
   if (!hud.badge.includes('СТУДИЯ') || !hud.title.trim() || !hud.body.includes('Ворота')) {
@@ -257,6 +267,34 @@ try {
   }
   if (hud.pipName !== 'Боря') {
     throw new Error('PiP должен показывать преследователя (Боря): ' + JSON.stringify(hud));
+  }
+  if (hud.stickCount < 1) throw new Error('в карточке фокуса нет падов стиков: ' + JSON.stringify(hud));
+  if (!hud.pipSticks) throw new Error('в PiP нет падов стиков преследователя: ' + JSON.stringify(hud));
+  const movedFn = new Function(`
+    return function(){
+      const body = document.getElementById('studioCardBody');
+      const w = body && body.querySelector('.stick-widget');
+      const dot = w && w.querySelector('.stick-dot');
+      return (dot && dot.style.left && dot.style.left !== ${JSON.stringify(hud.stickLeft)})
+        ? { left: dot.style.left, pip: !!(document.querySelector('#studioPipSticks .stick-dot')) }
+        : null;
+    };
+  `)();
+  const movedSticks = await waitExpr(movedFn, 3000, 'studio sticks move');
+  if (!movedSticks) throw new Error('пады стиков в карточке не обновляются');
+  const broadcastSticks = await waitExpr(() => {
+    try {
+      const o = JSON.parse(localStorage.getItem('fly-studio-broadcast') || 'null');
+      if (!o || !o.sticks) return null;
+      const focus = Array.isArray(o.sticks.focus) ? o.sticks.focus : [];
+      const pip = o.sticks.pip || null;
+      const first = focus[0] || pip;
+      if (!first || !Number.isFinite(Number(first.lx))) return null;
+      return { focus: focus.length, pip: !!pip, lx: Number(first.lx) };
+    } catch (_) { return null; }
+  }, 4000, 'broadcast sticks snapshot');
+  if (!broadcastSticks.focus && !broadcastSticks.pip) {
+    throw new Error('в снапшоте OBS-оверлея нет стиков: ' + JSON.stringify(broadcastSticks));
   }
   const desk = await waitExpr(() => {
     const d = document.getElementById('studioDesk');
@@ -478,6 +516,23 @@ try {
 
   clearInterval(stTimer);
   stTimer = null;
+  /* Внешний OBS-оверлей (отдельная browser-source, не iframe из-за CSP
+     frame-src 'none'): читает последний снапшот из localStorage и рисует пады
+     стиков даже в clean-раскладке. */
+  await cdpCall('Page.navigate', { url: `http://127.0.0.1:${relayPort}/broadcast-overlay.html?layout=clean` });
+  await sleep(350);
+  const overlaySticks = await waitExpr(() => {
+    const root = document.getElementById('ovRoot');
+    const sticks = document.getElementById('ovSticks');
+    if (!root || !sticks || sticks.hidden) return null;
+    const dots = sticks.querySelectorAll('.ov-pad-dot');
+    if (dots.length < 2) return null;
+    return { layout: root.dataset.layout || '', dots: dots.length, left: dots[0].style.left,
+      title: (document.getElementById('ovSticksTitle') || {}).textContent || '' };
+  }, 5000, 'broadcast overlay sticks');
+  if (overlaySticks.layout !== 'clean') {
+    throw new Error('OBS-оверлей: блок стиков должен быть виден и в clean-раскладке: ' + JSON.stringify(overlaySticks));
+  }
   if (cdpState.exceptions.length) {
     throw new Error('JS exceptions: ' + JSON.stringify(
       cdpState.exceptions.map((e) => e.exception?.description || e.text),
@@ -497,6 +552,7 @@ try {
     backAuto,
     off,
     features: { feedFilter, soundBtn, tunePanel, tuneSaved, presetSaved, freecam, instant, desk },
+    sticks: { card: hud.stickCount, pip: hud.pipSticks, overlay: overlaySticks },
   }));
   console.log('OK: режим студии — план, события, раскладки, фиксация и возврат к авто');
 } catch (err) {

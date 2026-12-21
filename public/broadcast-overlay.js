@@ -13,7 +13,11 @@ const els = {
   stand: document.getElementById('ovStand'),
   feed: document.getElementById('ovFeed'),
   standTitle: document.getElementById('ovStandTitle'),
+  sticks: document.getElementById('ovSticks'),
+  sticksTitle: document.getElementById('ovSticksTitle'),
+  sticksList: document.getElementById('ovSticksList'),
 };
+let lastSticksKey = '';
 let lastSeq = -1;
 let lastRenderKey = '';
 
@@ -87,6 +91,69 @@ function render(snap) {
     els.feed.dataset.html = feedHtml;
     els.feed.innerHTML = feedHtml;
   }
+  renderSticks(snap && snap.sticks);
+}
+
+/* Стики фокусного пилота и пилота PiP из снапшота студии (broadcast-overlay).
+   В clean-раскладке блок остаётся внутри карточки программы — только без
+   боковой таблицы и ленты. Числовых значений нет: две площадки «Л»/«П». */
+function renderSticks(pack) {
+  if (!els.sticks || !els.sticksList) return;
+  const list = [];
+  const seen = new Set();
+  const add = (item) => {
+    if (!item || item.id == null || seen.has(String(item.id))) return;
+    const vals = [item.lx, item.ly, item.rx, item.ry].map(Number);
+    if (vals.some((v) => !Number.isFinite(v))) return;
+    seen.add(String(item.id));
+    list.push({ id: String(item.id), name: String(item.name || 'Гонщик'), vals });
+  };
+  const focus = pack && Array.isArray(pack.focus) ? pack.focus : [];
+  for (const item of focus) add(item);
+  if (pack && pack.pip) add(pack.pip);
+  if (!list.length) {
+    if (!els.sticks.hidden) els.sticks.hidden = true;
+    lastSticksKey = '';
+    return;
+  }
+  els.sticks.hidden = false;
+  const key = list.map((it) => it.id + ':' + it.vals.map((v) => v.toFixed(2)).join(',')).join('|');
+  if (key === lastSticksKey) return;
+  lastSticksKey = key;
+  if (els.sticksTitle) {
+    els.sticksTitle.textContent = list.length > 1 || (pack && pack.pip)
+      ? 'СТИКИ · ' + list.map((it) => it.name).join(' · ')
+      : 'СТИКИ';
+  }
+  els.sticksList.innerHTML = '';
+  for (const it of list) {
+    const row = document.createElement('div');
+    row.className = 'ov-stick';
+    const name = document.createElement('div');
+    name.className = 'ov-stick-name';
+    name.textContent = it.name;
+    row.appendChild(name);
+    const pads = document.createElement('div');
+    pads.className = 'ov-stick-pads';
+    const pairs = [['Л', 0, 1], ['П', 2, 3]];
+    for (const [letter, xi, yi] of pairs) {
+      const pad = document.createElement('div');
+      pad.className = 'ov-pad';
+      pad.title = letter === 'Л' ? 'Левый стик: рыскание / газ' : 'Правый стик: крен / тангаж';
+      const dot = document.createElement('i');
+      dot.className = 'ov-pad-dot';
+      dot.style.left = (50 + Math.max(-1, Math.min(1, it.vals[xi])) * 38).toFixed(1) + '%';
+      dot.style.top = (50 - Math.max(-1, Math.min(1, it.vals[yi])) * 38).toFixed(1) + '%';
+      const tag = document.createElement('i');
+      tag.className = 'ov-pad-letter';
+      tag.textContent = letter;
+      pad.appendChild(dot);
+      pad.appendChild(tag);
+      pads.appendChild(pad);
+    }
+    row.appendChild(pads);
+    els.sticksList.appendChild(row);
+  }
 }
 
 function escapeText(value) {
@@ -99,9 +166,12 @@ function tryApplyRaw(raw) {
   if (!raw) return;
   try {
     const snap = JSON.parse(raw);
+    const st = snap.sticks || {};
+    const stickSig = (r) => r ? [r.id, r.lx, r.ly, r.rx, r.ry].map((x) => Number(x).toFixed(2)).join(',') : '';
     const key = String(snap.seq) + '|' + String(snap.program && snap.program.key) + '|'
       + String(snap.program && snap.program.label) + '|' + String(snap.standings && snap.standings.length)
-      + '|' + String(snap.events && snap.events.length) + '|' + Math.floor((Number(snap.clockMs) || 0) / 100);
+      + '|' + String(snap.events && snap.events.length) + '|' + Math.floor((Number(snap.clockMs) || 0) / 100)
+      + '|' + (Array.isArray(st.focus) ? st.focus.map(stickSig).join(';') : '') + '|' + stickSig(st.pip);
     if (key === lastRenderKey) return;
     lastRenderKey = key;
     render(snap);

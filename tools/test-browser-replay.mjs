@@ -101,8 +101,10 @@ async function seedReplay() {
   host.send({ t: 'control', raceStartedAt: Date.now(), race: 'utt1' });
   await guest.wait((m) => m.t === 'room' && Number(m.room && m.room.raceStartedAt) > 0);
   for (let i = 0; i < 70; i += 1) {
-    host.send({ t: 'st', p: [i * 0.2, 1 + (i % 24) * 0.05, 0], q: [0, 0, 0, 1] });
-    guest.send({ t: 'st', p: [-i * 0.2, 1, (i % 24) * 0.15], q: [0, 0, 0, 1] });
+    host.send({ t: 'st', p: [i * 0.2, 1 + (i % 24) * 0.05, 0], q: [0, 0, 0, 1],
+      s: [Math.sin(i * 0.22) * 0.6, Math.cos(i * 0.17) * 0.4, 0.2, -0.25] });
+    guest.send({ t: 'st', p: [-i * 0.2, 1, (i % 24) * 0.15], q: [0, 0, 0, 1],
+      s: [-Math.cos(i * 0.19) * 0.5, Math.sin(i * 0.13) * 0.35, -0.15, 0.3] });
     const sec = Math.round(i * 55) / 1000;
     host.send({ t: 'race', name: 'Хост повтора', prog: Math.min(10, Math.floor(i / 3) + 1), time: sec, done: false, failed: false, fin: null, track: 'utt1' });
     guest.send({ t: 'race', name: 'Гость повтора', prog: Math.min(10, Math.floor(i / 4)), time: sec, done: false, failed: false, fin: null, track: 'utt1' });
@@ -265,6 +267,15 @@ try {
   }
   const canvas = await evalJs(`(() => { const c = document.querySelector('#app canvas'); return !!c && c.width > 0 && c.height > 0; })()`);
   if (!canvas) throw new Error('canvas повтора не создан');
+  const replaySticks = await waitExpr(() => {
+    const panel = document.getElementById('rpStickPanel');
+    const title = document.getElementById('rpStickTitle');
+    if (!panel || panel.hidden || !title || !title.textContent.trim()) return null;
+    const dots = panel.querySelectorAll('.stick-dot');
+    if (dots.length < 2) return null;
+    return { title: title.textContent.trim(), dots: dots.length, left: dots[0].style.left, top: dots[0].style.top };
+  }, 3000, 'replay pilot sticks');
+  if (!replaySticks.title.includes('СТИКИ')) throw new Error('панель стиков повтора без заголовка: ' + JSON.stringify(replaySticks));
 
   /* Режиссёрский вид: кнопка включается на записи v2 с таймлайном,
      статус плана виден, камера/план выбираются автоматически. */
@@ -284,12 +295,22 @@ try {
     return { text };
   }, 4000, 'replay director view');
   if (/Старт заезда/.test(director.text)) throw new Error('режиссёр остался на стартовом плане после перемотки: ' + JSON.stringify(director));
+  const directorSticks = await evalJs(`(() => {
+    const panel = document.getElementById('rpStickPanel');
+    const p = panel && !panel.hidden ? { dots: panel.querySelectorAll('.stick-dot').length, title: (document.getElementById('rpStickTitle') || {}).textContent || '' } : null;
+    return p;
+  })()`);
+  if (directorSticks && directorSticks.dots < 2) throw new Error('панель стиков режиссёра без падов: ' + JSON.stringify(directorSticks));
   await evalJs(`document.querySelector('#rpViews button[data-replay-view="overview"]').click()`);
   await waitExpr(() => {
     const btn = document.querySelector('#rpViews button[data-replay-view="overview"]');
     const st = document.getElementById('rpDirStatus');
     return btn && btn.classList.contains('sel') && st && st.hidden ? { ok: true } : null;
   }, 3000, 'replay director off');
+  await waitExpr(() => {
+    const panel = document.getElementById('rpStickPanel');
+    return panel && panel.hidden ? { ok: true } : null;
+  }, 2000, 'replay sticks hidden on overview');
   if (cdpState.exceptions.length) {
     throw new Error('JS exceptions: ' + JSON.stringify(cdpState.exceptions.map(
       (e) => e.exception?.description || e.text || 'exception',

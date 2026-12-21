@@ -91,6 +91,26 @@ body.replay-mode #app canvas{touch-action:none}
   color:#ffe9a8;font-size:11.5px;line-height:1.35;white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis}
 #replayHud .rp-dir-status[hidden]{display:none}
+#replayHud .rp-stick-panel{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:5px 8px;
+  border-radius:8px;background:rgba(159,208,255,.07);border:1px solid rgba(159,208,255,.24)}
+#replayHud .rp-stick-panel[hidden]{display:none}
+#replayHud .rp-stick-title{font-size:10px;font-weight:700;letter-spacing:.5px;color:#9fd0ff;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+#replayHud .rp-stick-pads{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#replayHud .rp-stick-item{display:flex;align-items:center;gap:6px;min-width:0}
+#replayHud .rp-stick-name{font-size:11px;color:#cfe0f5;max-width:150px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+#replayHud .rp-stick-item .stick-pad{position:relative;width:30px;height:30px;border-radius:5px;
+  flex:0 0 auto;background:rgba(8,15,24,.92);border:1px solid rgba(159,208,255,.34);overflow:hidden}
+#replayHud .rp-stick-item .stick-dot{position:absolute;width:7px;height:7px;border-radius:50%;
+  left:50%;top:50%;transform:translate(-50%,-50%);background:#ffe066;
+  box-shadow:0 0 6px rgba(255,224,102,.65)}
+#replayHud .rp-stick-item .stick-letter{position:absolute;left:2px;top:1px;font-style:normal;
+  font-size:8px;line-height:1;font-weight:700;color:#8fb8e0}
+#replayHud .rp-stick-item .stick-pad::before,#replayHud .rp-stick-item .stick-pad::after{
+  content:"";position:absolute;background:rgba(159,208,255,.16);pointer-events:none}
+#replayHud .rp-stick-item .stick-pad::before{left:50%;top:5px;bottom:5px;width:1px;transform:translateX(-50%)}
+#replayHud .rp-stick-item .stick-pad::after{top:50%;left:5px;right:5px;height:1px;transform:translateY(-50%)}
 #replayHud .rp-pip-label{position:absolute;right:14px;bottom:340px;width:240px;height:135px;
   border:1px solid rgba(159,208,255,.45);border-radius:6px;pointer-events:none;
   box-shadow:0 0 0 1px rgba(6,12,20,.6)}

@@ -18263,6 +18263,14 @@ function addAcademyLogos(lv){
 function buildLevelScene(lv, gates){
   clearLevelRoot();
   applyLevelAtmosphere(lv);
+  /* На «Порте» всю карту покрывает вода (y=0.02), лежащая поверх общей
+     зелёной земли (y=0): на дистанции две огромные плоскости сливаются по
+     глубине и вода мерцает (z-fight). Прячем подложку и стартовую площадку —
+     воду они не дополняют, а только конфликтуют с ней по глубине. */
+  const hideBaseGround = lv.terrain === 'port';
+  ground.visible = !hideBaseGround;
+  pad.visible = !hideBaseGround;
+  padRing.visible = !hideBaseGround;
   const sceneGates = Array.isArray(gates) ? gates : (lv.gates || []);
   const customTrack = LEVEL_TERRAINS.has(lv.terrain);
   /* Компактные трассы выросли до ~210 м в радиусе — расширяем теневую

@@ -24,7 +24,6 @@ body{font-family:"Segoe UI",system-ui,-apple-system,Arial,sans-serif;color:#eaf6
 .ov-stick-pads{display:flex;gap:4px}
 .ov-pad{position:relative;width:34px;height:34px;border-radius:5px;background:rgba(8,15,24,.9);border:1px solid rgba(159,208,255,.36);flex:0 0 auto;overflow:hidden}
 .ov-pad-dot{position:absolute;width:8px;height:8px;border-radius:50%;background:#ffe066;box-shadow:0 0 6px rgba(255,224,102,.7);transform:translate(-50%,-50%);left:50%;top:50%}
-.ov-pad-letter{position:absolute;left:2px;top:1px;font-style:normal;font-size:7.5px;font-weight:700;color:#8fb8e0;line-height:1}
 .ov-pad::before,.ov-pad::after{content:"";position:absolute;background:rgba(159,208,255,.16);pointer-events:none}
 .ov-pad::before{left:50%;top:5px;bottom:5px;width:1px;transform:translateX(-50%)}
 .ov-pad::after{top:50%;left:5px;right:5px;height:1px;transform:translateY(-50%)}

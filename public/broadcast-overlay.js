@@ -144,11 +144,7 @@ function renderSticks(pack) {
       dot.className = 'ov-pad-dot';
       dot.style.left = (50 + Math.max(-1, Math.min(1, it.vals[xi])) * 38).toFixed(1) + '%';
       dot.style.top = (50 - Math.max(-1, Math.min(1, it.vals[yi])) * 38).toFixed(1) + '%';
-      const tag = document.createElement('i');
-      tag.className = 'ov-pad-letter';
-      tag.textContent = letter;
       pad.appendChild(dot);
-      pad.appendChild(tag);
       pads.appendChild(pad);
     }
     row.appendChild(pads);

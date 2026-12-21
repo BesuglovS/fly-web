@@ -509,8 +509,6 @@
     background:rgba(8,15,24,.92);border:1px solid rgba(159,208,255,.34);overflow:hidden}
   #specHud .stick-dot{position:absolute;width:6px;height:6px;border-radius:50%;left:50%;top:50%;
     transform:translate(-50%,-50%);background:#ffe066;box-shadow:0 0 5px rgba(255,224,102,.65)}
-  #specHud .stick-letter{position:absolute;left:2px;top:1px;font-style:normal;font-size:7px;
-    line-height:1;font-weight:700;color:#8fb8e0}
   #specHud .stick-pad::before,#specHud .stick-pad::after{content:"";position:absolute;
     background:rgba(159,208,255,.16);pointer-events:none}
   #specHud .stick-pad::before{left:50%;top:4px;bottom:4px;width:1px;transform:translateX(-50%)}

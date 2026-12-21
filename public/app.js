@@ -8837,10 +8837,10 @@ function specStudioTick(now, racers, rows, total){
 /* ---------- мини-пады стиков (студия, PiP, повтор, OBS-оверлей) ---------- */
 function specStickPadsMarkup(){
   return '<div class="stick-pad" title="Левый стик: рыскание / газ">' +
-      '<i class="stick-dot"></i><i class="stick-letter">Л</i>' +
+      '<i class="stick-dot"></i>' +
     '</div>' +
     '<div class="stick-pad" title="Правый стик: крен / тангаж">' +
-      '<i class="stick-dot"></i><i class="stick-letter">П</i>' +
+      '<i class="stick-dot"></i>' +
     '</div>';
 }
 function specStickDotSet(pad, x, y){

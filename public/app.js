@@ -11019,7 +11019,10 @@ function updatePhysics(dt){
   }
 
   /* --- позиция солнца/тени следует за дроном --- */
-  sun.position.set(state.pos.x+60, 90, state.pos.z+40);
+  /* Смещение солнца задаём относительно самого дрона по всем осям (включая Y):
+     иначе при наборе высоты направление света становилось положе и тени
+     объектов на земле удлинялись тем сильнее, чем выше поднялся борт. */
+  sun.position.set(state.pos.x+60, state.pos.y+90, state.pos.z+40);
   sun.target.position.copy(state.pos);
   sun.target.updateMatrixWorld();
 

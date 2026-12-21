@@ -54,6 +54,18 @@
   Для кольцевых трасс `buildRaceProps` не зовётся (арка/флажки ушли бы под
   рельеф/в застройку) — стартовая арка строится внутри `buildForest` /
   `buildCity` / `buildVillage` / `buildQuarry` / `buildPort` / `buildAlpine`.
+- **Идеальная траектория**: на всех гоночных трассах (UTT, кольцевые,
+  компактные, спортивные) отображается светло-фиолетовая линия полёта
+  (`addRaceLine`: трубки `.24` additive `.10` + `.075` `.82`, `0xd6b8ff`).
+  Для `city17`/`ravenholm` это существующие `CITY17_SPORT`/`RAVENHOLM_SPORT`;
+  для остальных `raceLineFor(lv)` вызывает `buildRaceLine` из `race-line.js`
+  по воротам уровня, рельефу и статическим коллайдерам (`trackSolids`,
+  `stadiumSolids`, `lv.obstacles`, деревья, границы стадиона). Линия идёт
+  через центры ворот, сглаживается в пределах безопасного коридора и
+  проверяется на рельеф/препятствия; профиль скорости считается под эталон
+  «Мини»/Angle (85–90% пределов). Результат кэшируется по `raceId`, линия
+  живёт в `levelRoot` и удаляется `clearLevelRoot()`; в `buildCity17`/
+  `buildRavenholm` отдельных вызовов линии больше нет.
 - **Свободный полёт**: карты Луг / Город / Каньон (процедурный декор).
 - **Доска рекордов трасс** (`records.html`): на сайте доступна после входа
   через портал (как и рейтинг); на LAN-рееле — локальный архив без входа.
@@ -318,6 +330,13 @@
      без физики/сети/меню (переиспользует сцену, модели и камеры наблюдателя);
    - `three.module.min.js` — локальная копия three.js r160 (670 КБ);
      не редактировать, не заменять на CDN.
+   - `race-line.js` — чистая логика идеальной гоночной траектории
+     (`buildRaceLine`, `RACE_LINE_REF`): эрмитов сплайн по воротам, сглаживание
+     с проверкой рельефа/коллайдеров/деревьев/границ, профиль скорости под
+     «Мини»/Angle с запасом (тестируется без браузера). `app.js` строит по ней
+     линию на всех 15 гоночных трассах (у `city17`/`ravenholm` — существующая
+     спортивная кривая) и рисует её тем же `addRaceLine`, что и раньше
+     `addSportLine` (две трубки, цвет `0xd6b8ff`).
    - `tracks.js` — **единый реестр трасс** (`TRACKS`: ID → название) для
      `app.js` (`NET_RACE_NAMES`) и страниц рейтинга/рекордов; `ui-format.js` —
      общие `escapeHtml`/`fmtTime`/`fmtDate`/`fmtSec`; `fpv-utils.js`,
@@ -881,6 +900,13 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   (`studio-director.js`: старт/лидер/дуэль/погоня/камера у ворот, удержание
   и ротация, обгон/смена лидера/финиш/сход, ручной override и фиксация) и
   форматтеры без браузера.
+- Идеальная траектория: `node tools/test-race-line.mjs` — замкнутая линия
+  через кольца, UTT (старт→кольца→land), запас над рельефом, обход
+  статических коллайдеров при сглаживании, профиль скорости в пределах
+  `RACE_LINE_REF`; `node tools/test-browser-raceline.mjs` — headless Chrome
+  открывает все 15 гоночных трасс через `?debug`, проверяет наличие двух
+  трубок линии, конечность точек, длину/время/скорость и отсутствие точек в
+  препятствиях (без Chrome тест пропускается).
 - Браузерный smoke: `node tools/test-browser-smoke.mjs` — запускает временный
   релей и headless Chrome, проверяет загрузку уровня и `compBeginHeat()`.
   Без установленного Chrome тест пропускается; путь можно задать `CHROME_BIN`.
@@ -905,7 +931,7 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   `server.js` после аварийного выхода; `npm run start:server` — без supervisor.
 - CI: `.github/workflows/checks.yml` на push/PR запускает `node --check`,
   `check-levels`, `check-encoding`, `test-gates`, `test-log-collider`, `test-client-logic`,
-  `php -l`, `test-rating`, `test-signals`, `test-results`, `test-records`,
+  `test-race-line`, браузерные smoke/raceline/lan/replay/studio, `php -l`, `test-rating`, `test-signals`, `test-results`, `test-records`,
   `test-report`, `test-maintenance`, `test-migration`, `npm audit` и
   `relay/npm test` (Ubuntu, Node 20, PHP 8.1).
 - Релей: `cd relay && npm test` — `node --test` по `relay/test/`: очередь

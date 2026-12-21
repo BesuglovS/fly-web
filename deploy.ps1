@@ -420,6 +420,7 @@ function Invoke-Preflight {
     @{ label = 'синтаксис public/replays.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\replays.js')) },
     @{ label = 'синтаксис public/replay-player.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\replay-player.js')) },
     @{ label = 'синтаксис public/replay-api.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\replay-api.js')) },
+    @{ label = 'синтаксис public/race-line.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\race-line.js')) },
     @{ label = 'синтаксис public/fpv-utils.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\fpv-utils.js')) },
     @{ label = 'синтаксис public/net-clock.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\net-clock.js')) },
     @{ label = 'синтаксис relay/server.js';  args = @('--check', (Join-Path $PSScriptRoot 'relay\server.js')) },
@@ -430,10 +431,12 @@ function Invoke-Preflight {
     @{ label = 'реестр уровней';             args = @((Join-Path $PSScriptRoot 'tools\check-levels.mjs')) },
     @{ label = 'зачёт ворот';                args = @((Join-Path $PSScriptRoot 'tools\test-gates.mjs')) },
     @{ label = 'клиентская логика';          args = @((Join-Path $PSScriptRoot 'tools\test-client-logic.mjs')) },
+    @{ label = 'идеальная траектория';       args = @((Join-Path $PSScriptRoot 'tools\test-race-line.mjs')) },
     @{ label = 'браузерный smoke';           args = @((Join-Path $PSScriptRoot 'tools\test-browser-smoke.mjs')) },
     @{ label = 'LAN browser E2E';            args = @((Join-Path $PSScriptRoot 'tools\test-browser-lan-e2e.mjs')) },
     @{ label = 'браузерный повтор';          args = @((Join-Path $PSScriptRoot 'tools\test-browser-replay.mjs')) },
     @{ label = 'браузерная студия';          args = @((Join-Path $PSScriptRoot 'tools\test-browser-studio.mjs')) },
+    @{ label = 'браузерная траектория';      args = @((Join-Path $PSScriptRoot 'tools\test-browser-raceline.mjs')) },
     @{ label = 'манифест fly-relay.zip';     args = @((Join-Path $PSScriptRoot 'tools\check-relay-zip.mjs')); optional = [bool]$SkipRelayZipCheck }
   )
 

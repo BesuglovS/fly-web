@@ -7,6 +7,7 @@ import {
   gateTimesAt, sampleMetaAt, sampleExtrasAt, sampleSticksAt,
 } from './replay-player.js';
 import { replayApiMode, replayGetUrl } from './replay-api.js';
+import { buildRaceLine } from './race-line.js';
 import {
   createStudioState, studioReset, studioSetEnabled, studioManualView,
   studioManualShot, studioArmBit,
@@ -16213,14 +16214,56 @@ function closestSportT(sport, x, z){
   }
   return best;
 }
-function addSportLine(sport, color){
-  if(!sport || !sport.curve) return;
+/* Идеальная гоночная линия: общий рендерер для спортивных и остальных трасс.
+   Для Сити-17 и Равенхольма берём уже существующую спортивную кривую, для
+   остальных — расчёт по воротам (public/race-line.js). */
+const raceLineCache = new Map();
+function raceLineFor(lv){
+  if(!lv || !lv.race) return null;
+  if(lv.raceId === 'city17') return { curve:CITY17_SPORT.curve, closed:true };
+  if(lv.raceId === 'ravenholm') return { curve:RAVENHOLM_SPORT.curve, closed:true };
+  if(lv.raceId && raceLineCache.has(lv.raceId)) return raceLineCache.get(lv.raceId);
+  const hasLand = (lv.gates || []).some(g => g && g.type === 'land');
+  const solids = [];
+  if(Array.isArray(lv.obstacles)) for(const o of lv.obstacles) solids.push(o);
+  for(const o of trackSolids) solids.push(o);
+  for(const o of stadiumSolids) solids.push(o);
+  let bounds = null;
+  if(lv.map === 'stadium' && !lv.terrain){
+    bounds = {
+      minX:ST_CX - ST_HW + 1.5, maxX:ST_CX + ST_HW - 1.5,
+      minZ:ST_CZ - ST_HD + 1.5, maxZ:ST_CZ + ST_HD - 1.5,
+    };
+  }
+  const line = buildRaceLine({
+    gates: lv.gates,
+    start: lv.start,
+    terrain: terrainFn,
+    solids,
+    trees: forestTrees,
+    bounds,
+    maxDeviation: hasLand ? 3.6 : 2.4,
+  });
+  if(lv.raceId && line) raceLineCache.set(lv.raceId, line);
+  return line;
+}
+function addRaceLine(line, color){
+  if(!line) return;
+  let curve = line.curve || null;
+  if(!curve && Array.isArray(line.points) && line.points.length >= 3){
+    const vecs = line.points.map(p => new THREE.Vector3(p[0], p[1], p[2]));
+    curve = new THREE.CatmullRomCurve3(vecs, line.closed !== false, 'centripetal');
+    curve.arcLengthDivisions = 2400;
+    curve.updateArcLengths();
+  }
+  if(!curve) return;
+  const closed = line.closed !== false;
   const outer = new THREE.Mesh(
-    new THREE.TubeGeometry(sport.curve, 760, .24, 4, true),
+    new THREE.TubeGeometry(curve, 760, .24, 4, closed),
     new THREE.MeshBasicMaterial({ color, transparent:true, opacity:.10, depthWrite:false, blending:THREE.AdditiveBlending })
   );
   const inner = new THREE.Mesh(
-    new THREE.TubeGeometry(sport.curve, 980, .075, 4, true),
+    new THREE.TubeGeometry(curve, 980, .075, 4, closed),
     new THREE.MeshBasicMaterial({ color, transparent:true, opacity:.82, depthWrite:false })
   );
   outer.frustumCulled = false; inner.frustumCulled = false;
@@ -16822,7 +16865,6 @@ function buildCity17(){
   buildLoopRoad(city17Path, 7.4, .08, 0x626b76, null, 0);
   buildLoopRoad(city17Path, 5.2, .12, 0x3b434d, makeCityRoadTexture(), .4);
   buildSportStartArch(CITY17_SPORT, 0x2b333d, 'metal');
-  addSportLine(CITY17_SPORT, 0xd6b8ff);
   addRoadCurbs(city17Path);
   addCrosswalks(city17Path, [.12, .38, .64, .88]);
 
@@ -17002,7 +17044,6 @@ function buildRavenholm(){
   buildLoopRoad(ravenholmPath, 6.6, .08, 0x50483d, null, 0);
   buildLoopRoad(ravenholmPath, 4.8, .12, 0xffffff, makeRavenholmRoadTexture(), .4);
   buildSportStartArch(RAVENHOLM_SPORT, 0x4a3c30, 'wood');
-  addSportLine(RAVENHOLM_SPORT, 0xd6b8ff);
 
   const dyn = [], dynSolids = [];
   addRavenholmChurch(0, 18, dyn);
@@ -17739,6 +17780,22 @@ function maybeReportLevelValidation(){
   window.flyDebugCfg = () => ({
     model: cfg.model | 0, motor: cfg.motor | 0, prop: cfg.prop | 0, battery: cfg.battery | 0,
   });
+  window.flyDebugRaceLine = () => {
+    const lv = LEVELS[currentLevelIndex];
+    const line = raceLineFor(lv);
+    const tubes = levelRoot.children.filter(c => c && c.geometry && c.geometry.type === 'TubeGeometry'
+      && c.geometry.parameters && (c.geometry.parameters.radius === .24 || c.geometry.parameters.radius === .075)).length;
+    if(!line) return { id:lv && lv.id, raceId:lv && lv.raceId, race:!!(lv && lv.race), line:null, tubes };
+    const pts = line.points || [];
+    return {
+      id:lv && lv.id, raceId:lv && lv.raceId, race:!!(lv && lv.race),
+      hasCurve:!!line.curve, points:pts.length, closed:line.closed !== false,
+      finite:pts.length ? pts.every(p => p.every(Number.isFinite)) : true,
+      length:line.length || 0, lapTime:line.lapTime || 0, maxSpeed:line.maxSpeed || 0,
+      blocked:line.blocked != null ? line.blocked : 0,
+      tubes,
+    };
+  };
   window.flyDebugNet = {
     connect: () => { if(NET_RELAY) relayConnect(); },
     create: netCreate,
@@ -18325,6 +18382,10 @@ function buildLevelScene(lv, gates){
     if(loop) buildLoopProps(loop.path, loop.terrain || null);
   }
   if(lv.race && !customTrack) buildRaceProps(lv);
+  if(lv.race){
+    const line = raceLineFor(lv);
+    if(line) addRaceLine(line, 0xd6b8ff);
+  }
   addAcademyLogos(lv);
 }
 

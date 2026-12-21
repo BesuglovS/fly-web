@@ -27,6 +27,7 @@ jobs:
           node --check public/replays.js
           node --check public/replay-player.js
           node --check public/replay-api.js
+          node --check public/race-line.js
           node --check relay/server.js
           node --check relay/supervisor.js
           node --check relay/results.js
@@ -45,6 +46,8 @@ jobs:
           node --check tools/test-browser-lan-e2e.mjs
           node --check tools/test-browser-replay.mjs
           node --check tools/test-browser-studio.mjs
+          node --check tools/test-race-line.mjs
+          node --check tools/test-browser-raceline.mjs
 
       - name: Levels, encoding, gates
         run: |
@@ -53,6 +56,7 @@ jobs:
           node tools/test-gates.mjs
           node tools/test-log-collider.mjs
           node tools/test-client-logic.mjs
+          node tools/test-race-line.mjs
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -96,6 +100,9 @@ jobs:
 
       - name: Browser studio (director mode, layouts, features)
         run: node tools/test-browser-studio.mjs
+
+      - name: Browser race line (all 15 race tracks)
+        run: node tools/test-browser-raceline.mjs
 
       - name: Relay tests
         working-directory: relay

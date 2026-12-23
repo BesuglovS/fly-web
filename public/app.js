@@ -5048,6 +5048,19 @@ function netClearRaceTimers(){
 }
 const countdownEl = document.getElementById('countdown');
 const raceBoardEl = document.getElementById('raceBoard');
+/* Одиночная гонка на время (level.timeLimit): предстартовый отсчёт
+   3-2-1-СТАРТ! до запуска физики и таймера. Сетевой отсчёт живёт отдельно
+   в netRace и renderCountdown, но использует тот же #countdown. */
+const SOLO_COUNTDOWN_SEC = 3.0;
+const SOLO_GO_SEC = 0.6;
+const soloCountdown = {
+  active: false,
+  left: 0,
+  goLeft: 0,
+  lastN: 0,
+  goShown: false,
+  visible: false,
+};
 
 function netBroadcast(obj){
   if(NET_RELAY){ relaySend(obj); return; }
@@ -5075,6 +5088,7 @@ function netBroadcastOnce(obj, times){
 function netRaceIsHost(){ return !!(netRoom.info && netRoom.selfId === netRoom.info.host_user_id); }
 function netRaceTotal(){ return levelGates.length || ((LEVELS[currentLevelIndex] || {}).gates || []).length; }
 function netRaceStop(){
+  soloCountdownCancel();
   netClearRaceTimers();
   if(netRace.spectatorResultShown && overlayEl && overlayEl.classList.contains('show')) hideOverlay();
   if(netRace.reportTimer){ clearTimeout(netRace.reportTimer); netRace.reportTimer = null; }
@@ -5094,6 +5108,7 @@ function netRaceStop(){
    а восстанавливаем фазу от серверного startedAt. */
 function netRaceResume(info){
   if(!netRoom.active || !info || !info.started) return false;
+  soloCountdownCancel();
   /* raceElapsed посчитан сервером; абсолютный startedAt оставляем только
      для совместимости со старым релеем (часы ПК могут быть сдвинуты). */
   let serverElapsed = netInfoElapsedNow(info);
@@ -5173,6 +5188,7 @@ function netRaceResume(info){
 /* Уровень загружен, все на старте — начинаем общий отсчёт. */
 function netRaceBegin(opts){
   if(!netRoom.active || !netRoom.info || !netRoom.info.started || netIsComp()) return;
+  soloCountdownCancel();
   netClearRaceTimers();
   if(netRace.reportTimer){ clearTimeout(netRace.reportTimer); netRace.reportTimer = null; }
   netRace.active = true;
@@ -5890,6 +5906,75 @@ function srAnnounce(text){
   _srAnnounceAt = now;
   const el = document.getElementById('srAnnounce');
   if(el) el.textContent = msg;
+}
+/* Одиночный отсчёт допустим только вне сети/соревнования/повтора. */
+function soloCountdownAllowed(){
+  return !REPLAY_MODE && !NET_AUTO_COMP && !NET_AUTO_PAIR && !NET_AUTO_DIRECTOR &&
+    !netRace.active && !netRoom.active && !netRoom.compActive && !netRoom.compBlocked &&
+    !netSpectator;
+}
+/* Сбросить одиночный отсчёт (перед загрузкой уровня, при входе в сеть и т.п.).
+   DOM #countdown чистим только когда сеть не ведёт там свой отсчёт. */
+function soloCountdownCancel(){
+  soloCountdown.active = false;
+  soloCountdown.left = 0;
+  soloCountdown.goLeft = 0;
+  soloCountdown.lastN = 0;
+  soloCountdown.goShown = false;
+  soloCountdown.visible = false;
+  if(countdownEl && !netRace.active){
+    countdownEl.classList.remove('show', 'wait', 'pick');
+    countdownEl.textContent = '';
+    countdownEl._pickHtml = '';
+    countdownEl._srN = null;
+  }
+}
+function armSoloCountdown(lv){
+  soloCountdownCancel();
+  if(!lv || !(Number(lv.timeLimit) > 0) || !soloCountdownAllowed()) return;
+  soloCountdown.active = true;
+  soloCountdown.left = SOLO_COUNTDOWN_SEC;
+  soloCountdown.goLeft = 0;
+  renderSoloCountdown();
+}
+function renderSoloCountdown(){
+  if(!countdownEl || netRace.active) return;
+  if(soloCountdown.active){
+    const n = Math.max(1, Math.ceil(soloCountdown.left));
+    if(!soloCountdown.visible || soloCountdown.lastN !== n){
+      countdownEl.classList.remove('wait', 'pick');
+      countdownEl._pickHtml = '';
+      countdownEl.textContent = String(n);
+      countdownEl.classList.add('show');
+      const changed = soloCountdown.lastN !== n;
+      soloCountdown.visible = true;
+      soloCountdown.goShown = false;
+      soloCountdown.lastN = n;
+      if(changed) srAnnounce('Отсчёт: ' + n);
+    }
+    return;
+  }
+  if(soloCountdown.goLeft > 0){
+    if(!soloCountdown.goShown){
+      countdownEl.classList.remove('wait', 'pick');
+      countdownEl._pickHtml = '';
+      countdownEl.textContent = 'СТАРТ!';
+      countdownEl.classList.add('show');
+      soloCountdown.visible = true;
+      soloCountdown.goShown = true;
+      soloCountdown.lastN = 0;
+      srAnnounce('Старт!');
+    }
+    return;
+  }
+  if(soloCountdown.visible){
+    countdownEl.classList.remove('show', 'wait', 'pick');
+    countdownEl.textContent = '';
+    countdownEl._pickHtml = '';
+    soloCountdown.visible = false;
+  }
+  soloCountdown.lastN = 0;
+  soloCountdown.goShown = false;
 }
 function renderCountdown(){
   if(!countdownEl) return;
@@ -10278,6 +10363,7 @@ function compBeginHeat(c, self){
   compApplyDrone(c);
   hideStart();
   hideOverlay();
+  soloCountdownCancel();
   paused = false;
   compLoadTrack(c.track, true);
   netPlaceLocalAtSpawn();
@@ -17777,6 +17863,17 @@ function maybeReportLevelValidation(){
   /* Дымовой прогон старта соревнования без реальной комнаты/WS. */
   window.flyDebugCompBegin = compBeginHeat;
   window.flyDebugRace = netRace;
+  window.flyDebugSolo = () => ({
+    active: !!soloCountdown.active,
+    left: Number(soloCountdown.left) || 0,
+    goLeft: Number(soloCountdown.goLeft) || 0,
+    visible: !!soloCountdown.visible,
+    text: countdownEl ? countdownEl.textContent : '',
+    shown: !!(countdownEl && countdownEl.classList.contains('show')),
+    elapsed: raceElapsedTime(),
+    levelId: (LEVELS[currentLevelIndex] || {}).id || '',
+    paused: !!paused,
+  });
   window.flyDebugCfg = () => ({
     model: cfg.model | 0, motor: cfg.motor | 0, prop: cfg.prop | 0, battery: cfg.battery | 0,
   });
@@ -18439,6 +18536,8 @@ function loadLevel(sel){
     elapsed:0, wallElapsed:0, warn:false, aligned:false, emergencyAt:null,
     raceStartedAt:0, gateTimes:[],
   };
+  /* Одиночная гонка на время: до старта физика и таймер стоят (см. animate). */
+  armSoloCountdown(lv);
   if(!NET_AUTO_COMP && !REPLAY_MODE){
     try{ localStorage.setItem(LEVEL_KEY, lv.id); }catch(_){}
   }
@@ -18891,6 +18990,9 @@ function updateLevelBar(force){
     const t2 = lv.star2 != null ? lv.star2 : (lv.timeLimit ? lv.timeLimit*0.65 : 50);
     obj += ` · ★★★ ${t3.toFixed(0)} с / ★★ ${t2.toFixed(0)} с`;
   }
+  if(soloCountdown.active && !netRace.active){
+    obj = `⏳ Старт через ${Math.max(1, Math.ceil(soloCountdown.left))} с. ` + obj;
+  }
   lvObjEl.textContent  = obj;
   lvObjEl.classList.toggle('ok', !!levelState.aligned);
   lvProgEl.textContent = `Цели: ${levelState.progress} / ${levelGates.length}`;
@@ -18951,6 +19053,28 @@ function animate(){
   qTime += activeDt; qFrames++;
   gpUpdate();
   netInterpPeers(dt);
+  /* Одиночная гонка на время: до «СТАРТ!» физика, таймер и мир стоят.
+     Пауза, стартовый экран и скрытая вкладка останавливают отсчёт (paused). */
+  const soloHold = !netRace.active && soloCountdown.active;
+  if(soloHold){
+    if(!paused && !netSpectator && !netRoom.compBlocked){
+      soloCountdown.left = Math.max(0, soloCountdown.left - activeDt);
+      if(soloCountdown.left <= 0){
+        soloCountdown.active = false;
+        soloCountdown.goLeft = SOLO_GO_SEC;
+        soloCountdown.goShown = false;
+        if(levelState){ levelState.wallElapsed = 0; levelState.elapsed = 0; }
+      }
+      renderSoloCountdown();
+      updateLevelBar();
+      updateCamera(dt);
+      updateCameraFov(activeDt);
+    }
+  } else if(!netRace.active && soloCountdown.goLeft > 0 && !paused &&
+            !netSpectator && !netRoom.compBlocked){
+    soloCountdown.goLeft = Math.max(0, soloCountdown.goLeft - activeDt);
+    if(soloCountdown.goLeft <= 0) renderSoloCountdown();
+  }
   /* Сетевой старт: до «GO» физика и таймер стоят, идёт отсчёт. */
   const frozen = netRace.active && (netRace.phase === 'waiting' || netRace.phase === 'countdown');
   if(netSpectator && !paused && !frozen && netRoom.info && netRoom.info.started){
@@ -18987,7 +19111,7 @@ function animate(){
     /* До старта физика стоит, но камеру (C) уже можно выбирать. */
     if(!netSpectator && !netRoom.compBlocked){ updateCamera(dt); updateCameraFov(activeDt); }
   }
-  if(!paused && !frozen && !netSpectator && !netRoom.compBlocked){
+  if(!paused && !frozen && !soloHold && !netSpectator && !netRoom.compBlocked){
     levelTime += dt;
     if(levelDyn) levelDyn.update(dt, levelTime);
     if(levelState && !levelState.done) levelState.wallElapsed += activeDt;

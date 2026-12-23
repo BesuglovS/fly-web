@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Браузерный smoke: реальный Chrome загружает страницу и вызывает
+ * Браузерный smoke: реальный Chrome загружает страницу, проверяет
+ * одиночный предстартовый отсчёт на трассе с лимитом времени и вызывает
  * compBeginHeat() на ?debug. Ловит ReferenceError/TDZ, которые node --check
  * не видит. Если Chrome не установлен, тест пропускается (код 0).
  *
@@ -71,6 +72,11 @@ async function cdpCall(method, params) {
 }
 const cdpState = { id: 0, pending: new Map(), exceptions: [] };
 
+async function evalPage(expression) {
+  const out = await cdpCall('Runtime.evaluate', { expression, returnByValue: true });
+  return out.result?.result?.value;
+}
+
 try {
   relay = spawn(process.execPath, [join(ROOT, 'relay', 'server.js')], {
     cwd: ROOT,
@@ -115,6 +121,55 @@ try {
   await cdpCall('Runtime.enable', {});
   await sleep(2200);
 
+  /* Одиночная гонка на время: 3-2-1-СТАРТ!, таймер и физика стоят до нуля. */
+  const soloStart = await evalPage(`(() => { try {
+    const quit = document.getElementById('stQuit');
+    if (quit) quit.click();
+    window.flyLoadLevel('time-trial');
+    return Object.assign({ ok:true }, window.flyDebugSolo());
+  } catch (e) { return { ok:false, error:String(e && (e.stack || e)) }; } })()`);
+  console.log('soloStart=' + JSON.stringify(soloStart));
+  if (!soloStart || !soloStart.ok || !soloStart.active || soloStart.elapsed !== 0
+    || soloStart.text !== '3' || !soloStart.shown || soloStart.levelId !== 'time-trial') {
+    throw new Error('одиночный отсчёт не стартовал');
+  }
+  await sleep(500);
+  const soloMid = await evalPage('window.flyDebugSolo()');
+  console.log('soloMid=' + JSON.stringify(soloMid));
+  if (!soloMid || !soloMid.active || soloMid.elapsed !== 0 || !soloMid.shown) {
+    throw new Error('во время одиночного отсчёта таймер или отсчёт сломались');
+  }
+  let soloRun = null;
+  for (let i = 0; i < 100; i++) {
+    await sleep(100);
+    soloRun = await evalPage('window.flyDebugSolo()');
+    if (soloRun && !soloRun.active) break;
+  }
+  await sleep(250);
+  soloRun = await evalPage('window.flyDebugSolo()');
+  console.log('soloRun=' + JSON.stringify(soloRun));
+  if (!soloRun || soloRun.active || soloRun.elapsed <= 0.1) {
+    throw new Error('после одиночного отсчёта гонка не началась');
+  }
+  const soloRetry = await evalPage(`(() => { try {
+    window.flyLoadLevel('time-trial');
+    return Object.assign({ ok:true }, window.flyDebugSolo());
+  } catch (e) { return { ok:false, error:String(e && (e.stack || e)) }; } })()`);
+  console.log('soloRetry=' + JSON.stringify(soloRetry));
+  if (!soloRetry || !soloRetry.ok || !soloRetry.active || soloRetry.elapsed !== 0
+    || soloRetry.text !== '3' || !soloRetry.shown) {
+    throw new Error('повторный запуск не сбросил одиночный отсчёт');
+  }
+  const noCountdown = await evalPage(`(() => { try {
+    window.flyLoadLevel('takeoff');
+    return Object.assign({ ok:true }, window.flyDebugSolo());
+  } catch (e) { return { ok:false, error:String(e && (e.stack || e)) }; } })()`);
+  console.log('noCountdown=' + JSON.stringify(noCountdown));
+  if (!noCountdown || !noCountdown.ok || noCountdown.active || noCountdown.shown
+    || noCountdown.levelId !== 'takeoff') {
+    throw new Error('отсчёт появился на уровне без лимита времени');
+  }
+
   const expr = `(() => { try {
     const boot = document.getElementById('lvName')?.textContent || '';
     if (!window.flyDebugCompBegin) return { ok:false, error:'debug hooks missing', boot };
@@ -128,11 +183,13 @@ try {
     const mem = window.flyDebugCfg ? window.flyDebugCfg() : {};
     const savedRaw = localStorage.getItem('pioneer-web-fly-cfg');
     const saved = savedRaw ? JSON.parse(savedRaw) : null;
+    const solo = window.flyDebugSolo ? window.flyDebugSolo() : {};
     return { ok:true, boot, phase:window.flyDebugRace.phase,
       active:window.flyDebugRace.active, epoch:window.flyDebugRace.epoch,
       memModel: Number(mem.model), memMotor: Number(mem.motor),
       memProp: Number(mem.prop), memBattery: Number(mem.battery),
-      savedRaw: savedRaw === null ? null : saved };
+      savedRaw: savedRaw === null ? null : saved,
+      soloActive: !!solo.active };
   } catch (e) { return { ok:false, error:String(e && (e.stack || e)) }; } })()`;
   const out = await cdpCall('Runtime.evaluate', { expression: expr, returnByValue: true });
   const value = out.result?.result?.value;
@@ -140,6 +197,7 @@ try {
   if (!value || !value.ok || !value.active || value.epoch !== 'browser-smoke'
     || value.memModel !== 2 || value.memMotor !== 2 || value.memProp !== 2 || value.memBattery !== 3
     || value.savedRaw !== null
+    || value.soloActive
     || /Загрузка/.test(value.boot) || cdpState.exceptions.length) {
     if (cdpState.exceptions.length) {
       console.error('exceptions=' + JSON.stringify(cdpState.exceptions.map(

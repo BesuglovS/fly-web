@@ -260,6 +260,26 @@ $check('records replayId', $linkRow ? $linkRow['replayId'] : '', 'r-link-0001');
 $soloBoard = flyResultsRecords($db, ['kind' => 'solo', 'track' => 'utt1', 'per' => 10]);
 $soloReplay = $soloBoard['groups'][0]['rows'][0]['replayId'] ?? 'x';
 $check('solo records have no replay', $soloReplay, '');
+/* Одиночный рекорд быстрее соревновательного: строка остаётся solo и не
+   должна получать replayId проигравшего соревновательного заезда. */
+$db->prepare(
+    'INSERT INTO solo_records (user_id, name, name_norm, class_name, track, mode, time, stars, attempts, best_at, last_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+)->execute([20, 'Linker', flyResultsNameNorm('Linker'), '', 'utt2', 'angle', 33.0, 3, 1, $now - 50, $now - 50]);
+$mixedBoard = flyResultsRecords($db, ['track' => 'utt2', 'mode' => 'angle', 'per' => 10]);
+$mixedRow = null;
+foreach ($mixedBoard['groups'] as $g) {
+    if ($g['track'] === 'utt2' && $g['mode'] === 'angle') {
+        foreach ($g['rows'] as $rr) {
+            if ($rr['name'] === 'Linker') {
+                $mixedRow = $rr;
+            }
+        }
+    }
+}
+$check('faster solo wins record', $mixedRow ? (string) $mixedRow['kind'] : '', 'solo');
+$check('faster solo time', $mixedRow ? (float) $mixedRow['time'] : 0.0, 33.0);
+$check('faster solo does not borrow comp replay', $mixedRow ? $mixedRow['replayId'] : 'x', '');
 $lbLinked = flyResultsAttachLastReplays($db, [['user_id' => 20, 'name' => 'Linker']]);
 $check('rating lastReplayId', $lbLinked[0]['lastReplayId'], 'r-link-0001');
 

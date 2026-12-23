@@ -472,4 +472,12 @@ test('links to replay in history, records and leaderboard (relay)', (t) => {
   const lanRow = lanBoard.groups[0].rows.find((r) => r.name === 'C');
   assert.ok(lanRow);
   assert.equal(lanRow.replayId, rep2.id, 'record row links to the replay of the event with its best result');
+
+  assert.equal(results.archiveSoloResult({ name: 'A', track: 'utt1', mode: 'angle', time: 25 }), true);
+  const soloBoard = results.records(new URL('http://relay/api/results/records?track=utt1&mode=angle'));
+  const soloRow = soloBoard.groups.flatMap((g) => g.rows).find((r) => r.name === 'A');
+  assert.ok(soloRow);
+  assert.equal(soloRow.kind, 'solo');
+  assert.equal(Number(soloRow.time), 25);
+  assert.equal(soloRow.replayId, '', 'solo record must not borrow replay of a slower comp result');
 });

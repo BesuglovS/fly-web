@@ -1245,9 +1245,8 @@ function flyResultsRecords(PDO $db, array $filters): array
             if ($cur['class_name'] === '' && $candidate['class_name'] !== '') {
                 $cur['class_name'] = $candidate['class_name'];
             }
-            if (($cur['replayId'] ?? '') === '' && ($candidate['replayId'] ?? '') !== '') {
-                $cur['replayId'] = $candidate['replayId'];
-            }
+            /* replayId не переносим: повтор относится к конкретному заезду
+               победившего кандидата (у одиночного рекорда своего повтора нет). */
             $best[$entryKey] = $cur;
         }
     }

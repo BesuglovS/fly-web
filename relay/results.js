@@ -1161,7 +1161,7 @@ function records(urlObj) {
       best.set(entryKey, candidate);
     } else {
       if (!cur.class_name && candidate.class_name) cur.class_name = candidate.class_name;
-      if (!cur.replayId && candidate.replayId) cur.replayId = candidate.replayId;
+      /* replayId не переносим: повтор принадлежит только победившему кандидату. */
     }
   }
 

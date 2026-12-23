@@ -48,6 +48,7 @@ jobs:
           node --check tools/test-browser-studio.mjs
           node --check tools/test-race-line.mjs
           node --check tools/test-browser-raceline.mjs
+          node --check tools/test-browser-dyn-colliders.mjs
 
       - name: Levels, encoding, gates
         run: |
@@ -103,6 +104,9 @@ jobs:
 
       - name: Browser race line (all 15 race tracks)
         run: node tools/test-browser-raceline.mjs
+
+      - name: Browser dynamic obstacle colliders (all 15 race tracks)
+        run: node tools/test-browser-dyn-colliders.mjs
 
       - name: Relay tests
         working-directory: relay

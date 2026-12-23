@@ -587,7 +587,11 @@ Git и деплой независимы: `push` обновляет GitHub, пр
    `resolveGate`. У движущихся помех (`levelDyn.solids`) обычно AABB, а у
    брёвен-препятствий (`kind:'log'`) — цилиндр по стволу
    (`resolveCylinderObstacle`: ось вдоль X с учётом `yaw`, радиус `1.1·rad`,
-   длина `len + .12`; дрон — сфера `DRONE_R`, у торцов скругление). `resolveGate` считает
+   длина `len + .12`; дрон — сфера `DRONE_R`, у торцов скругление). AABB
+   подвижных помех учитывает несимметричные части модели (поручни платформы,
+   тележки поезда, ролики слитка, колёса багажа, шланг крана) через локальное
+   смещение `offset` центра и увеличенный габарит, а маятниковые грузы — угол
+   качания `amp`; `resolveGate` считает
    ближайшую точку осевой линии бруса в локальных осях ворот (`-faceYaw`):
    квадрат (гонки) или окружность (кольца); дрон — сфера `DRONE_R`, при
    `dist < barR+DRONE_R` выталкивается на поверхность, скорость отражается
@@ -912,6 +916,12 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   открывает все 15 гоночных трасс через `?debug`, проверяет наличие двух
   трубок линии, конечность точек, длину/время/скорость и отсутствие точек в
   препятствиях (без Chrome тест пропускается).
+- Коллайдеры динамических препятствий (браузер):
+  `node tools/test-browser-dyn-colliders.mjs` — по всем 15 гоночным трассам
+  сверяет `levelDyn.solids` с видимой геометрией на плотной выборке времени
+  (визуал не выходит за коллайдер, цилиндры/размеры валидны, коллайдер
+  движется) и проверяет, что `resolveCollisions` выталкивает дрон с учётом
+  `offset` и отражает скорость; без Chrome пропускается.
 - Браузерный smoke: `node tools/test-browser-smoke.mjs` — запускает временный
   релей и headless Chrome, проверяет загрузку уровня и `compBeginHeat()`.
   Без установленного Chrome тест пропускается; путь можно задать `CHROME_BIN`.
@@ -936,7 +946,7 @@ Git и деплой независимы: `push` обновляет GitHub, пр
   `server.js` после аварийного выхода; `npm run start:server` — без supervisor.
 - CI: `.github/workflows/checks.yml` на push/PR запускает `node --check`,
   `check-levels`, `check-encoding`, `test-gates`, `test-log-collider`, `test-client-logic`,
-  `test-race-line`, браузерные smoke/raceline/lan/replay/studio, `php -l`, `test-rating`, `test-signals`, `test-results`, `test-records`,
+  `test-race-line`, браузерные smoke/raceline/dyn-colliders/lan/replay/studio, `php -l`, `test-rating`, `test-signals`, `test-results`, `test-records`,
   `test-report`, `test-maintenance`, `test-migration`, `npm audit` и
   `relay/npm test` (Ubuntu, Node 20, PHP 8.1).
 - Релей: `cd relay && npm test` — `node --test` по `relay/test/`: очередь

@@ -11345,6 +11345,8 @@ const BOUNCE_FRIC   = 0.35;   /* потеря касательной скоро�
 const _colN = new THREE.Vector3();
 const _colT = new THREE.Vector3();
 const _colP = new THREE.Vector3();
+const _colQ = new THREE.Quaternion();
+const _colOff = new THREE.Vector3();
 let stadiumSolids = [];   /* AABB-коллайдеры стадиона (собирает buildStadium) */
 let trackSolids = [];     /* AABB-коллайдеры городских/деревенских построек */
 
@@ -11492,6 +11494,14 @@ function resolveCollisions(){
     for(const s of levelDyn.solids){
       s.obj.updateWorldMatrix(true, false);
       s.obj.getWorldPosition(_colP);
+      /* Смещение центра коллайдера в локальных осях объекта (например, надстройка
+         платформы или свисающий шланг крана): визуальная модель не всегда
+         симметрична относительно точки привязки. */
+      if(s.offset){
+        s.obj.getWorldQuaternion(_colQ);
+        _colOff.set(s.offset[0] || 0, s.offset[1] || 0, s.offset[2] || 0).applyQuaternion(_colQ);
+        _colP.add(_colOff);
+      }
       const pos = [_colP.x, _colP.y, _colP.z];
       if(s.shape === 'cylinder'){
         resolveCylinderObstacle({ pos, yaw:s.yaw, radius:s.radius, halfLen:s.halfLen });
@@ -14892,14 +14902,19 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
       const lip = new THREE.Mesh(new THREE.BoxGeometry(.35, .3, 1.1), steel);
       lip.position.set(1.08, .2, 0); car.add(lip);
       addBeacon(car, .9, .95, 0);
-      size = sizeFor(2.7, 2.2, 2.7);
+      /* Ковш-подвес качается вокруг Z (±~0.95 рад): AABB должен вмещать
+         повёрнутый габарит (ширина ковша 2.5, высота с расплавом ~1.6). */
+      size = sizeFor(2.7, 2.65, 2.7);
     } else if(opts.load === 'hose'){
       const hose = new THREE.Mesh(new THREE.CylinderGeometry(.16, .1, 2.0, 8), bodyMat);
       hose.position.y = -.75; hose.rotation.z = .22; car.add(hose);
       const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(.28, .2, .38, 8), stripeMat);
       nozzle.position.set(.22, -1.72, 0); car.add(nozzle);
       addBeacon(car, .3, .2, 0);
-      size = sizeFor(1.4, 3.2, 1.4);
+      /* Шланг с соплом свисает от точки подвеса вниз до y≈-1.9; на маятнике
+         (±0.95 рад) его горизонтальный габарит вырастает до ~2.3 м. */
+      size = sizeFor(1.9, 2.2, 1.9);
+      solid = { offset:[.06, -.825, 0] };
     } else {
       const hotMat = new THREE.MeshStandardMaterial({ color:0xffa54a, emissive:0xff5a00, emissiveIntensity:1.5, roughness:.45 });
       const load = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.5, 1.5), opts.hot ? hotMat : bodyMat);
@@ -14909,7 +14924,10 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
         st.position.set(0, 0, sz * .78); car.add(st);
       }
       addBeacon(car, .82, .7, 0);
-      size = sizeFor(2.1, 1.7, 1.7);
+      /* При качании (±0.95 рад) углы груза выходят за вертикальный габарит
+         1.5 м до ~2.42 м — увеличиваем высоту AABB, чтобы коллайдер не резал
+         корпус на крайних точках маятника. */
+      size = sizeFor(2.1, 2.15, 1.7);
     }
   } else {
     grp.add(car);
@@ -14944,7 +14962,10 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
         new THREE.MeshBasicMaterial({ color:0xfff2c0 }));
       head.position.x = len/2 + .02; car.add(head);
       addBeacon(car, 0, th/2 + .3, 0);
-      size = sizeFor(len, th, td);
+      /* Тележки ниже кузова на .55 и крыша выше на .23: центр AABB
+         смещён вниз на .16, высота — с учётом обоих выступов. */
+      size = sizeFor(len, th + .8, td);
+      solid = { offset:[0, -.16, 0] };
     } else if(kind === 'bag'){
       const len = opts.len || 7;
       const palette = [0xd94a4a, 0x3b9dff, 0xf2c94c, 0x39d353];
@@ -14972,7 +14993,9 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
       const bar = new THREE.Mesh(new THREE.BoxGeometry(.5, .1, .1), steel);
       bar.position.set(len*.5 - .7, -.5, 0); car.add(bar);
       addBeacon(car, len/2 + .1, .5, 0);
-      size = sizeFor(len + 1.5, 1.5, 1.5);
+      /* Колёса багажной тележки опускаются до y≈-1.02, верх багажа — .63. */
+      size = sizeFor(len + 1.5, 1.65, 1.5);
+      solid = { offset:[0, -.2, 0] };
     } else if(kind === 'saw'){
       /* Рама с дисковыми пилами: пилы вращаются и едут поперёк коридора.
          Встречается в Равенхольме — лесопилка и шахтные механизмы. */
@@ -15076,7 +15099,9 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
       }
       addBeacon(car, 0, .34, 0);
       dyn.push((t)=>{ for(let i = 0; i < rotors.length; i++) rotors[i].rotation.y = t * 46 + i; });
-      size = sizeFor(2.4, 1.0, 2.4);
+      /* Габарит с винтами: 3.12 по X (центры моторов 2.04 + радиус 2×0.54)
+         и 2.64 по Z; размеры с запасом, чтобы AABB не резал винты на любом yaw. */
+      size = sizeFor(2.7, 1.0, 2.2);
     } else if(kind === 'billet'){
       const len = opts.len || 8;
       const hotMat = new THREE.MeshStandardMaterial({ color:0xffa54a, emissive:0xff5a00, emissiveIntensity:1.6, roughness:.4 });
@@ -15087,7 +15112,9 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
         roller.rotation.x = Math.PI/2; roller.position.set(sx * len*.3, -.52, 0); car.add(roller);
       }
       addBeacon(car, len*.4, .5, 0);
-      size = sizeFor(len, .9, 1.9);
+      /* Ролики под слитком уходят вниз до y≈-0.8, слиток — до +0.275. */
+      size = sizeFor(len, 1.1, 1.9);
+      solid = { offset:[0, -.26, 0] };
     } else {
       /* platform | cargo — прежние каретки. */
       const body = new THREE.Mesh(new THREE.BoxGeometry(w, hh, dd), bodyMat);
@@ -15105,6 +15132,10 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
             post.position.set(sx * (w/2 - .12), hh/2 + .28, sz * (dd/2 - .08)); car.add(post);
           }
         }
+        /* Поручни поднимаются на .59 выше корпуса: коллайдер выше и сдвинут
+           вверх вслед за надстройкой, иначе верхние перекладины проходят сквозь дрон. */
+        size = sizeFor(w, hh + .6, dd);
+        solid = { offset:[0, .3, 0] };
       } else if(kind === 'cargo'){
         for(const sz of [-1, 1]){
           for(let k = -1; k <= 1; k++){
@@ -15112,9 +15143,11 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
             rib.position.set(k * w * .3, 0, sz * (dd/2 + .04)); car.add(rib);
           }
         }
+        size = sizeFor(w, hh, dd);
+      } else {
+        size = sizeFor(w, hh, dd);
       }
       addBeacon(car, w*.32, hh/2 + .32, 0);
-      size = sizeFor(w, hh, dd);
     }
   }
 
@@ -15168,7 +15201,7 @@ function addCrossingHazard(pathFn, t, height, opts, dyn, dynSolids){
     beaconMat.color.setHex(blink ? beaconColor : 0x5a1512);
   });
 
-  dynSolids.push(solid ? Object.assign({ obj:car }, solid) : { obj:car, size });
+  dynSolids.push(Object.assign({ obj:car, size }, solid || {}));
   return { grp, car };
 }
 
@@ -17892,6 +17925,75 @@ function maybeReportLevelValidation(){
       blocked:line.blocked != null ? line.blocked : 0,
       tubes,
     };
+  };
+  window.flyDebugDynInfo = (t) => {
+    const lv = LEVELS[currentLevelIndex];
+    if(typeof t === 'number' && levelDyn && typeof levelDyn.update === 'function'){
+      levelDyn.update(0, t);
+    }
+    if(!levelDyn) return { id: lv && lv.id, race: !!(lv && lv.race), terrain: (lv && lv.terrain) || '', count: 0, solids: [] };
+    const solids = levelDyn.solids.map((s) => {
+      s.obj.updateWorldMatrix(true, true);
+      const p = new THREE.Vector3(); s.obj.getWorldPosition(p);
+      const cp = p.clone();
+      if(s.offset){
+        const q = new THREE.Quaternion(); s.obj.getWorldQuaternion(q);
+        cp.add(new THREE.Vector3(s.offset[0] || 0, s.offset[1] || 0, s.offset[2] || 0).applyQuaternion(q));
+      }
+      const box = new THREE.Box3();
+      const vtx = new THREE.Vector3();
+      s.obj.traverse((o) => {
+        if(!o.isMesh || !o.geometry) return;
+        const prm = o.geometry.parameters || {};
+        if(o.geometry.type === 'SphereGeometry' && prm.radius <= 0.3) return; /* маячок-лампа */
+        const attr = o.geometry.attributes && o.geometry.attributes.position;
+        if(!attr) return;
+        for(let i = 0; i < attr.count; i++){
+          vtx.fromBufferAttribute(attr, i).applyMatrix4(o.matrixWorld);
+          box.expandByPoint(vtx);
+        }
+      });
+      const vs = new THREE.Vector3(); box.getSize(vs);
+      const vc = new THREE.Vector3(); box.getCenter(vc);
+      return {
+        shape: s.shape || 'box',
+        pos: [p.x, p.y, p.z],
+        cpos: [cp.x, cp.y, cp.z],
+        offset: s.offset || null,
+        size: s.size || null,
+        radius: s.radius, halfLen: s.halfLen, yaw: s.yaw,
+        visMin: [box.min.x, box.min.y, box.min.z],
+        visMax: [box.max.x, box.max.y, box.max.z],
+        visSize: [vs.x, vs.y, vs.z],
+        visCenter: [vc.x, vc.y, vc.z],
+        visible: !!s.obj.visible,
+      };
+    });
+    return {
+      id: lv && lv.id, race: !!(lv && lv.race), terrain: (lv && lv.terrain) || '',
+      count: solids.length, solids,
+    };
+  };
+  window.flyDebugDynCollide = (index) => {
+    if(!levelDyn || !levelDyn.solids || !levelDyn.solids[index]) return null;
+    const s = levelDyn.solids[index];
+    s.obj.updateWorldMatrix(true, true);
+    const p = new THREE.Vector3(); s.obj.getWorldPosition(p);
+    if(s.offset){
+      const q = new THREE.Quaternion(); s.obj.getWorldQuaternion(q);
+      p.add(new THREE.Vector3(s.offset[0] || 0, s.offset[1] || 0, s.offset[2] || 0).applyQuaternion(q));
+    }
+    const savedPos = state.pos.clone(), savedVel = state.vel.clone();
+    let moved = 0, dv = 0;
+    for(const v of [[1, .3, -.5], [-1, -.3, .5], [0, 1, 0], [0, -1, 0]]){
+      state.pos.copy(p); state.vel.set(v[0], v[1], v[2]);
+      const v0 = state.vel.clone();
+      resolveCollisions();
+      moved = Math.max(moved, state.pos.distanceTo(p));
+      dv = Math.max(dv, state.vel.distanceTo(v0));
+    }
+    state.pos.copy(savedPos); state.vel.copy(savedVel);
+    return { moved, dv };
   };
   window.flyDebugNet = {
     connect: () => { if(NET_RELAY) relayConnect(); },

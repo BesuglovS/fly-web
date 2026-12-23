@@ -437,6 +437,7 @@ function Invoke-Preflight {
     @{ label = 'браузерный повтор';          args = @((Join-Path $PSScriptRoot 'tools\test-browser-replay.mjs')) },
     @{ label = 'браузерная студия';          args = @((Join-Path $PSScriptRoot 'tools\test-browser-studio.mjs')) },
     @{ label = 'браузерная траектория';      args = @((Join-Path $PSScriptRoot 'tools\test-browser-raceline.mjs')) },
+    @{ label = 'коллайдеры помех';           args = @((Join-Path $PSScriptRoot 'tools\test-browser-dyn-colliders.mjs')) },
     @{ label = 'манифест fly-relay.zip';     args = @((Join-Path $PSScriptRoot 'tools\check-relay-zip.mjs')); optional = [bool]$SkipRelayZipCheck }
   )
 

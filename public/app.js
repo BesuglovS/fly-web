@@ -19,6 +19,12 @@ import {
   npcRacePlayerPlace,
 } from './npc-race.js';
 import {
+  PILOT_STORAGE_KEY, PILOT_API_URL, ACHIEVEMENTS, PILOT_ACHIEVEMENTS_BY_ID,
+  createPilotState, normalizePilotState, pilotEnsureRank, pilotForecast,
+  pilotApplyEvent, pilotSummary, pilotMergeServer, pilotEvaluateAchievements,
+  pilotEventKey, pilotRankForXp, pilotDayKey, PILOT_RANKS, PILOT_LOCATIONS,
+} from './achievements.js';
+import {
   createStudioState, studioReset, studioSetEnabled, studioManualView,
   studioManualShot, studioArmBit,
   studioClearOverride, studioStep, studioFocusIds, studioReasonLabel,
@@ -147,6 +153,7 @@ function renderAuth(){
 async function initAuth(){
   authUser = await checkAuth();
   renderAuth();
+  try{ if(typeof pilotOnAuthChange === 'function') pilotOnAuthChange(); }catch(_){}
   try{ if(netModalEl && netModalEl.classList.contains('show')) renderNetBody(); }catch(_){}
 }
 renderAuth();   // немедленно проставляем ссылки входа/название «Гость»
@@ -2194,6 +2201,7 @@ function renderStart1(){
   stCardEl.innerHTML = `
     <p class="st-title">Симулятор полёта БПЛА</p>
     <p class="st-sub">Шаг 1 из 2 — выберите аппарат и режим</p>
+    ${pilotChipHtml()}
     <p class="st-h3">БПЛА</p>
     <div class="st-models">
       ${DRONE_MODELS.map((m,i)=>
@@ -2219,6 +2227,7 @@ function renderStart1(){
       <button type="button" class="st-mode st-small" id="stNetBtn">🌐 Сетевая игра</button>
       <a class="st-mode st-small" href="/results.html" target="_blank" rel="noopener">🏆 Рейтинг</a>
       <a class="st-mode st-small" href="/records.html" target="_blank" rel="noopener">🏅 Рекорды</a>
+      <a class="st-mode st-small" href="/pilot.html" target="_blank" rel="noopener">🎖️ Лётная книжка</a>
       <button type="button" class="st-mode st-small" id="stFsBtn">⛶ Полный экран</button>
     </div>
     <p class="st-h3">Аккаунт</p>
@@ -5823,6 +5832,7 @@ function tournamentApplyState(state){
     if(netRoom.tournamentShownKey !== key){
       netRoom.tournamentShownKey = key;
       netRaceStop();
+      pilotRecordTournamentHeat(state);
       showTournamentResult(state);
     }
   }
@@ -6109,6 +6119,7 @@ function reportNotice(text){
 /* Итоговое табло гонки (оверлей поверх всего). */
 function showRaceResult(){
   netRace.phase = 'done';
+  pilotRecordNetRace();
   renderRaceResult();
   overlayEl.classList.add('show');
   makeCollapsible(overlayEl);
@@ -10547,6 +10558,7 @@ function compSyncRunningClock(c){
 }
 function compLocalFinish(failed){
   netRaceSendState(true);
+  pilotRecordCompHeat(failed);
   netRoom.compLocalDone = true;
   netRoom.compActive = false;
   netRoom.compBlocked = true;
@@ -11528,7 +11540,12 @@ function resolveGate(g){
   let ox = lx - nx, oy = ly - ny, oz = lz;
   let dist = Math.hypot(ox, oy, oz);
   const reach = barR + DRONE_R;
-  if(dist >= reach) return;
+  if(dist >= reach){ g._gateTouch = false; return; }
+  if(!g._gateTouch){
+    /* Касание рамы/кольца — для «чистого круга» (одно касание за подлёт). */
+    g._gateTouch = true;
+    if(pilotRun && levelSpec && levelSpec.race) pilotRun.gateHits = (pilotRun.gateHits || 0) + 1;
+  }
   if(dist < 1e-4){ ox = lx; oy = ly; oz = lz; dist = Math.hypot(ox, oy, oz) || 1; }
   const nlx = ox/dist, nly = oy/dist, nlz = oz/dist;
   /* выталкиваем центр дрона на поверхность бруса и возвращаем в мировые оси */
@@ -17890,6 +17907,350 @@ function levelProgressLabel(lv){
   return `${best} · ${stars}`;
 }
 
+/* ============================================================
+   Опыт пилота, ранг за 30 дней и достижения (localStorage + сайт).
+   Чистые правила — public/achievements.js; здесь хранение, события
+   из игры, синхронизация с /api/results/progress.php и уведомления.
+   ============================================================ */
+const PILOT_KEY = PILOT_STORAGE_KEY;
+let pilotState = null;
+let pilotRun = null;                 // текущая попытка: рестарты/касания/посадка
+let pilotSyncTimer = 0;
+let pilotRetryTimer = 0;
+let pilotSyncing = false;
+let pilotSyncQueued = false;
+
+function pilotSave(){
+  try{ localStorage.setItem(PILOT_KEY, JSON.stringify(pilotState)); }catch(_){}
+}
+function pilotSeedFromProgress(state){
+  let seeded = 0;
+  for(const lv of LEVELS){
+    const p = levelProgress && levelProgress[lv.id];
+    if(!p || !p.done) continue;
+    if(lv.race && lv.raceId){
+      const key = lv.raceId + '|' + (p.mode === 'acro' ? 'acro' : 'angle');
+      const cur = state.stats.tracks[key];
+      if(!cur){
+        state.stats.tracks[key] = {
+          done: true,
+          stars: Math.max(1, Math.min(3, Number(p.stars) || 1)),
+          best: Number(p.best) || 0,
+          runs: Math.max(1, Number(p.runs) || 1),
+          clean: false,
+        };
+        seeded++;
+      }
+    } else {
+      if(!state.stats.levels[lv.id]){
+        state.stats.levels[lv.id] = {
+          done: true,
+          stars: Math.max(0, Math.min(3, Number(p.stars) || 0)),
+          best: Number(p.best) || 0,
+          runs: Math.max(1, Number(p.runs) || 1),
+          clean: false,
+          acro: false,
+        };
+        seeded++;
+      }
+    }
+  }
+  return seeded;
+}
+function pilotLoadState(){
+  let raw = null;
+  try{ raw = localStorage.getItem(PILOT_KEY); }catch(_){}
+  if(raw){
+    let parsed = null;
+    try{ parsed = JSON.parse(raw); }catch(_){}
+    return normalizePilotState(parsed);
+  }
+  const fresh = createPilotState();
+  const seeded = pilotSeedFromProgress(fresh);
+  if(seeded){
+    const unlocked = pilotEvaluateAchievements(fresh, Date.now());
+    for(const a of unlocked){
+      if(fresh.achievements[a.id]) fresh.achievements[a.id].seen = true;
+    }
+  }
+  return fresh;
+}
+function pilotFrontendReady(){ return !REPLAY_MODE; }
+function pilotAuthReady(){ return typeof authUser !== 'undefined' && !!authUser && !NET_RELAY; }
+
+function pilotTimeLeftText(ms){
+  const left = Math.max(0, ms);
+  const h = Math.floor(left / 3600000);
+  const m = Math.max(1, Math.floor((left % 3600000) / 60000));
+  if(h > 0) return h + ' ч ' + m + ' мин';
+  return m + ' мин';
+}
+function pilotChipHtml(){
+  if(!pilotState) return '';
+  const sum = pilotSummary(pilotState);
+  const fc = sum.forecast;
+  const left = pilotTimeLeftText(sum.nextUpdateAt - Date.now());
+  const delta = fc.windowXp - sum.windowXp;
+  const deltaTxt = delta > 0 ? ` · завтра +${delta}` : (delta < 0 ? ` · завтра ${delta}` : '');
+  return `<a class="st-pilot" id="stPilotChip" href="/pilot.html" target="_blank" rel="noopener" title="Лётная книжка: ранг за последние 30 дней, обновление раз в сутки">` +
+    `<span class="sp-rank">🎖️ ${escapeHtml(sum.rank.title)}</span>` +
+    `<span class="sp-xp">${sum.windowXp} XP за 30 дней${deltaTxt}</span>` +
+    `<span class="sp-next">обновление через ${left}${sum.todayXp ? ` · сегодня +${sum.todayXp}` : ''}</span>` +
+    `</a>`;
+}
+function renderPilotChip(){
+  const el = document.getElementById('stPilotChip');
+  if(el) el.outerHTML = pilotChipHtml();
+}
+function pilotResultHtml(res){
+  if(!res) return '';
+  const sum = pilotSummary(pilotState);
+  const parts = [];
+  parts.push(`<div class="pilot-result-card">` +
+    `<div class="pr-line"><b>🎖️ ${escapeHtml(sum.rank.title)}</b> · ${sum.windowXp} XP за 30 дней` +
+    (res.xp > 0 ? ` · <span class="pr-gain">+${res.xp} XP</span>` : '') + `</div>`);
+  if(res.unlocked && res.unlocked.length){
+    parts.push('<div class="pr-ach">' + res.unlocked.map(a =>
+      `<span class="pr-ach-item">${escapeHtml(a.icon || '🏅')} ${escapeHtml(a.title)} <em>+${a.xp}</em></span>`).join('') + '</div>');
+  }
+  const fc = sum.forecast;
+  if(sum.todayXp > 0 || fc.windowXp !== sum.windowXp){
+    parts.push(`<div class="pr-next">Завтра ранг обновится: ${fc.windowXp} XP` +
+      (fc.title !== sum.rank.title ? ` → ${escapeHtml(fc.title)}` : '') + `</div>`);
+  }
+  parts.push('</div>');
+  return parts.join('');
+}
+function pilotToast(icon, title, sub){
+  const host = document.getElementById('pilotToasts');
+  if(!host) return;
+  const el = document.createElement('div');
+  el.className = 'pilot-toast';
+  const ic = document.createElement('span');
+  ic.className = 'pt-icon';
+  ic.textContent = icon || '🏅';
+  const body = document.createElement('span');
+  body.className = 'pt-body';
+  const b = document.createElement('b');
+  b.textContent = title || '';
+  body.appendChild(b);
+  if(sub){
+    const sm = document.createElement('small');
+    sm.textContent = sub;
+    body.appendChild(sm);
+  }
+  el.appendChild(ic);
+  el.appendChild(body);
+  host.appendChild(el);
+  /* Не копим бесконечно: не больше 4 одновременно. */
+  while(host.children.length > 4) host.removeChild(host.firstChild);
+  setTimeout(()=>{
+    el.classList.add('hide');
+    setTimeout(()=>{ try{ el.remove(); }catch(_){} }, 350);
+  }, 4200);
+}
+function pilotNotify(res){
+  if(!res || !pilotFrontendReady()) return;
+  for(const a of (res.unlocked || [])){
+    pilotToast(a.icon || '🏅', 'Достижение: ' + a.title, '+' + a.xp + ' XP');
+  }
+  if((!res.unlocked || !res.unlocked.length) && res.xp > 0){
+    pilotToast('✨', '+' + res.xp + ' XP', 'Опыт пилота');
+  }
+}
+function pilotRenderUI(){
+  renderPilotChip();
+}
+function pilotQueueSync(delay = 900){
+  if(!pilotFrontendReady() || !pilotAuthReady()) return;
+  if(pilotSyncTimer) clearTimeout(pilotSyncTimer);
+  pilotSyncTimer = setTimeout(()=>{ pilotSyncTimer = 0; pilotSyncNow(); }, Math.max(0, delay));
+}
+function pilotUnsyncedAchievements(){
+  const out = {};
+  for(const [id, a] of Object.entries(pilotState.achievements || {})){
+    if(a && !a.synced) out[id] = { at: Number(a.at) || Date.now() };
+  }
+  return out;
+}
+function pilotHandleEvent(ev, opts = {}){
+  const now = Number.isFinite(opts.at) ? opts.at : Date.now();
+  pilotEnsureRank(pilotState, now);
+  const res = pilotApplyEvent(pilotState, Object.assign({ at: now }, ev), now);
+  pilotSave();
+  if(!opts.silent) pilotNotify(res);
+  pilotRenderUI();
+  const unsynced = Object.keys(pilotState.achievements || {}).some(id => pilotState.achievements[id] && !pilotState.achievements[id].synced);
+  if(pilotState.pending.length || unsynced || (res.xp > 0) || ev.kind === 'race') pilotQueueSync(1000);
+  return res;
+}
+async function pilotSyncNow(){
+  if(!pilotFrontendReady() || !pilotAuthReady()) return false;
+  if(pilotSyncing){ pilotSyncQueued = true; return false; }
+  pilotSyncing = true;
+  pilotSyncQueued = false;
+  if(pilotRetryTimer){ clearTimeout(pilotRetryTimer); pilotRetryTimer = 0; }
+  const events = pilotState.pending.slice(0, 200).map(e => {
+    const out = { kind: e.kind, ref: e.ref, day: e.day };
+    if(e.mode) out.mode = e.mode;
+    if(e.level) out.level = e.level;
+    return out;
+  });
+  const sentKeys = new Set(pilotState.pending.slice(0, 200).map(e => e.key || pilotEventKey(e)));
+  const sentAch = pilotUnsyncedAchievements();
+  const sentAchIds = Object.keys(sentAch);
+  try{
+    const res = await fetch(PILOT_API_URL, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ action: 'sync', events, achievements: sentAch }),
+    });
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if(!data || !data.state) throw new Error('bad response');
+    pilotState.pending = pilotState.pending.filter(e => !sentKeys.has(e.key));
+    const srvAch = data.state.achievements && typeof data.state.achievements === 'object' ? data.state.achievements : {};
+    for(const id of sentAchIds){
+      const local = pilotState.achievements[id];
+      if(!local) continue;
+      if(srvAch[id]) local.synced = true;
+      else if(PILOT_ACHIEVEMENTS_BY_ID[id] && PILOT_ACHIEVEMENTS_BY_ID[id].verified) local.synced = false;
+      else local.synced = true;
+    }
+    for(const id of Object.keys(srvAch)){
+      if(pilotState.achievements[id]) pilotState.achievements[id].synced = true;
+    }
+    const merged = pilotMergeServer(pilotState, data.state, Date.now());
+    pilotSave();
+    if(merged.unlocked && merged.unlocked.length){
+      for(const a of merged.unlocked) pilotToast(a.icon || '🏅', a.title, '+' + a.xp + ' XP');
+    }
+    pilotRenderUI();
+    if(merged.unlocked && merged.unlocked.length) pilotQueueSync(800);
+    return true;
+  }catch(_){
+    /* Офлайн — работаем с локальным профилем; повторим позже. */
+    if(pilotAuthReady() && (pilotState.pending.length || Object.keys(pilotState.achievements || {}).some(id => !pilotState.achievements[id].synced))){
+      if(pilotRetryTimer) clearTimeout(pilotRetryTimer);
+      pilotRetryTimer = setTimeout(()=>{ pilotRetryTimer = 0; pilotSyncNow(); }, 20000);
+    }
+    return false;
+  }finally{
+    pilotSyncing = false;
+    if(pilotSyncQueued && pilotAuthReady()){
+      pilotSyncQueued = false;
+      pilotQueueSync(400);
+    }
+  }
+}
+function pilotOnAuthChange(){
+  if(pilotAuthReady()){
+    const uid = Number(authUser && authUser.id) || 0;
+    /* Смена аккаунта в том же браузере: не сливаем чужой локальный профиль
+       в новый аккаунт. Гостевой профиль при первом входе, наоборот,
+       подхватывается и синхронизируется с аккаунтом. */
+    if(uid && pilotState.accountId && Number(pilotState.accountId) !== uid){
+      pilotState = createPilotState();
+      pilotState.accountId = uid;
+      pilotEnsureRank(pilotState, Date.now());
+      pilotSave();
+      pilotRenderUI();
+    }else if(uid && !pilotState.accountId){
+      pilotState.accountId = uid;
+      pilotSave();
+    }
+    pilotSyncNow();
+  }else{
+    pilotRenderUI();
+  }
+}
+
+function pilotCollectRunMeta(lv){
+  const run = pilotRun || {};
+  return {
+    restarts: Math.max(0, Math.trunc(Number(run.restarts) || 0)),
+    gateHits: Math.max(0, Math.trunc(Number(run.gateHits) || 0)),
+    softLanding: !!run.softLanding,
+    lowBattery: !!run.lowBattery,
+    motorFail: !!(lv && lv.emergency && levelState && levelState.emergencyAt != null),
+    gates: levelState ? Math.max(0, Number(levelState.progress) || 0) : 0,
+  };
+}
+function pilotLocalFinish(lv, stars, time){
+  if(!lv || !pilotFrontendReady()) return null;
+  const meta = pilotCollectRunMeta(lv);
+  const ev = lv.race && lv.raceId
+    ? Object.assign({ kind: 'solo', ref: lv.raceId, mode: flightMode, stars, time }, meta)
+    : Object.assign({ kind: 'lesson', ref: lv.id, mode: flightMode, stars, time }, meta);
+  return pilotHandleEvent(ev, { silent: true });
+}
+function pilotVisitLevelMap(lv){
+  if(!lv || !pilotFrontendReady() || !pilotState) return;
+  if(typeof netRoom !== 'undefined' && netRoom.active && typeof netSelfIsSpectator === 'function' && netSelfIsSpectator()) return;
+  let mapId = '';
+  if(lv.free){
+    mapId = (typeof cfgMaps !== 'undefined' && cfgMaps.some(o => o.id === cfg.map)) ? cfg.map : 'meadow';
+  } else if(lv.race){
+    mapId = lv.terrain || (lv.map === 'stadium' ? 'stadium' : '');
+  }
+  if(!mapId || pilotState.stats.maps[mapId]) return;
+  pilotHandleEvent({ kind: 'map', ref: mapId }, { silent: false });
+}
+function pilotRecordNetRace(){
+  if(!pilotFrontendReady() || !pilotState) return;
+  if(!netRoom.active || netSelfIsSpectator && netSelfIsSpectator()) return;
+  const epoch = String(netRace.epoch || '');
+  if(!epoch || netRace.pilotRecordEpoch === epoch) return;
+  const myId = Number(netRoom.selfId);
+  const rows = netRaceSortRows();
+  const idx = rows.findIndex(r => Number(r.id) === myId);
+  if(idx < 0) return;
+  netRace.pilotRecordEpoch = epoch;
+  const params = (netRoom.info && netRoom.info.params) || {};
+  const total = Math.max(1, rows.filter(r => {
+    const p = netRace.roster.get(Number(r.id));
+    return !p || (p.role || 'racer') === 'racer';
+  }).length);
+  const src = params.pair ? 'pair' : 'net';
+  pilotHandleEvent({
+    kind: 'race', source: src, first: src === 'pair',
+    place: idx + 1, total, rated: !!params.rated,
+    failed: !!netRace.selfFailed, time: raceElapsedTime(),
+  });
+}
+function pilotRecordTournamentHeat(state){
+  if(!pilotFrontendReady() || !state || !netIsTournament()) return;
+  const round = Number(state.round) || 0;
+  const heat = state.heats && state.heats[String(round)];
+  const rows = heat && Array.isArray(heat.rows) ? heat.rows : [];
+  if(!rows.length) return;
+  const key = round + ':' + String(state.phase || '');
+  if(netRoom.tournamentPilotKey === key) return;
+  const me = rows.find(r => Number(r.user_id) === Number(netRoom.selfId));
+  if(!me) return;
+  netRoom.tournamentPilotKey = key;
+  pilotHandleEvent({
+    kind: 'race', source: 'tournament', first: round === 1,
+    place: Number(me.place) || 0, total: rows.length,
+    failed: !!me.failed && !me.done,
+    time: Number(me.fin != null ? me.fin : me.time) || 0,
+  });
+}
+function pilotRecordCompHeat(failed){
+  if(!pilotFrontendReady()) return;
+  pilotHandleEvent({
+    kind: 'race', source: 'comp', first: true,
+    place: 0, total: 0, failed: !!failed, time: raceElapsedTime(),
+  }, { silent: true });
+}
+function pilotInit(){
+  pilotState = pilotLoadState();
+  pilotEnsureRank(pilotState, Date.now());
+  pilotSave();
+}
+pilotInit();
+
 /* --- валидация описаний уровней (?debug / ?validate и tools/check-levels.mjs) --- */
 const GATE_TYPES = new Set(['ring', 'hover', 'heading', 'altitude', 'land']);
 const LEVEL_TERRAINS = new Set([
@@ -17998,6 +18359,18 @@ function maybeReportLevelValidation(){
   window.flyDebugNpcRace = npcRaceDebugInfo;
   window.flyDebugNpcRaceForce = npcRaceDebugForce;
   window.flyDebugCompleteLevel = () => completeLevel();
+  window.flyDebugRestart = () => restartLevel();
+  window.flyPilot = () => JSON.parse(JSON.stringify(pilotState));
+  window.flyPilotSummary = () => pilotSummary(pilotState);
+  window.flyPilotEvent = (ev) => pilotHandleEvent(ev || {});
+  window.flyPilotSync = () => pilotSyncNow();
+  window.flyPilotReset = () => {
+    pilotState = createPilotState();
+    pilotEnsureRank(pilotState, Date.now());
+    pilotSave();
+    pilotRenderUI();
+    return JSON.parse(JSON.stringify(pilotState));
+  };
   window.flyDebugRaceLine = () => {
     const lv = LEVELS[currentLevelIndex];
     const line = raceLineFor(lv);
@@ -19369,6 +19742,10 @@ function loadLevel(sel){
   const lv = LEVELS[index];
   levelSpec = lv;
   levelTime = 0;
+  pilotRun = {
+    levelId: lv.id, restarts: 0, gateHits: 0,
+    softLanding: false, lowBattery: false,
+  };
   /* Сцена меняет ворота (done/mat/visual) — только копии, спека заморожена. */
   levelGates = lv.gates.map(g => Object.assign({}, g));
   buildLevelScene(lv, levelGates);
@@ -19403,9 +19780,15 @@ function loadLevel(sel){
   updateGateHighlight(0);
   updateGuide();
   updateLevelBar(true);   /* сразу после загрузки, мимо throttle */
+  pilotVisitLevelMap(lv);
 }
 
-function restartLevel(){ loadLevel(currentLevelIndex); }
+function restartLevel(){
+  const prevRestarts = pilotRun && levelSpec && pilotRun.levelId === levelSpec.id
+    ? Math.max(0, Number(pilotRun.restarts) || 0) : 0;
+  loadLevel(currentLevelIndex);
+  if(pilotRun) pilotRun.restarts = prevRestarts + 1;
+}
 function nextLevel(){ loadLevel(currentLevelIndex+1); }
 
 /* --- выбор активной цели --- */
@@ -19437,6 +19820,11 @@ function activeGate(){
 
 function completeGate(g){
   if(g.done) return;
+  if(g.type === 'land' && pilotRun){
+    const spd = state.vel.length();
+    if(spd < 0.5) pilotRun.softLanding = true;
+    if(batteryCharge < 0.10) pilotRun.lowBattery = true;
+  }
   g.done = true;
   if(g.mat){
     g.mat.color.set(0x39d353);
@@ -19750,6 +20138,7 @@ function completeLevel(){
   const s2 = lv.star2 != null ? lv.star2 : (lv.timeLimit ? lv.timeLimit*0.65 : 50);
   const stars = t < s3 ? 3 : t < s2 ? 2 : 1;
   noteLevelResult(lv, stars, t);
+  const pilotRes = pilotLocalFinish(lv, stars, t);
   const isLast = currentLevelIndex === LEVELS.length-1;
   const npcRes = lv.race ? npcRaceResultForPlayer(t) : null;
   if(npcRes && npcRaceState) npcRaceState.boardHidden = true;
@@ -19763,6 +20152,7 @@ function completeLevel(){
       ${npcRaceResultHtml(npcRes)}
       <div class="stars">${'★'.repeat(stars)}${'☆'.repeat(3-stars)}</div>
       <p><b>${lv.name}</b><br>Время: ${t.toFixed(1)} с</p>
+      ${pilotResultHtml(pilotRes)}
       ${lv.raceId ? '<p class="solo-note" id="soloRecordNote">Отправляем результат на доску рекордов…</p>' : ''}
       <div class="btns">
         <button data-action="retry">Заново</button>

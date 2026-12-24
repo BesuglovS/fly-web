@@ -175,7 +175,7 @@ $raw = null;
 
 $resetDb();
 $db = FlyDb::getInstance();
-$check('v6: user_version -> 14', (int) $db->query('PRAGMA user_version')->fetchColumn(), 14);
+$check('v6: user_version -> 15', (int) $db->query('PRAGMA user_version')->fetchColumn(), 15);
 $check('v13: replays table created', (int) $db->query(
     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'replays'"
 )->fetchColumn(), 1);
@@ -287,7 +287,7 @@ $raw = null;
 
 $resetDb();
 $db2 = FlyDb::getInstance();
-$check('v8: user_version -> 14', (int) $db2->query('PRAGMA user_version')->fetchColumn(), 14);
+$check('v8: user_version -> 15', (int) $db2->query('PRAGMA user_version')->fetchColumn(), 15);
 $rA2 = $db2->query('SELECT * FROM ratings WHERE user_id = ' . $uidA)->fetch();
 $rB2 = $db2->query('SELECT * FROM ratings WHERE user_id = ' . $uidB)->fetch();
 $check('v8: A finishes backfilled', (int) $rA2['finishes'], 2);

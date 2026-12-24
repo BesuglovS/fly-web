@@ -86,7 +86,7 @@ function replayGz(array $payload): string
 
 /* Миграция v13/v14: таблицы replays и индекса ключей создаются. */
 $db = FlyDb::getInstance();
-$check('v13: user_version = 14', (int) $db->query('PRAGMA user_version')->fetchColumn(), 14);
+$check('v13: user_version = 15', (int) $db->query('PRAGMA user_version')->fetchColumn(), 15);
 $check('v13: replays table exists', (int) $db->query(
     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'replays'"
 )->fetchColumn(), 1);

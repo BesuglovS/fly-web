@@ -30,6 +30,8 @@ jobs:
           node --check public/race-line.js
           node --check public/npc-pilots.js
           node --check public/npc-race.js
+          node --check public/achievements.js
+          node --check public/pilot.js
           node --check relay/server.js
           node --check relay/supervisor.js
           node --check relay/results.js
@@ -55,6 +57,8 @@ jobs:
           node --check tools/test-browser-npc-race.mjs
           node --check tools/test-browser-raceline.mjs
           node --check tools/test-browser-dyn-colliders.mjs
+          node --check tools/test-achievements.mjs
+          node --check tools/test-browser-pilot.mjs
 
       - name: Levels, encoding, gates
         run: |
@@ -66,6 +70,7 @@ jobs:
           node tools/test-race-line.mjs
           node tools/test-npc-pilots.mjs
           node tools/test-npc-race.mjs
+          node tools/test-achievements.mjs
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -89,6 +94,7 @@ jobs:
           php tools/test-maintenance.php
           php tools/test-migration.php
           php tools/test-replays.php
+          php tools/test-progress.php
 
       - name: Relay install and audit
         working-directory: relay
@@ -100,6 +106,9 @@ jobs:
       # Живые тесты сами создают временный FLY_DATA_DIR и отключают sync.
       - name: Browser smoke (app boot + competition start)
         run: node tools/test-browser-smoke.mjs
+
+      - name: Browser pilot (XP, achievements, logbook)
+        run: node tools/test-browser-pilot.mjs
 
       - name: LAN browser E2E (create/join/start/reconnect)
         run: node tools/test-browser-lan-e2e.mjs

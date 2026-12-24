@@ -177,6 +177,50 @@ class FlyDb
             self::migrateV14($db);
             $db->exec('PRAGMA user_version = 14');
         }
+        if ($version < 15) {
+            self::migrateV15($db);
+            $db->exec('PRAGMA user_version = 15');
+        }
+    }
+
+    /**
+     * Миграция v15: опыт пилота, ранги по скользящему окну 30 дней и
+     * достижения. pilot_ledger — журнал начислений с идемпотентными ключами
+     * (день по UTC+4), pilot_rank_snapshots — замороженный суточный снимок
+     * ранга, pilot_achievements — постоянные достижения.
+     */
+    private static function migrateV15(PDO $db): void
+    {
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS pilot_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                key TEXT NOT NULL,
+                xp INTEGER NOT NULL DEFAULT 0,
+                kind TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id, key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_pilot_ledger_user_day ON pilot_ledger(user_id, day);
+
+            CREATE TABLE IF NOT EXISTS pilot_rank_snapshots (
+                user_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                window_xp INTEGER NOT NULL DEFAULT 0,
+                rank_index INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, day)
+            );
+
+            CREATE TABLE IF NOT EXISTS pilot_achievements (
+                user_id INTEGER NOT NULL,
+                achievement_id TEXT NOT NULL,
+                unlocked_at INTEGER NOT NULL DEFAULT 0,
+                verified INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, achievement_id)
+            );
+        ");
     }
 
     /**

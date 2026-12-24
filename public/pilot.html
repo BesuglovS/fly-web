@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Лётная книжка пилота · fly-web</title>
+  <link rel="stylesheet" href="results.css">
+  <link rel="stylesheet" href="pilot.css">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <main class="res-wrap">
+    <header class="res-head">
+      <div>
+        <div class="res-kicker">fly.nayanovaacademy.ru · симулятор БПЛА</div>
+        <h1>Лётная книжка</h1>
+        <p class="res-sub">Ранг пилота по опыту за последние 30 дней: окно скользит за датой,
+          а снимок ранга обновляется раз в сутки в 00:00 (время школы, Самара UTC+4).
+          Заработанный сегодня опыт войдёт в завтрашний ранг. Достижения остаются навсегда.
+          С аккаунтом через портал профиль синхронизируется между устройствами.</p>
+      </div>
+      <div class="res-head-actions">
+        <button type="button" id="pilRefresh" class="res-btn">Обновить</button>
+        <a class="res-btn res-ghost" href="/results.html">Рейтинг</a>
+        <a class="res-btn res-ghost" href="/records.html">Рекорды</a>
+        <a class="res-btn res-ghost" href="/">На симулятор</a>
+      </div>
+    </header>
+
+    <div id="pilAuth" class="res-note res-auth" hidden></div>
+    <div id="pilError" class="res-note res-error" role="alert" hidden></div>
+    <div id="pilStatus" class="res-note" role="status" aria-live="polite" hidden></div>
+
+    <section id="pilHero" class="pil-hero" aria-label="Ранг пилота"></section>
+
+    <section class="pil-card" aria-label="Опыт за 30 дней">
+      <div class="pil-card-head">
+        <h2>Опыт за 30 дней</h2>
+        <span class="res-muted" id="pilChartMeta"></span>
+      </div>
+      <canvas id="pilChart" class="pil-chart" width="1000" height="220" role="img"
+        aria-label="График начисленного опыта по дням за последние 30 дней"></canvas>
+    </section>
+
+    <section class="pil-card" aria-label="Статистика пилота">
+      <div class="pil-card-head"><h2>Статистика</h2></div>
+      <div id="pilStats" class="pil-stats"></div>
+    </section>
+
+    <section class="pil-card" aria-label="Достижения">
+      <div class="pil-card-head">
+        <h2>Достижения</h2>
+        <div id="pilFilters" class="pil-filters" role="group" aria-label="Фильтр достижений"></div>
+      </div>
+      <div id="pilAch" class="pil-ach-grid"></div>
+    </section>
+
+    <p class="pil-help">Опыт даётся за уроки, трассы, карты и достижения; за сетевые и соревновательные
+      заезды — с учётом места (не больше 150 XP в день). Ранг — это форма за последние 30 дней:
+      старые начисления выпадают из окна, поэтому ранг может и снижаться, если долго не летать.
+      Достижения и общий опыт при этом сохраняются.</p>
+  </main>
+
+  <script type="module" src="pilot.js"></script>
+</body>
+</html>

@@ -1113,3 +1113,39 @@ body.studio-vertical #specHud .studio-desk-shots{max-height:28px}
   #specHud .studio-overlay{width:calc(100% - 16px)}
   #specHud .studio-desk-row{gap:4px}
 }
+
+/* ---------- Опыт пилота, ранги и достижения ---------- */
+.st-pilot{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;margin:10px 0 4px;
+  padding:9px 12px;border-radius:12px;border:1px solid rgba(255,224,102,.38);
+  background:linear-gradient(135deg,rgba(255,224,102,.10),rgba(159,208,255,.06));
+  color:#eaf2ff;text-decoration:none;font-size:12px;line-height:1.4}
+.st-pilot:hover{border-color:rgba(255,224,102,.75);background:rgba(255,224,102,.12)}
+.st-pilot .sp-rank{font-weight:800;color:#ffe066;font-size:13px;white-space:nowrap}
+.st-pilot .sp-xp{color:#dbe8f7;font-variant-numeric:tabular-nums}
+.st-pilot .sp-next{color:#9bb0c6;font-size:11px}
+.pilot-toasts{position:fixed;top:84px;right:14px;z-index:40;display:flex;flex-direction:column;
+  gap:8px;max-width:min(330px,86vw);pointer-events:none}
+.pilot-toast{display:flex;gap:10px;align-items:center;padding:9px 12px;border-radius:12px;
+  background:rgba(12,18,28,.94);border:1px solid rgba(255,224,102,.5);
+  box-shadow:0 8px 24px rgba(0,0,0,.4);color:#eaf2ff;font-size:12px;line-height:1.35;
+  animation:pilotToastIn .25s ease-out;transition:opacity .3s,transform .3s}
+.pilot-toast.hide{opacity:0;transform:translateY(-6px)}
+.pilot-toast .pt-icon{font-size:20px;line-height:1}
+.pilot-toast .pt-body{display:flex;flex-direction:column;min-width:0}
+.pilot-toast .pt-body b{font-size:12.5px}
+.pilot-toast .pt-body small{color:#ffe066;font-size:11px}
+@keyframes pilotToastIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+.pilot-result-card{margin:10px 0 4px;padding:9px 12px;border-radius:12px;
+  background:rgba(159,208,255,.06);border:1px solid rgba(255,224,102,.3);
+  font-size:12px;line-height:1.5;text-align:left}
+.pilot-result-card .pr-line b{color:#ffe066}
+.pilot-result-card .pr-gain{color:#39d353;font-weight:700}
+.pilot-result-card .pr-ach{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.pilot-result-card .pr-ach-item{display:inline-flex;gap:4px;align-items:baseline;
+  padding:2px 8px;border-radius:999px;background:rgba(255,224,102,.12);
+  border:1px solid rgba(255,224,102,.35);font-size:11px}
+.pilot-result-card .pr-ach-item em{font-style:normal;color:#ffe066;font-weight:700}
+.pilot-result-card .pr-next{margin-top:5px;color:#9bb0c6;font-size:11px}
+@media (pointer:coarse){
+  .pilot-toasts{top:auto;bottom:84px;right:8px}
+}

@@ -157,10 +157,14 @@ try {
     if (pending) { cdpState.pending.delete(msg.id); pending.resolve(msg); }
   });
   await cdpCall('Runtime.enable', {});
-  await sleep(2200);
 
   const problems = [];
-  const hooks = await ev(`typeof window.flyDebugNpcRace === 'function' && typeof window.flyDebugNpcRaceForce === 'function'`);
+  /* В preflight Chrome может грузить module-init дольше 2.2 с — ждём хуки. */
+  let hooks = false;
+  for (let i = 0; i < 100 && !hooks; i++) {
+    await sleep(200);
+    hooks = await ev(`typeof window.flyDebugNpcRace === 'function' && typeof window.flyDebugNpcRaceForce === 'function'`).catch(() => false);
+  }
   if (!hooks) throw new Error('отладочные хуки гонки NPC не найдены');
 
   /* --- 1. UTT-5, 1 эксперт: выбор в списке трасс, отсчёт, старт, финиш --- */

@@ -182,10 +182,15 @@ try {
     }
   });
   await cdpCall('Runtime.enable', {});
-  await sleep(2200);
 
   const problems = [];
-  const hasHook = await ev(`typeof window.flyDebugNpc === 'function' && typeof window.flyLoadLevel === 'function'`);
+  /* Ждём загрузку module-init (в preflight Chrome может стартовать медленнее
+     фиксированных 2.2 с), а не полагаемся на один sleep. */
+  let hasHook = false;
+  for (let i = 0; i < 100 && !hasHook; i++) {
+    await sleep(200);
+    hasHook = await ev(`typeof window.flyDebugNpc === 'function' && typeof window.flyLoadLevel === 'function'`).catch(() => false);
+  }
   if (!hasHook) throw new Error('отладочные хуки не найдены (нужен ?debug)');
 
   /* --- 1. Город, 3 соперника, эксперт: UI, движение, пауза --- */

@@ -29,6 +29,7 @@ jobs:
           node --check public/replay-api.js
           node --check public/race-line.js
           node --check public/npc-pilots.js
+          node --check public/npc-race.js
           node --check relay/server.js
           node --check relay/supervisor.js
           node --check relay/results.js
@@ -49,7 +50,9 @@ jobs:
           node --check tools/test-browser-studio.mjs
           node --check tools/test-race-line.mjs
           node --check tools/test-npc-pilots.mjs
+          node --check tools/test-npc-race.mjs
           node --check tools/test-browser-npc.mjs
+          node --check tools/test-browser-npc-race.mjs
           node --check tools/test-browser-raceline.mjs
           node --check tools/test-browser-dyn-colliders.mjs
 
@@ -62,6 +65,7 @@ jobs:
           node tools/test-client-logic.mjs
           node tools/test-race-line.mjs
           node tools/test-npc-pilots.mjs
+          node tools/test-npc-race.mjs
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -108,6 +112,9 @@ jobs:
 
       - name: Browser NPC free flight (maps, count, difficulty, pause)
         run: node tools/test-browser-npc.mjs
+
+      - name: Browser NPC solo races (race list, errors, all 15 tracks)
+        run: node tools/test-browser-npc-race.mjs
 
       - name: Browser race line (all 15 race tracks)
         run: node tools/test-browser-raceline.mjs

@@ -75,6 +75,22 @@
   #raceBoard .rr.me{color:#ffe066;font-weight:700}
   #raceBoard .rr.me .tm{color:#ffe066}
   #raceBoard .rr.done .tm{color:#39d353}
+  #raceBoard .rr.err .tm{color:#ffb03a}
+  /* Итог одиночной гонки с NPC в окне финиша. */
+  .npc-place{margin:2px 0 6px;font-size:16px;font-weight:800;color:#9fd0ff}
+  .npc-place.gold{color:#ffe066}
+  .npc-result{display:grid;gap:3px;margin:6px 0 10px;padding:8px 10px;
+    background:rgba(159,208,255,.07);border:1px solid rgba(159,208,255,.18);border-radius:10px;
+    font-size:12px;line-height:1.45;text-align:left;max-height:190px;overflow:auto}
+  .npc-result .nr{display:flex;justify-content:space-between;gap:14px;font-variant-numeric:tabular-nums}
+  .npc-result .nr span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .npc-result .nr b{font-weight:600;color:#9bb0c6;white-space:nowrap}
+  .npc-result .nr.me{color:#ffe066;font-weight:700}
+  .npc-result .nr.me b{color:#ffe066}
+  @media (max-width:560px){
+    #raceBoard{top:86px;min-width:180px;max-width:86vw;font-size:11px;line-height:1.45;padding:7px 10px}
+    .npc-result{max-height:150px;font-size:11px}
+  }
   #countdown{position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;
     pointer-events:none;color:#fff;font-weight:800;letter-spacing:2px;
     font-size:min(20vw,150px);text-shadow:0 3px 24px rgba(0,0,0,.8)}

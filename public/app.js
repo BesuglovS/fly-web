@@ -14,6 +14,11 @@ import {
   createNpcPilot, stepNpcPilots,
 } from './npc-pilots.js';
 import {
+  buildNpcRaceRoute, gatePositionsOnRoute, createNpcRacePilot,
+  planNpcRaceMistakes, stepNpcRacePilots, buildNpcRaceStandings,
+  npcRacePlayerPlace,
+} from './npc-race.js';
+import {
   createStudioState, studioReset, studioSetEnabled, studioManualView,
   studioManualShot, studioArmBit,
   studioClearOverride, studioStep, studioFocusIds, studioReasonLabel,
@@ -2254,16 +2259,52 @@ function renderStart1(){
   renderAuth();
   makeCollapsible(startScreenEl);
 }
+/* Общие контролы NPC для «Свободного полёта» и «Гонок на время». */
+function npcControlsHtml(){
+  const prefs = normalizeNpcSettings(npcPrefs);
+  const countOpts = Array.from({length: NPC_MAX + 1}, (_, n) =>
+    `<option value="${n}" ${n === prefs.count ? 'selected' : ''}>${n === 0 ? 'Без соперников' : n}</option>`).join('');
+  const diffOpts = NPC_DIFFICULTIES.map(d =>
+    `<option value="${d.id}" ${d.id === prefs.difficulty ? 'selected' : ''}>${d.name}</option>`).join('');
+  return `
+    <div class="st-npc-row">
+      <label class="st-npc-field">Количество
+        <select id="stNpcCount">${countOpts}</select>
+      </label>
+      <label class="st-npc-field">Сложность
+        <select id="stNpcDiff" ${prefs.count === 0 ? 'disabled' : ''}>${diffOpts}</select>
+      </label>
+    </div>
+    <p class="st-npc-hint" id="stNpcHint"></p>`;
+}
+function wireNpcControls(emptyText){
+  const countEl = document.getElementById('stNpcCount');
+  const diffEl = document.getElementById('stNpcDiff');
+  const hintEl = document.getElementById('stNpcHint');
+  if(!countEl || !diffEl || !hintEl) return;
+  const updateHint = ()=>{
+    const cur = normalizeNpcSettings(npcPrefs);
+    const prof = npcDifficulty(cur.difficulty);
+    hintEl.textContent = cur.count > 0
+      ? `${npcSummaryLabel(cur)}. ${prof.hint}`
+      : (emptyText || 'Соперников нет.');
+    hintEl.classList.toggle('muted', cur.count === 0);
+  };
+  const applyNpcControls = ()=>{
+    npcPrefs = normalizeNpcSettings({ count: countEl.value, difficulty: diffEl.value });
+    saveNpcPrefs();
+    diffEl.disabled = npcPrefs.count === 0;
+    updateHint();
+  };
+  countEl.addEventListener('change', applyNpcControls);
+  diffEl.addEventListener('change', applyNpcControls);
+  updateHint();
+}
 function renderStart2(){
   if(stTarget === 'free'){
     const mapDesc = { meadow:'Деревья и поляна, мягкая сцена', city:'Кварталы домов, интересные силуэты', canyon:'Скальные пики и расщелины' };
-    const prefs = normalizeNpcSettings(npcPrefs);
     const activeMap = cfgMaps.some(o => o.id === cfg.map) ? cfg.map : 'meadow';
     let selectedMap = activeMap;
-    const countOpts = Array.from({length: NPC_MAX + 1}, (_, n) =>
-      `<option value="${n}" ${n === prefs.count ? 'selected' : ''}>${n === 0 ? 'Без соперников' : n}</option>`).join('');
-    const diffOpts = NPC_DIFFICULTIES.map(d =>
-      `<option value="${d.id}" ${d.id === prefs.difficulty ? 'selected' : ''}>${d.name}</option>`).join('');
     stCardEl.innerHTML = `
       <p class="st-title">Свободный полёт</p>
       <p class="st-sub">Шаг 2 из 2 — карта, соперники и сложность</p>
@@ -2274,39 +2315,12 @@ function renderStart2(){
             <b>${o.name}</b><small>${mapDesc[o.id]||''}</small></button>`).join('')}
       </div>
       <p class="st-h3">Соперники</p>
-      <div class="st-npc-row">
-        <label class="st-npc-field">Количество
-          <select id="stNpcCount">${countOpts}</select>
-        </label>
-        <label class="st-npc-field">Сложность
-          <select id="stNpcDiff" ${prefs.count === 0 ? 'disabled' : ''}>${diffOpts}</select>
-        </label>
-      </div>
-      <p class="st-npc-hint" id="stNpcHint"></p>
+      ${npcControlsHtml()}
       <div class="st-foot">
         <button type="button" class="st-back" id="stBack">← Назад</button>
         <button type="button" class="st-go" id="stFreeGo">Взлететь</button>
       </div>`;
-    const countEl = document.getElementById('stNpcCount');
-    const diffEl = document.getElementById('stNpcDiff');
-    const hintEl = document.getElementById('stNpcHint');
-    const updateHint = ()=>{
-      const cur = normalizeNpcSettings(npcPrefs);
-      const prof = npcDifficulty(cur.difficulty);
-      hintEl.textContent = cur.count > 0
-        ? `${npcSummaryLabel(cur)}. ${prof.hint}`
-        : 'Соперников нет — свободный полёт без NPC.';
-      hintEl.classList.toggle('muted', cur.count === 0);
-    };
-    const applyNpcControls = ()=>{
-      npcPrefs = normalizeNpcSettings({ count: countEl.value, difficulty: diffEl.value });
-      saveNpcPrefs();
-      diffEl.disabled = npcPrefs.count === 0;
-      updateHint();
-    };
-    countEl.addEventListener('change', applyNpcControls);
-    diffEl.addEventListener('change', applyNpcControls);
-    updateHint();
+    wireNpcControls('Соперников нет — свободный полёт без NPC.');
     stCardEl.querySelectorAll('button[data-map]').forEach(btn=>{
       btn.addEventListener('click', ()=>{
         selectedMap = btn.dataset.map;
@@ -2326,7 +2340,10 @@ function renderStart2(){
   } else if(stTarget === 'races'){
     stCardEl.innerHTML = `
       <p class="st-title">Гонки на время</p>
-      <p class="st-sub">Шаг 2 из 2 — выберите трассу</p>
+      <p class="st-sub">Шаг 2 из 2 — соперники и трасса</p>
+      <p class="st-h3">Соперники</p>
+      ${npcControlsHtml()}
+      <p class="st-h3">Трасса</p>
       <div class="st-levels">
         ${LEVELS.map((lv,i)=>({lv,i})).filter(o=>o.lv.race).map(({lv,i})=>
           `<button type="button" data-id="${lv.id}">🏁 ${levelProgress[lv.id] && levelProgress[lv.id].done ? '✓ ' : ''}${lv.name}<small>${lv.brief}${levelProgressLabel(lv)}</small></button>`).join('')}
@@ -2334,6 +2351,7 @@ function renderStart2(){
       <div class="st-foot">
         <button type="button" class="st-back" id="stBack">← Назад</button>
       </div>`;
+    wireNpcControls('Соперников нет — гонка без NPC.');
     stCardEl.querySelectorAll('button[data-id]').forEach(btn=>{
       btn.addEventListener('click', ()=>{
         hideStart();
@@ -11921,6 +11939,7 @@ let levelSpec = null;        // замороженная спека текуще
 let levelGates = [];         // рантайм-копии ворот: done/timer/mat/visual
 let levelState = null;
 let npcState = null;        // NPC свободного полёта (только одиночный режим)
+let npcRaceState = null;    // NPC одиночной гонки на время
 let paused = false;
 let pauseOverlay = false;   // открыто окно паузы (Esc)
 let modalPause = false;     // полёт остановлен на время открытой модалки
@@ -11945,6 +11964,7 @@ function disposeTree(node){
 function clearLevelRoot(){
   levelDyn = null;
   npcState = null;     /* визуалы NPC лежат в levelRoot и освобождаются ниже */
+  npcRaceState = null; /* гоночные NPC и их искры тоже живут в levelRoot */
   for(let i=levelRoot.children.length-1;i>=0;i--){
     const c = levelRoot.children[i];
     disposeTree(c);
@@ -17975,6 +17995,9 @@ function maybeReportLevelValidation(){
     model: cfg.model | 0, motor: cfg.motor | 0, prop: cfg.prop | 0, battery: cfg.battery | 0,
   });
   window.flyDebugNpc = npcDebugInfo;
+  window.flyDebugNpcRace = npcRaceDebugInfo;
+  window.flyDebugNpcRaceForce = npcRaceDebugForce;
+  window.flyDebugCompleteLevel = () => completeLevel();
   window.flyDebugRaceLine = () => {
     const lv = LEVELS[currentLevelIndex];
     const line = raceLineFor(lv);
@@ -18498,6 +18521,406 @@ function npcDebugInfo(){
 }
 
 /* ============================================================
+   NPC ОДИНОЧНЫХ ГОНОК НА ВРЕМЯ
+   Летят по идеальной линии трассы, проходят ворота по порядку,
+   ошибаются (промах/рамка) и возвращаются, финишируют и уходят с трассы.
+   Контакта с игроком нет; рекорды и звёзды считаются только по игроку.
+   ============================================================ */
+const _npcDynP = new THREE.Vector3();
+const _npcDynQ = new THREE.Quaternion();
+const _npcDynOff = new THREE.Vector3();
+
+/* Статическая безопасность гоночного NPC: линия трассы проверена с запасом
+   0.7 м, поэтому здесь 0.68; пол — рельеф + 0.55 (посадка UTT на 0.6 м). */
+function npcRaceStaticSafe(x, y, z){
+  if(!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+  const gy = terrainFn ? terrainFn(x, z) : 0;
+  if(y < gy + 0.55 || y > 170) return false;
+  const lim = WORLD_LIMIT - 6;
+  if(Math.abs(x) > lim || Math.abs(z) > lim) return false;
+  const margin = 0.68;
+  const blockedBy = (o)=>{
+    if(!o || !o.pos || !o.size) return false;
+    const w = o.size[0], h = o.size[1], d = o.size[2];
+    const yaw = o.yaw || 0, cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const dx = x - o.pos[0], dy = y - o.pos[1], dz = z - o.pos[2];
+    const lx = dx*cy - dz*sy, lz = dx*sy + dz*cy;
+    return Math.abs(lx) < w*.5 + margin && Math.abs(dy) < h*.5 + margin && Math.abs(lz) < d*.5 + margin;
+  };
+  const lv = levelSpec || LEVELS[currentLevelIndex];
+  if(lv && lv.obstacles){
+    for(const o of lv.obstacles) if(blockedBy(o)) return false;
+  }
+  for(const o of trackSolids) if(blockedBy(o)) return false;
+  for(const o of stadiumSolids) if(blockedBy(o)) return false;
+  return true;
+}
+
+/* Безопасность с учётом подвижных помех: NPC притормаживает/смещается перед
+   ними и не пролетает сквозь. Цилиндры (брёвна) считаем как в resolveCollisions,
+   коробки — консервативной сферой по габариту. */
+function npcRacePointSafe(x, y, z){
+  if(!npcRaceStaticSafe(x, y, z)) return false;
+  if(levelDyn && levelDyn.solids){
+    for(const s of levelDyn.solids){
+      if(!s || !s.obj) continue;
+      s.obj.updateWorldMatrix(true, false);
+      s.obj.getWorldPosition(_npcDynP);
+      if(s.offset){
+        s.obj.getWorldQuaternion(_npcDynQ);
+        _npcDynOff.set(s.offset[0] || 0, s.offset[1] || 0, s.offset[2] || 0).applyQuaternion(_npcDynQ);
+        _npcDynP.add(_npcDynOff);
+      }
+      const dx = x - _npcDynP.x, dy = y - _npcDynP.y, dz = z - _npcDynP.z;
+      if(s.shape === 'cylinder'){
+        const yaw = s.yaw || 0, cy = Math.cos(yaw), sy = Math.sin(yaw);
+        const lx = dx*cy - dz*sy, lz = dx*sy + dz*cy;
+        const rad = Math.max(.2, Number(s.radius) || 1);
+        const half = Math.max(.2, Number(s.halfLen) || 2);
+        const qx = clamp(lx, -half, half);
+        const rr = Math.hypot(dy, lz);
+        const k = rr > rad ? rad / rr : 1;
+        const ex = lx - qx, ey = dy * (1 - k), ez = lz * (1 - k);
+        if(ex*ex + ey*ey + ez*ez < 0.65*0.65) return false;
+      } else {
+        const sz = s.size || [1, 1, 1];
+        const r = Math.hypot(sz[0], sz[1], sz[2]) * .5 + 0.6;
+        if(dx*dx + dy*dy + dz*dz < r*r) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/* Достаточно ли места для конкретной ошибки у ворот (без подвижных помех:
+   они проверяются в рантайме). Точка пересечения плоскости ворот, коридор
+   подлёта и полоса возврата не должны пересекать статические коллайдеры. */
+function npcRaceErrorFeasible(gate, desc){
+  if(!gate || gate.type !== 'ring' || !Array.isArray(gate.pos)) return false;
+  const r = Number(gate.r) || 3;
+  const off = desc.type === 'miss' ? r + 1.55 : r;
+  const yaw = gate.faceYaw || 0;
+  const nx = Math.sin(yaw), nz = Math.cos(yaw);
+  const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+  const lat = desc.axis === 'side' ? desc.side * off : 0;
+  const vert = desc.axis === 'up' ? off : 0.25;
+  const gx = gate.pos[0], gy = gate.pos[1], gz = gate.pos[2];
+  for(const along of [-3, -1.5, 0, 1.5, 3]){
+    if(!npcRaceStaticSafe(gx + rx*lat + nx*along, gy + vert, gz + rz*lat + nz*along)) return false;
+  }
+  /* Полоса возврата сбоку от линии на подходе и после ворот. */
+  const side = desc.axis === 'side' ? desc.side : 1;
+  for(const along of [-9, -5, 0, 3, 5]){
+    if(!npcRaceStaticSafe(gx + rx*(side*1.3) + nx*along, gy + 0.6, gz + rz*(side*1.3) + nz*along)) return false;
+  }
+  return true;
+}
+
+/* Маршрут гонки из идеальной линии: кольцевые трассы замкнуты, UTT — открыты
+   «старт → кольца → посадка», спортивные кривые сэмплируются в точки. */
+function buildNpcRaceRouteForLevel(lv){
+  const line = raceLineFor(lv);
+  if(!line) return null;
+  let pts = null;
+  let closed = line.closed !== false;
+  if(Array.isArray(line.points) && line.points.length >= 3){
+    pts = line.points;
+    closed = line.closed !== false;
+  } else if(line.curve && typeof line.curve.getSpacedPoints === 'function'){
+    const samples = line.curve.getSpacedPoints(900);
+    pts = samples.map(p=>[p.x, p.y, p.z]);
+    closed = line.closed !== false;
+  }
+  if(!pts) return null;
+  const route = buildNpcRaceRoute(pts, { closed });
+  if(!route) return null;
+  const gates = lv.gates || [];
+  const gateDists = gatePositionsOnRoute(route, gates);
+  if(gateDists.length !== gates.length) return null;
+  return { route, closed: route.closed !== false, gates, gateDists };
+}
+
+function npcRaceSummaryRows(){
+  if(!npcRaceState || !levelState) return [];
+  return buildNpcRaceStandings(npcRaceState.pilots, {
+    progress:levelState.progress,
+    totalGates:levelGates ? levelGates.length : 0,
+    finished:false,
+  });
+}
+
+function npcRacePlaceNow(){
+  const rows = npcRaceSummaryRows();
+  if(!rows.length) return null;
+  return { place:npcRacePlayerPlace(rows), total:rows.length };
+}
+
+function renderNpcRaceBoard(force){
+  if(!raceBoardEl) return;
+  if(!npcRaceState || npcRaceState.boardHidden || !npcRaceState.pilots || !npcRaceState.pilots.length){
+    if(!netRace.active){ raceBoardEl.classList.remove('show'); if(!npcRaceState || npcRaceState.boardHidden) raceBoardEl.innerHTML = ''; }
+    return;
+  }
+  const now = performance.now();
+  if(!force && now - npcRaceState.boardAt < 180) return;
+  npcRaceState.boardAt = now;
+  const rows = npcRaceSummaryRows();
+  if(!rows.length) return;
+  const place = npcRacePlayerPlace(rows);
+  const html = `<div class="ttl">ГОНКА · место ${place} из ${rows.length}</div>` +
+    rows.map(r=>{
+      const cls = 'rr' + (r.kind === 'player' ? ' me' : '') + (r.finished ? ' done' : '') +
+        (/^[⚠↩]/.test(r.status) ? ' err' : '');
+      return `<div class="${cls}"><span class="nm">${r.place}. ${r.kind === 'player' ? 'Вы' : escapeHtml(r.name)}</span><span class="tm">${escapeHtml(r.status)}</span></div>`;
+    }).join('');
+  if(html !== npcRaceState.boardHtml){
+    npcRaceState.boardHtml = html;
+    raceBoardEl.innerHTML = html;
+  }
+  raceBoardEl.classList.add('show');
+}
+
+function npcRaceResultForPlayer(t){
+  if(!npcRaceState || !npcRaceState.pilots || !npcRaceState.pilots.length) return null;
+  const totalGates = levelGates ? levelGates.length : 0;
+  const rows = buildNpcRaceStandings(npcRaceState.pilots, {
+    progress:totalGates,
+    totalGates,
+    finished:true,
+    finishTime:t,
+  });
+  const place = npcRacePlayerPlace(rows);
+  if(!place) return null;
+  /* На момент финиша игрока отставшие NPC ещё «в гонке». */
+  for(const r of rows) if(r.kind === 'npc' && !r.finished) r.status = 'в гонке';
+  return { place, total:rows.length, rows };
+}
+
+function npcRaceResultHtml(res){
+  if(!res) return '';
+  const cls = 'npc-place' + (res.place === 1 ? ' gold' : '');
+  const rows = res.rows.map(r=>{
+    const me = r.kind === 'player' ? ' me' : '';
+    return `<div class="nr${me}"><span>${r.place}. ${r.kind === 'player' ? 'Вы' : escapeHtml(r.name)}</span><b>${escapeHtml(r.status)}</b></div>`;
+  }).join('');
+  return `<p class="${cls}">🏆 ${res.place}-е место из ${res.total}</p><div class="npc-result">${rows}</div>`;
+}
+
+function npcSpawnSparks(x, y, z){
+  if(!npcRaceState) return;
+  const count = 9;
+  const pos = new Float32Array(count * 3);
+  const vel = [];
+  for(let i=0;i<count;i++){
+    pos[i*3] = x; pos[i*3+1] = y; pos[i*3+2] = z;
+    const a = Math.random() * Math.PI * 2, up = 1.5 + Math.random() * 4;
+    const sp = 1.5 + Math.random() * 3.5;
+    vel.push([Math.cos(a) * sp, up, Math.sin(a) * sp]);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    color:0xffd166, size:.18, transparent:true, opacity:1, depthWrite:false,
+    blending:THREE.AdditiveBlending, sizeAttenuation:true,
+  });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  levelRoot.add(points);
+  npcRaceState.fx.push({ points, geo, mat, vel, age:0, life:.42 });
+}
+
+function updateNpcRaceFx(dt){
+  if(!npcRaceState || !npcRaceState.fx.length) return;
+  for(let i=npcRaceState.fx.length-1;i>=0;i--){
+    const fx = npcRaceState.fx[i];
+    fx.age += dt;
+    const arr = fx.geo.attributes.position.array;
+    for(let j=0;j<fx.vel.length;j++){
+      const v = fx.vel[j];
+      arr[j*3] += v[0] * dt;
+      arr[j*3+1] += v[1] * dt;
+      arr[j*3+2] += v[2] * dt;
+      v[1] -= 9.5 * dt;
+    }
+    fx.geo.attributes.position.needsUpdate = true;
+    fx.mat.opacity = Math.max(0, 1 - fx.age / fx.life);
+    if(fx.age >= fx.life){
+      levelRoot.remove(fx.points);
+      fx.geo.dispose();
+      fx.mat.dispose();
+      npcRaceState.fx.splice(i, 1);
+    }
+  }
+}
+
+function renderNpcRace(dt, forceBoard){
+  if(!npcRaceState) return;
+  const spinDt = Math.min(.05, Math.max(0, Number(dt) || 0));
+  for(const pair of npcRaceState.pairs){
+    const p = pair.pilot, v = pair.visual;
+    v.root.position.set(p.pos.x, p.pos.y, p.pos.z);
+    v.root.rotation.y = p.yaw;
+    v.mesh.rotation.set(p.pitch, 0, p.roll);
+    for(const prop of v.props) prop.rotation.y += prop.userData.dir * (8 + p.speed * .9) * spinDt;
+  }
+  const boardDirty = npcRaceState.events.some(e=>e.type === 'gate' || e.type === 'finish');
+  drainNpcRaceEvents();
+  updateNpcRaceFx(spinDt || dt || 0);
+  renderNpcRaceBoard(!!forceBoard || boardDirty);
+}
+
+/* Собрать гоночных NPC для одиночной гонки (после buildLevelScene). */
+function buildNpcRaceRivals(lv){
+  npcRaceState = null;
+  if(raceBoardEl && !netRace.active){ raceBoardEl.classList.remove('show'); raceBoardEl.innerHTML = ''; }
+  if(!lv || !lv.race || !Array.isArray(lv.gates) || !lv.gates.length || REPLAY_MODE) return;
+  if(netRoom.info || netRoom.active || netRoom.compBlocked || netRace.active || netSpectator) return;
+  if(COMP_ADMIN_PAGE || NET_AUTO_COMP) return;
+  const prefs = normalizeNpcSettings(npcPrefs);
+  if(prefs.count <= 0) return;
+  if(!lv.gates.some(g=>g.type === 'ring')) return;
+  const built = buildNpcRaceRouteForLevel(lv);
+  if(!built) return;
+
+  const group = new THREE.Group();
+  group.name = 'npc-race-rivals';
+  levelRoot.add(group);
+  const pairs = [];
+  const pilots = [];
+  for(let i=0;i<prefs.count;i++){
+    const row = Math.floor(i / 2), col = i % 2;
+    const seed = hashSeed('fly-race:' + lv.id + ':' + i);
+    const pilot = createNpcRacePilot({
+      index:i,
+      difficulty:prefs.difficulty,
+      route:built.route,
+      closed:built.closed,
+      gates:built.gates,
+      gateDists:built.gateDists,
+      gridBack:2.4 * (row + 1),
+      gridLane:(col ? 1 : -1) * 1.7,
+      seed,
+    });
+    if(!pilot) continue;
+    planNpcRaceMistakes(pilot, hashSeed('fly-race-errors:' + lv.id + ':' + i), (gi, desc)=>{
+      return npcRaceErrorFeasible(built.gates[gi], desc);
+    });
+    const visual = makeNpcVisual(pilot);
+    group.add(visual.root);
+    pairs.push({ pilot, visual });
+    pilots.push(pilot);
+  }
+  if(!pairs.length){
+    levelRoot.remove(group);
+    disposeTree(group);
+    return;
+  }
+  npcRaceState = {
+    lvId:lv.id, map:cfg.map, count:pairs.length, difficulty:prefs.difficulty,
+    route:built.route, closed:built.closed, gateDists:built.gateDists,
+    pilots, pairs, group, fx:[], events:[],
+    boardAt:0, boardHtml:'', boardHidden:false,
+  };
+  renderNpcRace(0, true);
+}
+
+/* Шаг гонки NPC (вызывается в фиксированном шаге физики после «СТАРТ!»). */
+function updateNpcRace(dt){
+  if(!npcRaceState || !levelState || levelState.done) return;
+  const events = stepNpcRacePilots(npcRaceState.pilots, dt, {
+    elapsed:raceElapsedTime(),
+    safe:npcRacePointSafe,
+  });
+  if(events.length){
+    for(const e of events) npcRaceState.events.push(e);
+    if(npcRaceState.events.length > 80) npcRaceState.events.splice(0, npcRaceState.events.length - 80);
+  }
+}
+
+/* Разбор накопленных событий (искры удара) — раз в кадр перед отрисовкой. */
+function drainNpcRaceEvents(){
+  if(!npcRaceState || !npcRaceState.events.length) return;
+  for(const e of npcRaceState.events){
+    if(e.type === 'frame') npcSpawnSparks(e.x, e.y, e.z);
+  }
+  npcRaceState.events.length = 0;
+}
+
+function npcRaceDebugInfo(){
+  const info = {
+    active:!!npcRaceState, count:npcRaceState ? npcRaceState.count : 0,
+    lvId:npcRaceState ? npcRaceState.lvId : null,
+    difficulty:npcRaceState ? npcRaceState.difficulty : null,
+    closed:npcRaceState ? npcRaceState.closed : null,
+    routeLength:npcRaceState ? Number(npcRaceState.route.length.toFixed(2)) : 0,
+    routePoints:npcRaceState ? npcRaceState.route.points.length : 0,
+    routeSafe:true, gateDists:npcRaceState ? npcRaceState.gateDists.map(d=>+Number(d).toFixed(2)) : [],
+    boardShown:!!(raceBoardEl && raceBoardEl.classList.contains('show')),
+    boardText:raceBoardEl ? raceBoardEl.textContent : '',
+    place:null, total:0, pilots:[], routeSamplesSafe:true,
+  };
+  if(!npcRaceState) return info;
+  /* Безопасность линии: проверяем точки маршрута статически (без помех). */
+  for(const pt of npcRaceState.route.points){
+    if(!npcRaceStaticSafe(pt[0], pt[1], pt[2])){ info.routeSafe = false; break; }
+  }
+  const rows = npcRaceSummaryRows();
+  info.place = npcRacePlayerPlace(rows);
+  info.total = rows.length;
+  info.pilots = npcRaceState.pilots.map(p=>({
+    name:p.name, mode:p.mode, gateIndex:p.gateIndex, gates:p.gates.length,
+    x:+p.pos.x.toFixed(3), y:+p.pos.y.toFixed(3), z:+p.pos.z.toFixed(3),
+    speed:+p.speed.toFixed(3), travel:+p.travel.toFixed(2), s:+p.s.toFixed(2),
+    yaw:+p.yaw.toFixed(4), pitch:+p.pitch.toFixed(4), roll:+p.roll.toFixed(4),
+    finishTime:p.finishTime != null ? +p.finishTime.toFixed(3) : null,
+    hitCount:p.hitCount, missCount:p.missCount, recoveryCount:p.recoveryCount,
+    planned:[...p.plannedErrors.values()].map(e=>({ gateIndex:e.gateIndex, type:e.type, axis:e.axis, side:e.side })),
+    plannedCount:p.plannedErrors.size,
+    errorsDone:p.errorsPlan.filter(e=>!p.plannedErrors.has(e.gateIndex)).length,
+    recover:p.recover ? { gateIndex:p.recover.gateIndex, type:p.recover.type, phase:p.recover.phase } : null,
+    errorApproach:p.errorCurrent ? { gateIndex:p.errorCurrent.gateIndex, type:p.errorCurrent.type } : null,
+    safe:npcRacePointSafe(p.pos.x, p.pos.y, p.pos.z),
+    impactSeq:p.impactSeq, lastImpact:p.lastImpact,
+  }));
+  return info;
+}
+
+/* Отладка: принудительно запланировать ошибку ближайшему (или указанному)
+   борту на ближайших/указанных кольцевых воротах. */
+function npcRaceDebugForce(pilotIndex, type, gateIndex){
+  if(!npcRaceState) return { ok:false, error:'NPC гонки не активны' };
+  const p = npcRaceState.pilots[pilotIndex | 0];
+  if(!p) return { ok:false, error:'нет борта' };
+  const typ = type === 'frame' ? 'frame' : 'miss';
+  const tryGate = (gi)=>{
+    const gate = p.gates[gi];
+    if(!gate || gate.type !== 'ring') return null;
+    const variants = [
+      { gateIndex:gi, type:typ, axis:'side', side:1 },
+      { gateIndex:gi, type:typ, axis:'side', side:-1 },
+      { gateIndex:gi, type:typ, axis:'up', side:1 },
+    ];
+    for(const desc of variants){
+      if(!npcRaceErrorFeasible(gate, desc)) continue;
+      p.plannedErrors.set(gi, desc);
+      if(p.errorCurrent && p.errorCurrent.gateIndex === gi) p.errorCurrent = null;
+      return { ok:true, gateIndex:gi, descriptor:desc };
+    }
+    return null;
+  };
+  if(Number.isInteger(gateIndex) && gateIndex >= 0){
+    if(gateIndex < p.gateIndex) return { ok:false, error:'ворота уже пройдены' };
+    const r = tryGate(gateIndex);
+    return r || { ok:false, error:'нет места для ошибки у ворот' };
+  }
+  for(let gi=p.gateIndex; gi<p.gates.length; gi++){
+    const r = tryGate(gi);
+    if(r) return r;
+  }
+  return { ok:false, error:'нет подходящих ворот впереди' };
+}
+
+/* ============================================================
    СТАДИОН — арена для всех гоночных трасс на время.
    Тёмное поле с разметкой и логотипом, борта, LED-борта,
    ступенчатые трибуны с козырьком, мачты прожекторов и табло
@@ -18974,6 +19397,7 @@ function loadLevel(sel){
   syncLevelHash(lv);
   camera.position.set(lv.start.x, lv.start.y+3.4, lv.start.z-9);
   buildNpcRivals(lv);
+  buildNpcRaceRivals(lv);
   hideOverlay();
   updateLevelMenu();
   updateGateHighlight(0);
@@ -19327,9 +19751,16 @@ function completeLevel(){
   const stars = t < s3 ? 3 : t < s2 ? 2 : 1;
   noteLevelResult(lv, stars, t);
   const isLast = currentLevelIndex === LEVELS.length-1;
+  const npcRes = lv.race ? npcRaceResultForPlayer(t) : null;
+  if(npcRes && npcRaceState) npcRaceState.boardHidden = true;
+  if(npcRes && raceBoardEl) raceBoardEl.classList.remove('show');
+  const title = npcRes
+    ? (npcRes.place === 1 ? 'Победа в гонке!' : 'Гонка завершена!')
+    : 'Уровень пройден!';
   showOverlay(`
     <div class="card">
-      <h2>Уровень пройден!</h2>
+      <h2>${title}</h2>
+      ${npcRaceResultHtml(npcRes)}
       <div class="stars">${'★'.repeat(stars)}${'☆'.repeat(3-stars)}</div>
       <p><b>${lv.name}</b><br>Время: ${t.toFixed(1)} с</p>
       ${lv.raceId ? '<p class="solo-note" id="soloRecordNote">Отправляем результат на доску рекордов…</p>' : ''}
@@ -19344,6 +19775,8 @@ function failLevel(reason){
   levelState.done = true;
   guideArrow.visible = false;
   if(netRace.active){ netRace.selfFailed = true; netRaceSendState(true); if(netIsComp()){ compLocalFinish(true); return; } if(netIsTournament()){ tournamentLocalFinish(true); return; } showRaceResult(); return; }
+  if(npcRaceState) npcRaceState.boardHidden = true;
+  if(raceBoardEl) raceBoardEl.classList.remove('show');
   showOverlay(`
     <div class="card">
       <h2>Не получилось</h2>
@@ -19426,6 +19859,10 @@ function updateLevelBar(force){
   }
   if(lv.free && npcState && npcState.count > 0){
     obj += ' · ' + npcSummaryLabel({ count:npcState.count, difficulty:npcState.difficulty });
+  }
+  if(lv.race && npcRaceState && npcRaceState.pilots.length && !levelState.done){
+    const pl = npcRacePlaceNow();
+    if(pl) obj += ` · Место: ${pl.place} / ${pl.total}`;
   }
   lvObjEl.textContent  = obj;
   lvObjEl.classList.toggle('ok', !!levelState.aligned);
@@ -19555,6 +19992,7 @@ function animate(){
       updatePhysics(FIXED_STEP);
       updateLevel(FIXED_STEP);
       updateNpcRivals(FIXED_STEP);
+      updateNpcRace(FIXED_STEP);
       physAcc -= FIXED_STEP;
       steps++;
       /* Уровень завершён посреди подшагов — остаток не домалываем. */
@@ -19562,6 +20000,7 @@ function animate(){
     }
     /* NPC — в меши раз в кадр; пауза и оверлеи их не двигают. */
     renderNpcRivals(dt);
+    renderNpcRace(dt, false);
     /* Камера/наклон — раз в кадр по реальному dt (не по подшагам). */
     updateCamTilt(dt);
     updateCamera(dt);

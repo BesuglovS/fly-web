@@ -106,11 +106,12 @@ function mulberry32(seed) {
 }
 
 /**
- * Готовит замкнутый маршрут по точкам [x,y,z]: убирает повторы, считает
- * длины сегментов и накопленную длину для быстрого поиска.
+ * Готовит маршрут по точкам [x,y,z] (замкнутый по умолчанию, opts.closed=false —
+ * открытый): убирает повторы, считает длины сегментов и накопленную длину.
  */
-export function normalizeNpcRoute(points) {
+export function normalizeNpcRoute(points, opts) {
   if (!Array.isArray(points)) return null;
+  const closed = !(opts && opts.closed === false);
   const pts = [];
   for (const p of points) {
     if (!finite3(p)) continue;
@@ -122,25 +123,28 @@ export function normalizeNpcRoute(points) {
     }
     pts.push(q);
   }
-  while (pts.length > 1) {
-    const a = pts[0], b = pts[pts.length - 1];
-    if (Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-3) pts.pop();
-    else break;
+  if (closed) {
+    while (pts.length > 1) {
+      const a = pts[0], b = pts[pts.length - 1];
+      if (Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-3) pts.pop();
+      else break;
+    }
   }
-  if (pts.length < 3) return null;
+  if (closed ? pts.length < 3 : pts.length < 2) return null;
   const n = pts.length;
-  const dist = new Array(n);
-  const cum = new Array(n + 1);
+  const segCount = closed ? n : n - 1;
+  const dist = new Array(segCount);
+  const cum = new Array(segCount + 1);
   cum[0] = 0;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < segCount; i++) {
     const a = pts[i], b = pts[(i + 1) % n];
     const d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     dist[i] = d;
     cum[i + 1] = cum[i] + d;
   }
-  const length = cum[n];
+  const length = cum[segCount];
   if (!(length > 1)) return null;
-  return { points: pts, dist, cum, length };
+  return { points: pts, dist, cum, length, closed, segCount };
 }
 
 /**
@@ -153,14 +157,35 @@ export function sampleNpcRoute(route, s, out) {
   const pts = route.points;
   const n = pts.length;
   const L = route.length;
-  let u = Number.isFinite(s) ? s % L : 0;
-  if (u < 0) u += L;
-  let lo = 0, hi = n;
+  const closed = route.closed !== false;
+  const segCount = route.segCount || (closed ? n : n - 1);
+  let u = Number.isFinite(s) ? s : 0;
+  if (closed) {
+    u %= L;
+    if (u < 0) u += L;
+  } else if (u < 0 || u > L) {
+    /* Открытый маршрут (UTT): за стартом/финишем продолжаем по горизонтали,
+       чтобы стартовая решётка и уход после финиша не телепортировались. */
+    const i0 = u < 0 ? 0 : segCount - 1;
+    const a = pts[i0], b = pts[i0 + 1];
+    const seg = route.dist[i0] || 1e-9;
+    const tx = (b[0] - a[0]) / seg, tz = (b[2] - a[2]) / seg;
+    const extra = u < 0 ? u : (u - L);
+    const base = u < 0 ? a : b;
+    target.x = base[0] + tx * extra;
+    /* За стартом/финишем держим высоту конца линии: иначе линейное
+       продолжение наклонного участка уводит стартовую решётку под землю. */
+    target.y = base[1];
+    target.z = base[2] + tz * extra;
+    target.tx = tx; target.ty = 0; target.tz = tz;
+    return target;
+  }
+  let lo = 0, hi = segCount;
   while (lo + 1 < hi) {
     const mid = (lo + hi) >> 1;
     if (route.cum[mid] <= u) lo = mid; else hi = mid;
   }
-  const i = Math.min(n - 1, Math.max(0, lo));
+  const i = Math.min(segCount - 1, Math.max(0, lo));
   const a = pts[i], b = pts[(i + 1) % n];
   const seg = route.dist[i] || 1e-9;
   const t = clamp((u - route.cum[i]) / seg, 0, 1);

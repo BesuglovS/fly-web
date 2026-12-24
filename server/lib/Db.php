@@ -59,7 +59,7 @@ class FlyDb
                        иначе оба делают ALTER TABLE, и второй падает с «duplicate
                        column name» (необработанный 500). Внутри immediateTxn второй
                        прочитает уже поднятую user_version и пропустит миграции. */
-                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 14) {
+                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 15) {
                         self::immediateTxn($pdo, static function (PDO $db): void {
                             self::migrate($db);
                         });

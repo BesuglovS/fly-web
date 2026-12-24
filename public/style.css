@@ -283,6 +283,22 @@
   .st-levels button small{color:#8fa6bd;font-size:10.5px;display:block;margin-top:1px}
   .st-levels button:hover{background:rgba(159,208,255,.16);border-color:rgba(159,208,255,.35)}
   .st-levels button.active{background:rgba(57,211,83,.14);color:#c9ffd6;border-color:rgba(57,211,83,.4)}
+  /* Свободный полёт: карта, количество соперников и сложность. */
+  .st-maps{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .st-map-btn{display:block;text-align:left;background:rgba(159,208,255,.06);border:1px solid transparent;
+    color:#dbe8f7;font-size:13px;padding:9px 11px;border-radius:10px;cursor:pointer;line-height:1.3}
+  .st-map-btn b{display:block;font-size:14px;color:#eaf6ff}
+  .st-map-btn small{display:block;color:#8fa6bd;font-size:10.5px;margin-top:2px}
+  .st-map-btn:hover{background:rgba(159,208,255,.16);border-color:rgba(159,208,255,.35)}
+  .st-map-btn.active{background:rgba(57,211,83,.14);color:#c9ffd6;border-color:rgba(57,211,83,.45)}
+  .st-map-btn.active b{color:#c9ffd6}
+  .st-npc-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .st-npc-field{display:flex;flex-direction:column;gap:5px;font-size:12px;color:#a9bdd4}
+  .st-npc-field select{width:100%;background:rgba(159,208,255,.08);border:1px solid rgba(159,208,255,.35);
+    color:#eaf6ff;border-radius:9px;padding:8px 10px;font-size:13px;cursor:pointer}
+  .st-npc-field select:disabled{opacity:.45;cursor:not-allowed}
+  .st-npc-hint{margin:9px 0 0;color:#a9bdd4;font-size:12px;line-height:1.45;min-height:2.9em}
+  .st-npc-hint.muted{color:#8fa6bd}
   .st-back{margin-top:14px;background:transparent;border:1px solid rgba(159,208,255,.4);
     color:#9fd0ff;border-radius:9px;padding:7px 13px;font-size:12px;cursor:pointer}
   .st-back:hover{background:rgba(159,208,255,.12)}
@@ -300,7 +316,7 @@
     #hud{top:104px}
   }
   @media (max-width:560px){
-    .st-models,.st-modes{grid-template-columns:1fr}
+    .st-models,.st-modes,.st-maps,.st-npc-row{grid-template-columns:1fr}
   }
 
   /* ---------- Сетевая игра ---------- */

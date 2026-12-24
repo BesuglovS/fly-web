@@ -9,6 +9,11 @@ import {
 import { replayApiMode, replayGetUrl } from './replay-api.js';
 import { buildRaceLine } from './race-line.js';
 import {
+  NPC_MAX, NPC_DIFFICULTIES, NPC_DEFAULT_SETTINGS, normalizeNpcSettings,
+  npcDifficulty, npcSummaryLabel, hashSeed, normalizeNpcRoute,
+  createNpcPilot, stepNpcPilots,
+} from './npc-pilots.js';
+import {
   createStudioState, studioReset, studioSetEnabled, studioManualView,
   studioManualShot, studioArmBit,
   studioClearOverride, studioStep, studioFocusIds, studioReasonLabel,
@@ -2068,6 +2073,18 @@ const cfgMaps = [
   { id:'city',   name:'Город' },
   { id:'canyon', name:'Каньон' },
 ];
+/* Настройки NPC свободного полёта (отдельно от сборки БПЛА). */
+const NPC_KEY = 'pioneer-web-fly-npc';
+function loadNpcPrefs(){
+  try{
+    const raw = localStorage.getItem(NPC_KEY);
+    return normalizeNpcSettings(raw ? JSON.parse(raw) : NPC_DEFAULT_SETTINGS);
+  }catch(_){ return normalizeNpcSettings(NPC_DEFAULT_SETTINGS); }
+}
+function saveNpcPrefs(){
+  try{ localStorage.setItem(NPC_KEY, JSON.stringify(npcPrefs)); }catch(_){}
+}
+let npcPrefs = loadNpcPrefs();
 
 function buildCfgModels(){
   cfgModelsEl.innerHTML = DRONE_MODELS.map((m,i)=>
@@ -2240,25 +2257,70 @@ function renderStart1(){
 function renderStart2(){
   if(stTarget === 'free'){
     const mapDesc = { meadow:'Деревья и поляна, мягкая сцена', city:'Кварталы домов, интересные силуэты', canyon:'Скальные пики и расщелины' };
+    const prefs = normalizeNpcSettings(npcPrefs);
+    const activeMap = cfgMaps.some(o => o.id === cfg.map) ? cfg.map : 'meadow';
+    let selectedMap = activeMap;
+    const countOpts = Array.from({length: NPC_MAX + 1}, (_, n) =>
+      `<option value="${n}" ${n === prefs.count ? 'selected' : ''}>${n === 0 ? 'Без соперников' : n}</option>`).join('');
+    const diffOpts = NPC_DIFFICULTIES.map(d =>
+      `<option value="${d.id}" ${d.id === prefs.difficulty ? 'selected' : ''}>${d.name}</option>`).join('');
     stCardEl.innerHTML = `
       <p class="st-title">Свободный полёт</p>
-      <p class="st-sub">Шаг 2 из 2 — выберите карту</p>
-      <div class="st-levels">
+      <p class="st-sub">Шаг 2 из 2 — карта, соперники и сложность</p>
+      <p class="st-h3">Карта</p>
+      <div class="st-maps">
         ${cfgMaps.map(o=>
-          `<button type="button" class="st-mode" data-map="${o.id}">${o.name}
-            <small>${mapDesc[o.id]||''}</small></button>`).join('')}
+          `<button type="button" class="st-map-btn ${o.id === activeMap ? 'active' : ''}" data-map="${o.id}">
+            <b>${o.name}</b><small>${mapDesc[o.id]||''}</small></button>`).join('')}
       </div>
+      <p class="st-h3">Соперники</p>
+      <div class="st-npc-row">
+        <label class="st-npc-field">Количество
+          <select id="stNpcCount">${countOpts}</select>
+        </label>
+        <label class="st-npc-field">Сложность
+          <select id="stNpcDiff" ${prefs.count === 0 ? 'disabled' : ''}>${diffOpts}</select>
+        </label>
+      </div>
+      <p class="st-npc-hint" id="stNpcHint"></p>
       <div class="st-foot">
         <button type="button" class="st-back" id="stBack">← Назад</button>
+        <button type="button" class="st-go" id="stFreeGo">Взлететь</button>
       </div>`;
+    const countEl = document.getElementById('stNpcCount');
+    const diffEl = document.getElementById('stNpcDiff');
+    const hintEl = document.getElementById('stNpcHint');
+    const updateHint = ()=>{
+      const cur = normalizeNpcSettings(npcPrefs);
+      const prof = npcDifficulty(cur.difficulty);
+      hintEl.textContent = cur.count > 0
+        ? `${npcSummaryLabel(cur)}. ${prof.hint}`
+        : 'Соперников нет — свободный полёт без NPC.';
+      hintEl.classList.toggle('muted', cur.count === 0);
+    };
+    const applyNpcControls = ()=>{
+      npcPrefs = normalizeNpcSettings({ count: countEl.value, difficulty: diffEl.value });
+      saveNpcPrefs();
+      diffEl.disabled = npcPrefs.count === 0;
+      updateHint();
+    };
+    countEl.addEventListener('change', applyNpcControls);
+    diffEl.addEventListener('change', applyNpcControls);
+    updateHint();
     stCardEl.querySelectorAll('button[data-map]').forEach(btn=>{
       btn.addEventListener('click', ()=>{
-        cfg.map = btn.dataset.map;
+        selectedMap = btn.dataset.map;
+        cfg.map = selectedMap;
         saveCfg();
-        const fi = LEVELS.findIndex(l => l.free);
-        hideStart();
-        loadLevel(fi >= 0 ? fi : LEVELS.length-1);
+        stCardEl.querySelectorAll('button[data-map]').forEach(b => b.classList.toggle('active', b === btn));
       });
+    });
+    document.getElementById('stFreeGo').addEventListener('click', ()=>{
+      cfg.map = selectedMap;
+      saveCfg();
+      const fi = LEVELS.findIndex(l => l.free);
+      hideStart();
+      loadLevel(fi >= 0 ? fi : LEVELS.length-1);
     });
     document.getElementById('stBack').addEventListener('click', ()=> showStart(1));
   } else if(stTarget === 'races'){
@@ -11858,6 +11920,7 @@ let currentLevelIndex = 0;
 let levelSpec = null;        // замороженная спека текущего уровня (только чтение)
 let levelGates = [];         // рантайм-копии ворот: done/timer/mat/visual
 let levelState = null;
+let npcState = null;        // NPC свободного полёта (только одиночный режим)
 let paused = false;
 let pauseOverlay = false;   // открыто окно паузы (Esc)
 let modalPause = false;     // полёт остановлен на время открытой модалки
@@ -11881,6 +11944,7 @@ function disposeTree(node){
 }
 function clearLevelRoot(){
   levelDyn = null;
+  npcState = null;     /* визуалы NPC лежат в levelRoot и освобождаются ниже */
   for(let i=levelRoot.children.length-1;i>=0;i--){
     const c = levelRoot.children[i];
     disposeTree(c);
@@ -17910,6 +17974,7 @@ function maybeReportLevelValidation(){
   window.flyDebugCfg = () => ({
     model: cfg.model | 0, motor: cfg.motor | 0, prop: cfg.prop | 0, battery: cfg.battery | 0,
   });
+  window.flyDebugNpc = npcDebugInfo;
   window.flyDebugRaceLine = () => {
     const lv = LEVELS[currentLevelIndex];
     const line = raceLineFor(lv);
@@ -18167,6 +18232,269 @@ function buildMapDecor(kind, gates){
       levelRoot.add(makeTree(x, z, 0.8+rnd()*1.4));
     }
   }
+}
+
+/* ============================================================
+   NPC СВОБОДНОГО ПОЛЁТА
+   Компания/соперники для одиночного «Свободного полёта»: замкнутые
+   маршруты над картой (проверены buildRaceLine по коллайдерам), плавные
+   манёвры, расхождение с игроком и между собой. Контакта нет — физика
+   игрока не меняется. В сети/гонках/повторе NPC не создаются.
+   ============================================================ */
+const NPC_FREE_ROUTE_SPECS = Object.freeze({
+  meadow: Object.freeze({
+    radii:[42, 72, 108], base:[11, 18, 26], wave:[2.2, 3.0, 4.0],
+    phase:[0.4, 1.8, 3.3],
+  }),
+  city: Object.freeze({
+    radii:[44, 76, 110], base:[20, 28, 38], wave:[2.2, 3.2, 4.2],
+    phase:[0.9, 2.3, 4.0],
+  }),
+  canyon: Object.freeze({
+    radii:[46, 80, 114], base:[27, 39, 52], wave:[3.0, 4.2, 5.4],
+    phase:[0.2, 1.7, 3.6],
+  }),
+});
+
+/* Верхняя точка коллайдеров рядом с (x,z): нужна, чтобы опорные точки
+   маршрута гарантированно проходили выше домов и скал. */
+function npcMaxTopNear(x, z, radius, solids){
+  let top = 0;
+  for(let i=0;i<solids.length;i++){
+    const o = solids[i];
+    if(!o || !o.pos || !o.size) continue;
+    const h = o.size[1];
+    const r = Math.hypot(o.size[0], o.size[2]) * .5 + radius;
+    const dx = x - o.pos[0], dz = z - o.pos[2];
+    if(dx*dx + dz*dz <= r*r) top = Math.max(top, o.pos[1] + h*.5);
+  }
+  return top;
+}
+
+/* Замкнутый маршрут-эшелон для карты: кольцо с плавной волной радиуса и
+   высоты, поднятое над местными препятствиями. Если после сглаживания
+   остались заблокированные точки — поднимаем эшелон и пробуем снова. */
+function buildNpcFreeRoute(mapId, variant, altitudeBonus){
+  const spec = NPC_FREE_ROUTE_SPECS[mapId] || NPC_FREE_ROUTE_SPECS.meadow;
+  const altBonus = Number.isFinite(altitudeBonus) ? Math.max(0, altitudeBonus) : 0;
+  const lv = levelSpec || LEVELS[currentLevelIndex];
+  const solids = (lv && Array.isArray(lv.obstacles) ? lv.obstacles : []).concat(trackSolids);
+  const bounds = {
+    minX:-WORLD_LIMIT + 28, maxX:WORLD_LIMIT - 28,
+    minZ:-WORLD_LIMIT + 28, maxZ:WORLD_LIMIT - 28,
+  };
+  const count = 20;
+  const R0 = spec.radii[variant] || spec.radii[0];
+  const baseY = spec.base[variant] || spec.base[0];
+  const waveY = spec.wave[variant] || spec.wave[0];
+  const phase0 = spec.phase[variant] || 0;
+  for(let attempt=0; attempt<6; attempt++){
+    const lift = attempt * 5;
+    const anchors = [];
+    for(let k=0;k<count;k++){
+      const th = (k / count) * Math.PI * 2 + phase0;
+      const r = R0 * (1 + .075*Math.sin(3*th + variant*1.3) + .035*Math.cos(2*th + .6));
+      const x = Math.cos(th) * r, z = Math.sin(th) * r;
+      const top = npcMaxTopNear(x, z, 13, solids);
+      const wv = waveY * Math.sin(2*th + .8 + variant*.9) + waveY*.35*Math.sin(3*th + 2.1);
+      const overTop = top > 0 ? top + 5.6 + Math.max(0, wv)*.45 : 0;
+      const y = Math.max(baseY + lift + wv, overTop, 7.5) + altBonus;
+      anchors.push({ type:'ring', pos:[x, y, z], r:3 });
+    }
+    const line = buildRaceLine({
+      gates:anchors,
+      terrain:null,
+      solids,
+      bounds,
+      minAlt:4.5,
+      groundClearance:3.0,
+      solidMargin:1.25,
+      maxDeviation:4.5,
+      passes:6,
+    });
+    if(!line || line.blocked !== 0 || !Array.isArray(line.points) || line.points.length < 8) continue;
+    const route = normalizeNpcRoute(line.points);
+    if(!route) continue;
+    route.mapId = mapId;
+    route.variant = variant;
+    route.attempts = attempt;
+    route.pointCount = route.points.length;
+    return route;
+  }
+  return null;
+}
+
+/* Точка свободна для NPC: над землёй, в границах мира, вне AABB/OBB
+   домов и скал (с запасом на габарит дрона и отклонение от линии). */
+function npcPointSafe(x, y, z){
+  if(!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+  if(y < 4.5 || y > 130) return false;
+  const lim = WORLD_LIMIT - 16;
+  if(Math.abs(x) > lim || Math.abs(z) > lim) return false;
+  if(terrainFn && y < terrainFn(x, z) + 3.2) return false;
+  const margin = 1.15;
+  const blockedBy = (o)=>{
+    if(!o || !o.pos || !o.size) return false;
+    const w = o.size[0], h = o.size[1], d = o.size[2];
+    const yaw = o.yaw || 0, cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const dx = x - o.pos[0], dy = y - o.pos[1], dz = z - o.pos[2];
+    const lx = dx*cy - dz*sy, lz = dx*sy + dz*cy;
+    return Math.abs(lx) < w*.5 + margin && Math.abs(dy) < h*.5 + margin && Math.abs(lz) < d*.5 + margin;
+  };
+  const lv = levelSpec || LEVELS[currentLevelIndex];
+  if(lv && lv.obstacles){
+    for(const o of lv.obstacles) if(blockedBy(o)) return false;
+  }
+  for(const o of trackSolids) if(blockedBy(o)) return false;
+  return true;
+}
+
+function makeNpcVisual(pilot){
+  const root = new THREE.Group();
+  const model = DRONE_MODELS[pilot.index % DRONE_MODELS.length];
+  const built = makeDroneMeshLow(model);
+  built.group.rotation.order = 'YXZ';
+  /* Цветной маячок, чтобы различать борта с дистанции. */
+  const beacon = new THREE.Mesh(
+    new THREE.SphereGeometry(.11, 8, 6),
+    new THREE.MeshBasicMaterial({ color:pilot.color })
+  );
+  beacon.position.set(0, .42 * model.scale, 0);
+  built.group.add(beacon);
+  root.add(built.group);
+  const label = makeNameLabel(pilot.name);
+  label.position.set(0, 1.5 + .22 * model.scale, 0);
+  root.add(label);
+  root.position.set(pilot.pos.x, pilot.pos.y, pilot.pos.z);
+  root.rotation.y = pilot.yaw;
+  built.group.rotation.set(pilot.pitch, 0, pilot.roll);
+  return { root, mesh:built.group, props:built.props, label };
+}
+
+/* Собрать NPC для текущего свободного полёта (после buildLevelScene). */
+function buildNpcRivals(lv){
+  npcState = null;
+  if(!lv || !lv.free || REPLAY_MODE) return;
+  if(netRoom.info || netRoom.active || netRoom.compBlocked || netRace.active || netSpectator) return;
+  if(COMP_ADMIN_PAGE || NET_AUTO_COMP) return;
+  const prefs = normalizeNpcSettings(npcPrefs);
+  if(prefs.count <= 0) return;
+  const mapId = NPC_FREE_ROUTE_SPECS[cfg.map] ? cfg.map : 'meadow';
+  const specs = NPC_FREE_ROUTE_SPECS[mapId];
+  const altBonus = npcDifficulty(prefs.difficulty).altitudeBonus || 0;
+  const routes = [];
+  for(let v=0; v<specs.radii.length; v++){
+    const route = buildNpcFreeRoute(mapId, v, altBonus);
+    if(route) routes.push({ index:v, route, length:route.length, points:route.pointCount, attempts:route.attempts });
+  }
+  if(!routes.length) return;
+
+  const group = new THREE.Group();
+  group.name = 'npc-rivals';
+  levelRoot.add(group);
+  const slots = routes.map(()=>0);
+  for(let i=0;i<prefs.count;i++) slots[i % routes.length]++;
+  const baseSeed = hashSeed('fly-npc:' + mapId);
+  const pairs = [];
+  const pilots = [];
+  let idx = 0;
+  for(let r=0; r<routes.length; r++){
+    const rr = routes[r];
+    for(let j=0; j<slots[r]; j++){
+      const phase = ((j + .15 + r*.11) / slots[r]) % 1;
+      const pilot = createNpcPilot({
+        index:idx,
+        difficulty:prefs.difficulty,
+        route:rr.route,
+        routeIndex:r,
+        phase,
+        seed:(baseSeed + idx*7919 + r*104729) >>> 0,
+      });
+      if(!pilot) continue;
+      const visual = makeNpcVisual(pilot);
+      group.add(visual.root);
+      pairs.push({ pilot, visual });
+      pilots.push(pilot);
+      idx++;
+    }
+  }
+  if(!pairs.length){
+    levelRoot.remove(group);
+    disposeTree(group);
+    return;
+  }
+  npcState = { mapId, difficulty:prefs.difficulty, count:pairs.length, routes, pairs, pilots, group };
+  renderNpcRivals(0);
+}
+
+/* Шаг симуляции NPC (вызывается из фиксированного шага физики). */
+function updateNpcRivals(dt){
+  if(!npcState) return;
+  stepNpcPilots(npcState.pilots, dt, {
+    player:{
+      x:state.pos.x, y:state.pos.y, z:state.pos.z,
+      vx:state.vel.x, vy:state.vel.y, vz:state.vel.z,
+    },
+    safe:npcPointSafe,
+  });
+}
+
+/* Перенос состояния NPC в меши (раз в кадр). */
+function renderNpcRivals(dt){
+  if(!npcState) return;
+  const spinDt = Math.min(.05, Math.max(0, Number(dt) || 0));
+  for(const pair of npcState.pairs){
+    const p = pair.pilot, v = pair.visual;
+    v.root.position.set(p.pos.x, p.pos.y, p.pos.z);
+    v.root.rotation.y = p.yaw;
+    v.mesh.rotation.set(p.pitch, 0, p.roll);
+    for(const prop of v.props) prop.rotation.y += prop.userData.dir * (8 + p.speed * .9) * spinDt;
+  }
+}
+
+function npcDebugInfo(){
+  const prefs = normalizeNpcSettings(npcPrefs);
+  const info = {
+    active: !!npcState,
+    map: npcState ? npcState.mapId : null,
+    count: npcState ? npcState.count : 0,
+    difficulty: npcState ? npcState.difficulty : prefs.difficulty,
+    prefCount: prefs.count,
+    prefDifficulty: prefs.difficulty,
+    label: npcState ? npcSummaryLabel({ count:npcState.count, difficulty:npcState.difficulty }) : npcSummaryLabel(prefs),
+    routes: [], pilots: [], safe: true, minPairDist: null, minPlayerDist: null,
+  };
+  if(!npcState) return info;
+  info.routes = npcState.routes.map(r=>({
+    index:r.index, length:Number(r.length.toFixed(2)), points:r.points, attempts:r.attempts,
+    safe:r.route.points.every(p=>npcPointSafe(p[0], p[1], p[2])),
+  }));
+  info.safe = info.routes.every(r=>r.safe);
+  let minPair = Infinity, minPlayer = Infinity;
+  for(const pair of npcState.pairs){
+    const p = pair.pilot;
+    const safe = npcPointSafe(p.pos.x, p.pos.y, p.pos.z);
+    if(!safe) info.safe = false;
+    const dPlayer = Math.hypot(p.pos.x - state.pos.x, p.pos.y - state.pos.y, p.pos.z - state.pos.z);
+    minPlayer = Math.min(minPlayer, dPlayer);
+    info.pilots.push({
+      name:p.name, route:p.routeIndex,
+      x:+p.pos.x.toFixed(3), y:+p.pos.y.toFixed(3), z:+p.pos.z.toFixed(3),
+      speed:+p.speed.toFixed(3), yaw:+p.yaw.toFixed(4), pitch:+p.pitch.toFixed(4), roll:+p.roll.toFixed(4),
+      lateral:+p.lateral.toFixed(3), vertical:+p.vertical.toFixed(3), distPlayer:+dPlayer.toFixed(3),
+      safe,
+    });
+  }
+  for(let i=0;i<npcState.pilots.length;i++){
+    for(let j=i+1;j<npcState.pilots.length;j++){
+      const a = npcState.pilots[i].pos, b = npcState.pilots[j].pos;
+      minPair = Math.min(minPair, Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z));
+    }
+  }
+  info.minPairDist = Number.isFinite(minPair) ? +minPair.toFixed(3) : null;
+  info.minPlayerDist = Number.isFinite(minPlayer) ? +minPlayer.toFixed(3) : null;
+  info.groupChildren = npcState.group ? npcState.group.children.length : 0;
+  return info;
 }
 
 /* ============================================================
@@ -18645,6 +18973,7 @@ function loadLevel(sel){
   }
   syncLevelHash(lv);
   camera.position.set(lv.start.x, lv.start.y+3.4, lv.start.z-9);
+  buildNpcRivals(lv);
   hideOverlay();
   updateLevelMenu();
   updateGateHighlight(0);
@@ -19095,6 +19424,9 @@ function updateLevelBar(force){
   if(soloCountdown.active && !netRace.active){
     obj = `⏳ Старт через ${Math.max(1, Math.ceil(soloCountdown.left))} с. ` + obj;
   }
+  if(lv.free && npcState && npcState.count > 0){
+    obj += ' · ' + npcSummaryLabel({ count:npcState.count, difficulty:npcState.difficulty });
+  }
   lvObjEl.textContent  = obj;
   lvObjEl.classList.toggle('ok', !!levelState.aligned);
   lvProgEl.textContent = `Цели: ${levelState.progress} / ${levelGates.length}`;
@@ -19222,11 +19554,14 @@ function animate(){
     while(physAcc >= FIXED_STEP && steps < 12){
       updatePhysics(FIXED_STEP);
       updateLevel(FIXED_STEP);
+      updateNpcRivals(FIXED_STEP);
       physAcc -= FIXED_STEP;
       steps++;
       /* Уровень завершён посреди подшагов — остаток не домалываем. */
       if(levelState && levelState.done){ physAcc = 0; break; }
     }
+    /* NPC — в меши раз в кадр; пауза и оверлеи их не двигают. */
+    renderNpcRivals(dt);
     /* Камера/наклон — раз в кадр по реальному dt (не по подшагам). */
     updateCamTilt(dt);
     updateCamera(dt);

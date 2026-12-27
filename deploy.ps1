@@ -425,6 +425,7 @@ function Invoke-Preflight {
     @{ label = 'синтаксис public/npc-race.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\npc-race.js')) },
     @{ label = 'синтаксис public/fpv-utils.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\fpv-utils.js')) },
     @{ label = 'синтаксис public/net-clock.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\net-clock.js')) },
+    @{ label = 'синтаксис public/asset-library.js'; args = @('--check', (Join-Path $PSScriptRoot 'public\asset-library.js')) },
     @{ label = 'синтаксис relay/server.js';  args = @('--check', (Join-Path $PSScriptRoot 'relay\server.js')) },
     @{ label = 'синтаксис relay/supervisor.js'; args = @('--check', (Join-Path $PSScriptRoot 'relay\supervisor.js')) },
     @{ label = 'синтаксис relay/results.js'; args = @('--check', (Join-Path $PSScriptRoot 'relay\results.js')) },
@@ -436,6 +437,7 @@ function Invoke-Preflight {
     @{ label = 'идеальная траектория';       args = @((Join-Path $PSScriptRoot 'tools\test-race-line.mjs')) },
     @{ label = 'логика NPC';                 args = @((Join-Path $PSScriptRoot 'tools\test-npc-pilots.mjs')) },
     @{ label = 'логика гоночных NPC';        args = @((Join-Path $PSScriptRoot 'tools\test-npc-race.mjs')) },
+    @{ label = 'проверка GLB-ассетов';       args = @((Join-Path $PSScriptRoot 'tools\check-assets.mjs')) },
     @{ label = 'браузерный smoke';           args = @((Join-Path $PSScriptRoot 'tools\test-browser-smoke.mjs')) },
     @{ label = 'LAN browser E2E';            args = @((Join-Path $PSScriptRoot 'tools\test-browser-lan-e2e.mjs')) },
     @{ label = 'браузерный повтор';          args = @((Join-Path $PSScriptRoot 'tools\test-browser-replay.mjs')) },
@@ -444,6 +446,7 @@ function Invoke-Preflight {
     @{ label = 'браузерные гоночные NPC';    args = @((Join-Path $PSScriptRoot 'tools\test-browser-npc-race.mjs')) },
     @{ label = 'браузерная траектория';      args = @((Join-Path $PSScriptRoot 'tools\test-browser-raceline.mjs')) },
     @{ label = 'коллайдеры помех';           args = @((Join-Path $PSScriptRoot 'tools\test-browser-dyn-colliders.mjs')) },
+    @{ label = 'браузерные GLB-ассеты';      args = @((Join-Path $PSScriptRoot 'tools\test-browser-assets.mjs')) },
     @{ label = 'манифест fly-relay.zip';     args = @((Join-Path $PSScriptRoot 'tools\check-relay-zip.mjs')); optional = [bool]$SkipRelayZipCheck }
   )
 

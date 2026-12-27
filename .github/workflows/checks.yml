@@ -32,6 +32,10 @@ jobs:
           node --check public/npc-race.js
           node --check public/achievements.js
           node --check public/pilot.js
+          node --check public/asset-library.js
+          node --check public/vendor/GLTFLoader.js
+          node --check tools/check-assets.mjs
+          node --check tools/test-browser-assets.mjs
           node --check relay/server.js
           node --check relay/supervisor.js
           node --check relay/results.js
@@ -71,6 +75,7 @@ jobs:
           node tools/test-npc-pilots.mjs
           node tools/test-npc-race.mjs
           node tools/test-achievements.mjs
+          node tools/check-assets.mjs
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -130,6 +135,9 @@ jobs:
 
       - name: Browser dynamic obstacle colliders (all 15 race tracks)
         run: node tools/test-browser-dyn-colliders.mjs
+
+      - name: Browser assets (pilot GLB packs, fallback, cache)
+        run: node tools/test-browser-assets.mjs
 
       - name: Relay tests
         working-directory: relay

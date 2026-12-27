@@ -25,6 +25,9 @@ import {
   pilotEventKey, pilotRankForXp, pilotDayKey, PILOT_RANKS, PILOT_LOCATIONS,
 } from './achievements.js';
 import {
+  preloadPack, spawnAsset, spawnInstancedAsset, releaseAssetRoot, assetStats,
+} from './asset-library.js';
+import {
   createStudioState, studioReset, studioSetEnabled, studioManualView,
   studioManualShot, studioArmBit,
   studioClearOverride, studioStep, studioFocusIds, studioReasonLabel,
@@ -11964,19 +11967,50 @@ let modalPause = false;     // полёт остановлен на время �
 /* --- построение сцены уровня --- */
 function disposeTree(node){
   node.traverse(o=>{
+    if(o.userData && o.userData.assetCancel) releaseAssetRoot(o);
     /* InstancedMesh держит instanceMatrix/instanceColor отдельными буферами:
        geometry.dispose() их не освобождает, на каждой трассе копилась память. */
     if(o.isInstancedMesh) o.dispose();
-    if(o.geometry) o.geometry.dispose();
+    if(o.geometry && !(o.geometry.userData && o.geometry.userData.keep)) o.geometry.dispose();
     if(o.material){
       (Array.isArray(o.material)?o.material:[o.material]).forEach(m=>{
-        /* Материалы, живущие всю сессию (логотип), не трогаем. */
+        /* Материалы, живущие всю сессию (логотип, GLB-кэш), не трогаем. */
         if(!m || (m.userData && m.userData.keep)) return;
         if(m.map) m.map.dispose();
         m.dispose();
       });
     }
   });
+}
+
+/* Пилотные GLB-ассеты: пак выбирается по уровню, загрузка идёт параллельно
+   сборке сцены, а до её окончания и при ?assets=off видны процедурные модели. */
+function pilotAssetPackForLevel(lv){
+  if(!lv) return null;
+  if(lv.terrain === 'forest') return 'forest';
+  if(lv.terrain === 'city') return 'city';
+  if(lv.terrain === 'village') return 'village';
+  if(lv.race && lv.map === 'stadium') return 'stadium';
+  return null;
+}
+function preloadPilotAssets(lv){
+  const pack = pilotAssetPackForLevel(lv);
+  if(pack) preloadPack(pack);
+  return pack;
+}
+function addLevelAsset(key, opts, fallback){
+  const root = spawnAsset(key, opts || {}, fallback ? (g)=>fallback(g) : null);
+  levelRoot.add(root);
+  return root;
+}
+function addLevelInstancedAsset(key, items, fallback){
+  const root = spawnInstancedAsset(key, items, fallback ? (g)=>fallback(g) : null);
+  levelRoot.add(root);
+  return root;
+}
+if(typeof window !== 'undefined'){
+  window.__flyAssetStats = assetStats;
+  window.__flyPreloadPilotAssets = preloadPilotAssets;
 }
 function clearLevelRoot(){
   levelDyn = null;
@@ -12172,21 +12206,25 @@ function buildRaceGate(g, idx){
 
 /* Стартово-финишная арка над центральной площадкой. */
 function buildStartGantry(){
-  const A = getRaceAssets();
-  const H = 6.4, W = 10.4, ps = 0.42;
-  const pillarGeo = new THREE.BoxGeometry(ps, H, ps);
-  for(const sx of [-1,1]){
-    const p = new THREE.Mesh(pillarGeo, A.pillar);
-    p.position.set(sx*W/2, H/2, 0); p.castShadow = true; levelRoot.add(p);
-  }
-  const beam = new THREE.Mesh(new THREE.BoxGeometry(W+ps, 0.5, 0.5), A.pillar);
-  beam.position.set(0, H, 0); beam.castShadow = true; levelRoot.add(beam);
+  const H = 6.4, W = 10.4;
+  /* Новая ферма — GLB; до загрузки рисуем прежние стойки и балку. */
+  addLevelAsset('stadium_gantry', {}, (g)=>{
+    const A = getRaceAssets();
+    const ps = 0.42;
+    const pillarGeo = new THREE.BoxGeometry(ps, H, ps);
+    for(const sx of [-1,1]){
+      const p = new THREE.Mesh(pillarGeo, A.pillar);
+      p.position.set(sx*W/2, H/2, 0); p.castShadow = true; g.add(p);
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(W+ps, 0.5, 0.5), A.pillar);
+    beam.position.set(0, H, 0); beam.castShadow = true; g.add(beam);
+  });
   const tex = makeTextTexture('СТАРТ · ФИНИШ', 512, 96, '#0d1117', '#ffe066', 'bold 54px sans-serif');
   const banner = new THREE.Mesh(
     new THREE.PlaneGeometry(W, 1.5),
     new THREE.MeshBasicMaterial({ map:tex, transparent:true, side:THREE.DoubleSide })
   );
-  banner.position.set(0, H-1.1, 0.3); levelRoot.add(banner);
+  banner.position.set(0, H-1.1, 0.3); banner.rotation.y = Math.PI; levelRoot.add(banner);
 }
 /* Флажки у ворот и конусы вдоль гоночной линии. */
 function buildRaceProps(lv){
@@ -12300,17 +12338,37 @@ function distToRoad(pts, x, z){
   return Math.sqrt(best);
 }
 
-function buildForestTrees(pts, count){
+/* Процедурный фолбэк деревьев для списка инстансов (до загрузки GLB или при ?assets=off). */
+function treeFallbackGroup(g, list, opts){
+  opts = opts || {};
+  if(!list.length) return;
   const trunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1.7, 6);
-  const leafGeo  = new THREE.ConeGeometry(1.5, 2.3, 7);
-  const trunkMat = new THREE.MeshStandardMaterial({ color:0x5a4327, roughness:1 });
-  const leafA = new THREE.MeshStandardMaterial({ color:0x2f6d33, roughness:1 });
-  const leafB = new THREE.MeshStandardMaterial({ color:0x255227, roughness:1 });
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-  const leaf1  = new THREE.InstancedMesh(leafGeo, leafA, count);
-  const leaf2  = new THREE.InstancedMesh(leafGeo, leafB, count);
+  const leafGeo  = new THREE.ConeGeometry(opts.leafR || 1.5, opts.leafH || 2.3, 7);
+  const trunkMat = new THREE.MeshStandardMaterial({ color:opts.trunkColor || 0x5a4327, roughness:1 });
+  const leafA = new THREE.MeshStandardMaterial({ color:opts.leafA || 0x2f6d33, roughness:1 });
+  const leafB = new THREE.MeshStandardMaterial({ color:opts.leafB || 0x255227, roughness:1 });
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, list.length);
+  const leaf1  = new THREE.InstancedMesh(leafGeo, leafA, list.length);
+  const leaf2  = new THREE.InstancedMesh(leafGeo, leafB, list.length);
   trunks.castShadow = leaf1.castShadow = leaf2.castShadow = true;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+  list.forEach((it, i)=>{
+    const s = it.s || 1;
+    q.setFromAxisAngle(Y_AXIS, it.yaw || 0); sc.set(s, s, s);
+    tr.set(it.x, it.y + 0.85*s, it.z); m.compose(tr, q, sc); trunks.setMatrixAt(i, m);
+    tr.set(it.x, it.y + 1.9*s,  it.z); m.compose(tr, q, sc); leaf1.setMatrixAt(i, m);
+    tr.set(it.x, it.y + 3.0*s,  it.z); m.compose(tr, q, sc); leaf2.setMatrixAt(i, m);
+  });
+  trunks.instanceMatrix.needsUpdate = leaf1.instanceMatrix.needsUpdate = leaf2.instanceMatrix.needsUpdate = true;
+  g.add(trunks); g.add(leaf1); g.add(leaf2);
+}
+function spawnTreeInstances(pines, birches, opts){
+  if(pines.length) addLevelInstancedAsset('tree_pine', pines, (g)=>treeFallbackGroup(g, pines, opts));
+  if(birches.length) addLevelInstancedAsset('tree_birch', birches, (g)=>treeFallbackGroup(g, birches, opts));
+}
+
+function buildForestTrees(pts, count){
+  const pines = [], birches = [];
   let n = 0, guard = 0;
   while(n < count && guard < count*10){
     guard++;
@@ -12319,19 +12377,15 @@ function buildForestTrees(pts, count){
     if(distToRoad(pts, x, z) < 9.5) continue;      /* не ставим на дорогу */
     const y = forestTerrain(x, z);
     const s = 0.8 + rnd()*0.9, ry = rnd()*Math.PI*2;
-    q.setFromAxisAngle(Y_AXIS, ry); sc.set(s, s, s);
-    tr.set(x, y + 0.85*s, z); m.compose(tr, q, sc); trunks.setMatrixAt(n, m);
-    tr.set(x, y + 1.9*s,  z); m.compose(tr, q, sc); leaf1.setMatrixAt(n, m);
-    tr.set(x, y + 3.0*s,  z); m.compose(tr, q, sc); leaf2.setMatrixAt(n, m);
+    const item = { x, y, z, s, yaw:ry };
+    if(rnd() < 0.56) pines.push(item); else birches.push(item);
     /* коллайдер-цилиндр ствола/кроны */
     forestTrees.push({ x, z, y0:y, y1:y + 4.2*s, r:1.05*s });
     const key = Math.floor(x/FOREST_CELL) + ',' + Math.floor(z/FOREST_CELL);
     const cell = forestGrid.get(key); if(cell) cell.push(n); else forestGrid.set(key, [n]);
     n++;
   }
-  trunks.count = leaf1.count = leaf2.count = n;
-  trunks.instanceMatrix.needsUpdate = leaf1.instanceMatrix.needsUpdate = leaf2.instanceMatrix.needsUpdate = true;
-  levelRoot.add(trunks); levelRoot.add(leaf1); levelRoot.add(leaf2);
+  spawnTreeInstances(pines, birches, {});
 }
 
 function buildForest(){
@@ -12373,6 +12427,7 @@ function buildForest(){
   for(let i = 0; i <= 200; i++){ const p = forestPath(i/200); pts.push([p.x, p.z]); }
   buildForestTrees(pts, 900);
   buildLoopProps(forestPath, forestTerrain);
+  buildPilotProps(forestPath, forestTerrain, 'forest');
 
   /* --- стартовая арка «СТАРТ · ФИНИШ» на дороге, по рельефу --- */
   const t0 = -1/80, sp = forestPath(t0), stg = forestTangent(t0);
@@ -12592,6 +12647,110 @@ function buildLoopProps(pathFn, terrainFn){
   posts.instanceMatrix.needsUpdate = bands.instanceMatrix.needsUpdate = true;
   levelRoot.add(posts); levelRoot.add(bands);
 }
+/* Пилотный уличный декор: общие пропсы, малые формы и придорожные детали.
+   Всё новое (раньше этого не было) — поэтому фолбэк не нужен: до загрузки GLB
+   просто ничего не рисуется, а процедурная сцена остаётся целой. */
+function buildPilotProps(pathFn, terrainFn, kind){
+  const ground = (x, z)=> terrainFn ? terrainFn(x, z) : 0;
+  const roadPoint = (t, side, off)=>{
+    const p = pathFn(t), tg = loopTangent(pathFn, t);
+    const nx = tg.z*side, nz = -tg.x*side;
+    return { x:p.x + nx*off, z:p.z + nz*off, tg, nx, nz, yaw:Math.atan2(tg.x, tg.z) };
+  };
+  const faceRoad = (nx, nz)=> Math.atan2(-nx, -nz);
+  const alongRoad = (tg)=> Math.atan2(-tg.z, tg.x);
+  const benches = [], barrels = [], crates = [], barriers = [], bales = [];
+  const benchCount = kind === 'city' ? 14 : (kind === 'village' ? 9 : 8);
+  for(let i = 0; i < benchCount; i++){
+    const t = 0.04 + (i + 0.5) / benchCount * 0.92;
+    const side = i % 2 ? 1 : -1;
+    const q = roadPoint(t, side, kind === 'city' ? 7.6 : 8.4);
+    benches.push({ x:q.x, y:ground(q.x, q.z), z:q.z, s:1, yaw:faceRoad(q.nx, q.nz) });
+  }
+  addLevelInstancedAsset('bench', benches);
+
+  const barrelCount = kind === 'forest' ? 10 : 16;
+  for(let i = 0; i < barrelCount; i++){
+    const t = 0.035 + (i + 0.43) / barrelCount * 0.93;
+    const side = (i % 3 === 0) ? 1 : -1;
+    const q = roadPoint(t, side, 8.6 + (i % 4) * 0.55);
+    barrels.push({ x:q.x, y:ground(q.x, q.z), z:q.z, s:0.95 + (i % 3) * 0.06, yaw:(i * 1.7) % 6.28 });
+  }
+  addLevelInstancedAsset('barrel', barrels);
+
+  const crateCount = kind === 'forest' ? 8 : 14;
+  for(let i = 0; i < crateCount; i++){
+    const t = 0.055 + (i + 0.27) / crateCount * 0.9;
+    const side = (i % 2) ? -1 : 1;
+    const q = roadPoint(t, side, 9.1 + (i % 3) * 0.7);
+    crates.push({ x:q.x, y:ground(q.x, q.z), z:q.z, s:0.85 + (i % 4) * 0.08, yaw:(i * 0.9) % 6.28 });
+  }
+  addLevelInstancedAsset('crate', crates);
+
+  const barrierCount = kind === 'forest' ? 8 : 12;
+  for(let i = 0; i < barrierCount; i++){
+    const t = 0.02 + (i + 0.5) / barrierCount * 0.96;
+    const side = i % 2 ? 1 : -1;
+    const q = roadPoint(t, side, 6.7);
+    barriers.push({ x:q.x, y:ground(q.x, q.z), z:q.z, s:1, yaw:alongRoad(q.tg) });
+  }
+  addLevelInstancedAsset('barrier', barriers);
+
+  if(kind === 'city'){
+    const kiosks = [];
+    [0.115, 0.365, 0.615, 0.865].forEach((t, i) => {
+      const side = i % 2 ? 1 : -1;
+      const q = roadPoint(t, side, 9.7);
+      kiosks.push({ x:q.x, y:0, z:q.z, s:1, yaw:faceRoad(q.nx, q.nz) });
+      addSolid(q.x, 1.4, q.z, 3.9, 2.8, 1.8, faceRoad(q.nx, q.nz));
+    });
+    addLevelInstancedAsset('kiosk', kiosks);
+  }
+  if(kind === 'village'){
+    const carts = [], hay = [];
+    for(let i = 0; i < 6; i++){
+      const t = 0.07 + i * 0.158;
+      const side = i % 2 ? 1 : -1;
+      const q = roadPoint(t, side, 34 + (i % 3) * 3.5);
+      if(Math.hypot(q.x, q.z) < LOOP_PATH_R - 10)
+        carts.push({ x:q.x, y:0, z:q.z, s:1, yaw:alongRoad(q.tg) + (i % 2 ? 0.25 : -0.2) });
+    }
+    for(let i = 0; i < 11; i++){
+      const t = 0.03 + i * 0.087;
+      const side = i % 2 ? -1 : 1;
+      const q = roadPoint(t, side, 31 + (i % 4) * 4.5);
+      if(Math.hypot(q.x, q.z) < LOOP_PATH_R - 8)
+        hay.push({ x:q.x, y:0, z:q.z, s:0.9 + (i % 3) * 0.12, yaw:(i * 1.3) % 6.28 });
+    }
+    addLevelInstancedAsset('village_cart', carts);
+    addLevelInstancedAsset('village_haystack', hay);
+  }
+  if(kind === 'forest'){
+    const logs = [], stumps = [], rocks = [];
+    for(let i = 0; i < 14; i++){
+      const t = 0.03 + (i + 0.2) / 14 * 0.94;
+      const side = i % 2 ? 1 : -1;
+      const q = roadPoint(t, side, 11 + (i % 4) * 4.5);
+      logs.push({ x:q.x, y:ground(q.x, q.z), z:q.z, s:0.85 + (i % 3) * 0.12, yaw:alongRoad(q.tg) + (i % 3 - 1) * 0.4 });
+    }
+    for(let i = 0; i < 18; i++){
+      const t = 0.02 + (i + 0.35) / 18 * 0.96;
+      const side = i % 3 === 0 ? -1 : 1;
+      const q = roadPoint(t, side, 9.5 + (i % 4) * 3.2);
+      stumps.push({ x:q.x, y:ground(q.x, q.z), z:q.z, s:0.8 + (i % 4) * 0.13, yaw:(i * 1.1) % 6.28 });
+    }
+    for(let i = 0; i < 34; i++){
+      const t = 0.015 + (i + 0.6) / 34 * 0.97;
+      const side = i % 2 ? 1 : -1;
+      const q = roadPoint(t, side, 13 + (i % 5) * 5.2);
+      if(Math.hypot(q.x, q.z) > FOREST_FLAT - 6) continue;
+      rocks.push({ x:q.x, y:ground(q.x, q.z) - 0.05, z:q.z, s:0.7 + (i % 5) * 0.2, yaw:(i * 0.8) % 6.28 });
+    }
+    addLevelInstancedAsset('log', logs);
+    addLevelInstancedAsset('stump', stumps);
+    addLevelInstancedAsset('rock_boulder', rocks);
+  }
+}
 function trackLoopPoints(pathFn, n){
   const pts = [];
   for(let i = 0; i <= n; i++){ const p = pathFn(i/n); pts.push([p.x, p.z]); }
@@ -12779,18 +12938,7 @@ function buildScatterTrees(pts, count, opts){
   const rMax = (opts.rMax != null) ? opts.rMax : FOREST_FLAT - 32;
   const roadClear = (opts.roadClear != null) ? opts.roadClear : 9.5;
   const blocked = opts.blocked || null;
-  const trunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1.7, 6);
-  const leafGeo  = new THREE.ConeGeometry(opts.leafR || 1.5, opts.leafH || 2.3, 7);
-  const trunkMat = new THREE.MeshStandardMaterial({ color:opts.trunkColor || 0x5a4327, roughness:1 });
-  const leafA = new THREE.MeshStandardMaterial({ color:opts.leafA || 0x2f6d33, roughness:1 });
-  const leafB = new THREE.MeshStandardMaterial({ color:opts.leafB || 0x255227, roughness:1 });
-  const snowMat = opts.snow ? new THREE.MeshStandardMaterial({ color:0xeef6fb, roughness:1 }) : null;
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-  const leaf1  = new THREE.InstancedMesh(leafGeo, leafA, count);
-  const leaf2  = new THREE.InstancedMesh(leafGeo, leafB, count);
-  const leafSnow = snowMat ? new THREE.InstancedMesh(leafGeo, snowMat, count) : null;
-  trunks.castShadow = leaf1.castShadow = leaf2.castShadow = true;
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+  const pines = [], birches = [], snowItems = [];
   let n = 0, guard = 0;
   while(n < count && guard < count*12){
     guard++;
@@ -12800,35 +12948,86 @@ function buildScatterTrees(pts, count, opts){
     if(blocked && blocked(x, z)) continue;
     const y = yFn ? yFn(x, z) : 0;
     const s = 0.8 + rnd()*0.9, ry = rnd()*Math.PI*2;
-    q.setFromAxisAngle(Y_AXIS, ry); sc.set(s, s, s);
-    tr.set(x, y + 0.85*s, z); m.compose(tr, q, sc); trunks.setMatrixAt(n, m);
-    tr.set(x, y + 1.9*s,  z); m.compose(tr, q, sc); leaf1.setMatrixAt(n, m);
-    tr.set(x, y + 3.0*s,  z); m.compose(tr, q, sc); leaf2.setMatrixAt(n, m);
-    if(leafSnow){
-      sc.set(s*0.76, s*0.55, s*0.76);
-      tr.set(x, y + 3.42*s, z); m.compose(tr, q, sc); leafSnow.setMatrixAt(n, m);
+    if(!opts.snow){
+      /* Пилотные город/деревня/лес: настоящие ассеты деревьев (инстансы),
+         а до загрузки GLB — прежние конусы-фолбэки. */
+      const item = { x, y, z, s, yaw:ry };
+      if(rnd() < 0.55) pines.push(item); else birches.push(item);
+    } else {
+      snowItems.push({ x, y, z, s, yaw:ry });
     }
     forestTrees.push({ x, z, y0:y, y1:y + 4.2*s, r:1.05*s });
     const key = Math.floor(x/FOREST_CELL) + ',' + Math.floor(z/FOREST_CELL);
     const cell = forestGrid.get(key); if(cell) cell.push(n); else forestGrid.set(key, [n]);
     n++;
   }
-  trunks.count = leaf1.count = leaf2.count = n;
-  trunks.instanceMatrix.needsUpdate = leaf1.instanceMatrix.needsUpdate = leaf2.instanceMatrix.needsUpdate = true;
-  levelRoot.add(trunks); levelRoot.add(leaf1); levelRoot.add(leaf2);
-  if(leafSnow){
-    leafSnow.count = n; leafSnow.instanceMatrix.needsUpdate = true;
-    levelRoot.add(leafSnow);
+  if(!opts.snow){
+    spawnTreeInstances(pines, birches, opts);
+    return;
   }
+  /* Снежный перевал: ёлки со снежными шапками (пока процедурные). */
+  const trunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1.7, 6);
+  const leafGeo  = new THREE.ConeGeometry(opts.leafR || 1.5, opts.leafH || 2.3, 7);
+  const trunkMat = new THREE.MeshStandardMaterial({ color:opts.trunkColor || 0x5a4327, roughness:1 });
+  const leafA = new THREE.MeshStandardMaterial({ color:opts.leafA || 0x2f6d33, roughness:1 });
+  const leafB = new THREE.MeshStandardMaterial({ color:opts.leafB || 0x255227, roughness:1 });
+  const snowMat = new THREE.MeshStandardMaterial({ color:0xeef6fb, roughness:1 });
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
+  const leaf1  = new THREE.InstancedMesh(leafGeo, leafA, n);
+  const leaf2  = new THREE.InstancedMesh(leafGeo, leafB, n);
+  const leafSnow = new THREE.InstancedMesh(leafGeo, snowMat, n);
+  trunks.castShadow = leaf1.castShadow = leaf2.castShadow = true;
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+  snowItems.forEach((it, k)=>{
+    const s = it.s, x = it.x, y = it.y, z = it.z;
+    q.setFromAxisAngle(Y_AXIS, it.yaw); sc.set(s, s, s);
+    tr.set(x, y + 0.85*s, z); m.compose(tr, q, sc); trunks.setMatrixAt(k, m);
+    tr.set(x, y + 1.9*s,  z); m.compose(tr, q, sc); leaf1.setMatrixAt(k, m);
+    tr.set(x, y + 3.0*s,  z); m.compose(tr, q, sc); leaf2.setMatrixAt(k, m);
+    sc.set(s*0.76, s*0.55, s*0.76);
+    tr.set(x, y + 3.42*s, z); m.compose(tr, q, sc); leafSnow.setMatrixAt(k, m);
+  });
+  trunks.instanceMatrix.needsUpdate = leaf1.instanceMatrix.needsUpdate = leaf2.instanceMatrix.needsUpdate = leafSnow.instanceMatrix.needsUpdate = true;
+  levelRoot.add(trunks); levelRoot.add(leaf1); levelRoot.add(leaf2); levelRoot.add(leafSnow);
 }
 
 /* --- город: кварталы, фонари, парк --- */
+/* Базовые габариты GLB-зданий (X, Y, Z в метрах): X/Z масштабируются под
+   пятно застройки, Y — под выбранную этажность; коллайдер берёт фактические размеры. */
+const CITY_BUILDING_VARIANTS = [
+  { key:'city_building_a', w:8,  h:10.88, d:8,  tint:0xb58b72 },
+  { key:'city_building_b', w:9,  h:17.28, d:8,  tint:0x9aa4ae },
+  { key:'city_building_c', w:8,  h:23.68, d:10, tint:0x5d7182 },
+  { key:'city_building_d', w:10, h:30.08, d:9,  tint:0x7d8792 },
+  { key:'city_building_e', w:7,  h:7.68,  d:7,  tint:0xd2bf9d },
+  { key:'city_building_f', w:9,  h:14.08, d:9,  tint:0xc9b28c },
+];
+function cityBuildingVariantFor(h){
+  if(h < 11) return rnd() < 0.5 ? 4 : 0;
+  if(h < 18) return rnd() < 0.55 ? 5 : 0;
+  if(h < 26) return rnd() < 0.5 ? 1 : 2;
+  if(h < 36) return rnd() < 0.5 ? 2 : 3;
+  return 3;
+}
+function cityBuildingFallback(g, items, variant, facade, tints){
+  const roofMat = new THREE.MeshStandardMaterial({ color:0x3b4048, roughness:.95 });
+  const mat = new THREE.MeshStandardMaterial({ map:facade, color:tints[variant], roughness:.85 });
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const roofGeo = new THREE.BoxGeometry(1, 1, 1);
+  for(const it of items){
+    const w = variant.w * it.sx, h = variant.h * it.sy, d = variant.d * it.sz;
+    const box = new THREE.Mesh(boxGeo, mat);
+    box.scale.set(w, h, d); box.position.set(it.x, h/2, it.z);
+    box.castShadow = true; box.receiveShadow = true; g.add(box);
+    const roof = new THREE.Mesh(roofGeo, roofMat);
+    roof.scale.set(w + 0.35, 0.38, d + 0.35); roof.position.set(it.x, h + 0.19, it.z);
+    roof.castShadow = true; roof.receiveShadow = true; g.add(roof);
+  }
+}
 function buildCityBuildings(pts){
   const facade = makeCityFacadeTexture();
   const tints = [0xaab2bf, 0x939dad, 0xb8b0a3, 0x8792a4, 0xc0b6a9, 0x9aa4b6];
-  const mats = tints.map(c => new THREE.MeshStandardMaterial({ map:facade, color:c, roughness:.85 }));
-  const roofMat = new THREE.MeshStandardMaterial({ color:0x3b4048, roughness:.95 });
-  const roofDetails = [];
+  const buckets = CITY_BUILDING_VARIANTS.map(() => []);
   const placed = [];
   const n = 170;
   for(let i = 0; i < n; i++){
@@ -12846,68 +13045,47 @@ function buildCityBuildings(pts){
     if(placed.some(o => Math.abs(x - o.x) < (w + o.w)/2 + 4 &&
                         Math.abs(z - o.z) < (d + o.d)/2 + 4)) continue;
     placed.push({ x, z, w, d });
-    const mat = mats[(rnd()*mats.length)|0];
-    /* Один материал на здание вместо массива из шести: 1 draw call на корпус
-       плюс отдельная крыша. Раньше BoxGeometry с material[] давал до 6 вызовов. */
-    const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-    box.position.set(x, h/2, z);
-    box.castShadow = true; box.receiveShadow = true;
-    levelRoot.add(box);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 0.38, d + 0.35), roofMat);
-    roof.position.set(x, h + 0.19, z);
-    roof.castShadow = true; roof.receiveShadow = true;
-    levelRoot.add(roof);
-    if(h > 14 && rnd() < 0.58){
-      roofDetails.push({
-        x: x + (rnd() - 0.5) * w * 0.55,
-        z: z + (rnd() - 0.5) * d * 0.55,
-        y: h + 0.38,
-      });
-    }
-    addSolid(x, h/2, z, w, h, d);
+    const vi = cityBuildingVariantFor(h);
+    const V = CITY_BUILDING_VARIANTS[vi];
+    const sy = Math.max(0.80, Math.min(1.34, h / V.h));
+    const hReal = V.h * sy;
+    buckets[vi].push({ x, y:0, z, sx:w / V.w, sy, sz:d / V.d, yaw:0 });
+    addSolid(x, hReal/2, z, w, hReal, d);
   }
-  /* Вентиляция/кондиционеры на крышах — один InstancedMesh на весь город. */
-  if(roofDetails.length){
-    const acGeo = new THREE.BoxGeometry(1.15, 0.65, 0.85);
-    const acMat = new THREE.MeshStandardMaterial({ color:0x9aa3ad, roughness:.78, metalness:.2 });
-    const ac = new THREE.InstancedMesh(acGeo, acMat, roofDetails.length);
-    ac.castShadow = false; ac.receiveShadow = true;
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
-    roofDetails.forEach((d, i)=>{
-      tr.set(d.x, d.y + 0.325, d.z);
-      m.compose(tr, q, sc);
-      ac.setMatrixAt(i, m);
-    });
-    ac.instanceMatrix.needsUpdate = true;
-    levelRoot.add(ac);
-  }
+  buckets.forEach((items, vi) => {
+    if(!items.length) return;
+    const V = CITY_BUILDING_VARIANTS[vi];
+    addLevelInstancedAsset(V.key, items, (g)=>cityBuildingFallback(g, items, V, facade, tints));
+  });
 }
 
 function buildCityLamps(pathFn, count, opts){
   opts = opts || {};
-  const poleGeo = new THREE.CylinderGeometry(0.10, 0.16, 6.2, 6);
-  const poleMat = new THREE.MeshStandardMaterial({ color:opts.pole || 0x2b313c, roughness:.55, metalness:.45 });
-  const headGeo = new THREE.BoxGeometry(1.05, 0.24, 0.42);
-  const headMat = new THREE.MeshBasicMaterial({ color:opts.head || 0xffdf9a });
-  const total = count*2;
-  const poles = new THREE.InstancedMesh(poleGeo, poleMat, total);
-  const heads = new THREE.InstancedMesh(headGeo, headMat, total);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
-  let k = 0;
+  const items = [];
   for(let i = 0; i < count; i++){
     const t = (i + 0.5)/count, p = pathFn(t), tg = loopTangent(pathFn, t);
     const yaw = Math.atan2(tg.x, tg.z);
-    q.setFromAxisAngle(Y_AXIS, yaw);
     for(const side of [-1, 1]){
       const nx = tg.z*side, nz = -tg.x*side, off = 5.3;
-      const x = p.x + nx*off, z = p.z + nz*off;
-      tr.set(x, 3.1, z); m.compose(tr, q, sc); poles.setMatrixAt(k, m);
-      tr.set(x, 6.15, z); m.compose(tr, q, sc); heads.setMatrixAt(k, m);
-      k++;
+      items.push({ x:p.x + nx*off, y:0, z:p.z + nz*off, s:1, yaw: yaw + (side > 0 ? 0 : Math.PI) });
     }
   }
-  poles.instanceMatrix.needsUpdate = heads.instanceMatrix.needsUpdate = true;
-  levelRoot.add(poles); levelRoot.add(heads);
+  addLevelInstancedAsset('street_lamp', items, (g)=>{
+    const poleGeo = new THREE.CylinderGeometry(0.10, 0.16, 6.2, 6);
+    const poleMat = new THREE.MeshStandardMaterial({ color:opts.pole || 0x2b313c, roughness:.55, metalness:.45 });
+    const headGeo = new THREE.BoxGeometry(1.05, 0.24, 0.42);
+    const headMat = new THREE.MeshBasicMaterial({ color:opts.head || 0xffdf9a });
+    const poles = new THREE.InstancedMesh(poleGeo, poleMat, items.length);
+    const heads = new THREE.InstancedMesh(headGeo, headMat, items.length);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+    items.forEach((it, k)=>{
+      q.setFromAxisAngle(Y_AXIS, it.yaw);
+      tr.set(it.x, 3.1, it.z); m.compose(tr, q, sc); poles.setMatrixAt(k, m);
+      tr.set(it.x, 6.15, it.z); m.compose(tr, q, sc); heads.setMatrixAt(k, m);
+    });
+    poles.instanceMatrix.needsUpdate = heads.instanceMatrix.needsUpdate = true;
+    g.add(poles); g.add(heads);
+  });
 }
 
 function buildCity(){
@@ -12934,6 +13112,7 @@ function buildCity(){
     leafA:0x3a8244, leafB:0x2c6b36, trunkColor:0x5d4528,
   });
   buildLoopStartArch(cityPath, null, 0x2b313c);
+  buildPilotProps(cityPath, null, 'city');
 
   /* Фоновое движение: городской трафик, дроны над кварталами, птицы. */
   const dyn = [], dynSolids = [];
@@ -12971,12 +13150,26 @@ function makeGableRoofGeo(w, d, h){
 }
 
 /* --- деревня: избы, заборы, поля, колодец --- */
-function buildVillageHouses(pts){
-  const wallMats = [0xd9ceb8, 0xcbb99b, 0xbfae94, 0xe2d9c6, 0xc7b49a]
-    .map(c => new THREE.MeshStandardMaterial({ color:c, roughness:.95 }));
-  const roofMats = [0x8a4b35, 0x6d4a3a, 0x7a3f31, 0x5c5148]
-    .map(c => new THREE.MeshStandardMaterial({ color:c, roughness:1 }));
+const VILLAGE_IZBA_VARIANTS = [
+  { key:'izba_a', w:7.2, d:6.2, wallH:3.0, totalH:5.46, tint:0xd9ceb8, roofTint:0x8a4b35 },
+  { key:'izba_b', w:6.2, d:5.4, wallH:2.75, totalH:5.18, tint:0xcbb99b, roofTint:0x6d4a3a },
+];
+function izbaFallback(g, items, V){
+  const wallMat = new THREE.MeshStandardMaterial({ color:V.tint, roughness:.95 });
+  const roofMat = new THREE.MeshStandardMaterial({ color:V.roofTint, roughness:1 });
   const brickMat = new THREE.MeshStandardMaterial({ color:0x7a5a4a, roughness:1 });
+  for(const it of items){
+    const w = V.w * it.sx, d = V.d * it.sz, bodyH = V.wallH * it.sy, roofH = (V.totalH - V.wallH - 0.36) * it.sy;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, bodyH, d), wallMat);
+    body.position.set(it.x, bodyH/2, it.z); body.rotation.y = it.yaw;
+    body.castShadow = true; body.receiveShadow = true; g.add(body);
+    const roof = new THREE.Mesh(makeGableRoofGeo(w*1.14, d*1.12, roofH), roofMat);
+    roof.position.set(it.x, bodyH, it.z); roof.rotation.y = it.yaw;
+    roof.castShadow = true; g.add(roof);
+  }
+}
+function buildVillageHouses(pts){
+  const buckets = VILLAGE_IZBA_VARIANTS.map(() => []);
   const rects = [];
   const n = 54;
   for(let i = 0; i < n; i++){
@@ -12984,6 +13177,8 @@ function buildVillageHouses(pts){
     const p = villagePath(t), tg = villageTangent(t);
     const side = (i % 2) ? 1 : -1;
     const nx = tg.z*side, nz = -tg.x*side;
+    /* Фасад избы (+Z модели) разворачиваем к дороге. */
+    const yaw = Math.atan2(-nx, -nz);
     const off = 17 + rnd()*11;
     const x = p.x + nx*off + tg.x*(rnd() - 0.5)*6;
     const z = p.z + nz*off + tg.z*(rnd() - 0.5)*6;
@@ -12991,67 +13186,56 @@ function buildVillageHouses(pts){
     if(Math.hypot(x, z) > LOOP_PATH_R - 10) continue;
     if(distToRoad(pts, x, z) < Math.hypot(w, d)*0.5 + 11) continue;
     if(rects.some(o => Math.hypot(x - o.x, z - o.z) < o.r + Math.hypot(w, d)*0.5 + 2)) continue;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMats[(rnd()*wallMats.length)|0]);
-    body.position.set(x, h/2, z);
-    body.castShadow = true; body.receiveShadow = true;
-    levelRoot.add(body);
-    const roofH = 2.2 + rnd()*1.3;
-    const roof = new THREE.Mesh(
-      makeGableRoofGeo(w*1.14, d*1.12, roofH),
-      roofMats[(rnd()*roofMats.length)|0]
-    );
-    roof.position.set(x, h, z);
-    roof.castShadow = true;
-    levelRoot.add(roof);
-    if(rnd() < 0.75){
-      const chim = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.7, 0.55), brickMat);
-      chim.position.set(x + w*0.24, h + roofH*0.72, z - d*0.18);
-      chim.castShadow = true;
-      levelRoot.add(chim);
-    }
-    addSolid(x, (h + roofH)/2, z, w, h + roofH, d);
+    const vi = rnd() < 0.5 ? 0 : 1;
+    const V = VILLAGE_IZBA_VARIANTS[vi];
+    const sx = w / V.w, sz = d / V.d, sy = Math.max(0.86, Math.min(1.2, (h + 2.3) / V.totalH));
+    const hReal = V.totalH * sy;
+    buckets[vi].push({ x, y:0, z, sx, sy, sz, yaw });
+    addSolid(x, hReal/2, z, w, hReal, d, yaw);
     rects.push({ x, z, r:Math.hypot(w, d)*0.5 + 3 });
   }
+  buckets.forEach((items, vi) => {
+    if(!items.length) return;
+    const V = VILLAGE_IZBA_VARIANTS[vi];
+    addLevelInstancedAsset(V.key, items, (g)=>izbaFallback(g, items, V));
+  });
   return rects;
 }
 
 function buildVillageFences(){
-  const postGeo = new THREE.BoxGeometry(0.14, 1.1, 0.14);
-  const railGeo = new THREE.BoxGeometry(2.2, 0.10, 0.08);
-  const mat = new THREE.MeshStandardMaterial({ color:0x9b7a4e, roughness:1 });
-  const posts = [], rails = [];
+  const items = [];
   const runs = 46;
   for(let i = 0; i < runs; i++){
     const t = (i + 0.53)/runs, p = villagePath(t), tg = villageTangent(t);
     const side = (i % 2) ? 1 : -1;
     const nx = tg.z*side, nz = -tg.x*side;
     const bx = p.x + nx*9.5, bz = p.z + nz*9.5;
-    const yaw = Math.atan2(tg.x, tg.z);
+    /* Локальный +X секции забора направлен вдоль дороги. */
+    const yaw = Math.atan2(-tg.z, tg.x);
     const segs = 3 + (rnd()*4|0);
     for(let s = 0; s < segs; s++){
-      const u = (s - (segs - 1)/2)*2.2;
-      const x = bx + tg.x*u, z = bz + tg.z*u;
-      posts.push({ x, z, yaw });
-      if(s < segs - 1){
-        const rx = x + tg.x*1.1, rz = z + tg.z*1.1;
-        rails.push({ x:rx, z:rz, yaw, y:0.55 });
-        rails.push({ x:rx, z:rz, yaw, y:0.92 });
-      }
+      const u = (s - (segs - 1)/2) * 2.2;
+      items.push({ x: bx + tg.x*u, y:0, z: bz + tg.z*u, s:1, yaw });
     }
   }
-  const mkInst = (geo, list, isPost) => {
-    const inst = new THREE.InstancedMesh(geo, mat, list.length);
+  addLevelInstancedAsset('village_fence', items, (g)=>{
+    const postGeo = new THREE.BoxGeometry(0.14, 1.1, 0.14);
+    const railGeo = new THREE.BoxGeometry(2.2, 0.10, 0.08);
+    const mat = new THREE.MeshStandardMaterial({ color:0x9b7a4e, roughness:1 });
+    const posts = new THREE.InstancedMesh(postGeo, mat, items.length);
+    const rails = new THREE.InstancedMesh(railGeo, mat, items.length * 2);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
-    list.forEach((o, i) => {
-      q.setFromAxisAngle(Y_AXIS, o.yaw);
-      tr.set(o.x, isPost ? 0.55 : o.y, o.z);
-      m.compose(tr, q, sc); inst.setMatrixAt(i, m);
+    items.forEach((it, i) => {
+      q.setFromAxisAngle(Y_AXIS, it.yaw);
+      /* столб секции — на локальном x=-1.1, жерди — по центру */
+      const c = Math.cos(it.yaw), s = Math.sin(it.yaw);
+      tr.set(it.x - 1.1*c, 0.55, it.z + 1.1*s); m.compose(tr, q, sc); posts.setMatrixAt(i, m);
+      tr.set(it.x, 0.55, it.z); m.compose(tr, q, sc); rails.setMatrixAt(i*2, m);
+      tr.set(it.x, 0.92, it.z); m.compose(tr, q, sc); rails.setMatrixAt(i*2+1, m);
     });
-    inst.instanceMatrix.needsUpdate = true;
-    levelRoot.add(inst);
-  };
-  mkInst(postGeo, posts, true);
-  mkInst(railGeo, rails, false);
+    posts.instanceMatrix.needsUpdate = rails.instanceMatrix.needsUpdate = true;
+    g.add(posts); g.add(rails);
+  });
 }
 
 function buildVillageFields(pts, houseRects){
@@ -13088,40 +13272,41 @@ function buildVillageFields(pts, houseRects){
 }
 
 function buildVillageCentre(){
-  /* церквушка-ориентир в центре кольца */
-  const wallMat = new THREE.MeshStandardMaterial({ color:0xd8d2c4, roughness:.95 });
-  const roofMat = new THREE.MeshStandardMaterial({ color:0x6d4a3a, roughness:1 });
-  const goldMat = new THREE.MeshStandardMaterial({ color:0xd8b44a, roughness:.45, metalness:.35 });
-  const body = new THREE.Mesh(new THREE.BoxGeometry(10, 7, 16), wallMat);
-  body.position.set(0, 3.5, 0); body.castShadow = true; body.receiveShadow = true; levelRoot.add(body);
+  /* Церковь-ориентир в центре кольца: GLB с фолбэком в прежних габаритах. */
+  addLevelAsset('village_church', {}, (g)=>{
+    const wallMat = new THREE.MeshStandardMaterial({ color:0xd8d2c4, roughness:.95 });
+    const roofMat = new THREE.MeshStandardMaterial({ color:0x6d4a3a, roughness:1 });
+    const goldMat = new THREE.MeshStandardMaterial({ color:0xd8b44a, roughness:.45, metalness:.35 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(10, 7, 16), wallMat);
+    body.position.set(0, 3.5, 0); body.castShadow = true; body.receiveShadow = true; g.add(body);
+    const roof = new THREE.Mesh(makeGableRoofGeo(11.6, 17.6, 5.2), roofMat);
+    roof.position.set(0, 7, 0); roof.castShadow = true; g.add(roof);
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(5, 16, 5), wallMat);
+    tower.position.set(0, 8, -10); tower.castShadow = true; g.add(tower);
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(3.8, 8, 4), roofMat);
+    spire.position.set(0, 20, -10); spire.rotation.y = Math.PI/4; spire.castShadow = true; g.add(spire);
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.2, 0.22), goldMat);
+    crossV.position.set(0, 25.2, -10); g.add(crossV);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.22, 0.22), goldMat);
+    crossH.position.set(0, 25.4, -10); g.add(crossH);
+  });
   addSolid(0, 3.5, 0, 10, 7, 16);
-  const roof = new THREE.Mesh(makeGableRoofGeo(11.6, 17.6, 5.2), roofMat);
-  roof.position.set(0, 7, 0); roof.castShadow = true; levelRoot.add(roof);
-  const tower = new THREE.Mesh(new THREE.BoxGeometry(5, 16, 5), wallMat);
-  tower.position.set(0, 8, -10); tower.castShadow = true; levelRoot.add(tower);
   addSolid(0, 8, -10, 5, 16, 5);
-  const spire = new THREE.Mesh(new THREE.ConeGeometry(3.8, 8, 4), roofMat);
-  spire.position.set(0, 20, -10); spire.rotation.y = Math.PI/4; spire.castShadow = true; levelRoot.add(spire);
-  const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.2, 0.22), goldMat);
-  crossV.position.set(0, 25.2, -10); levelRoot.add(crossV);
-  const crossH = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.22, 0.22), goldMat);
-  crossH.position.set(0, 25.4, -10); levelRoot.add(crossH);
 
-  /* колодец рядом с церковью */
-  const well = new THREE.Group();
-  const ring = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.6, 1.0, 16),
-    new THREE.MeshStandardMaterial({ color:0x8d8a82, roughness:1 }));
-  ring.position.y = 0.5; ring.castShadow = true; well.add(ring);
-  const postGeo = new THREE.BoxGeometry(0.16, 2.4, 0.16);
-  const woodMat = new THREE.MeshStandardMaterial({ color:0x7b5a37, roughness:1 });
-  for(const sx of [-1, 1]){
-    const post = new THREE.Mesh(postGeo, woodMat);
-    post.position.set(sx*1.15, 1.2, 0); post.castShadow = true; well.add(post);
-  }
-  const top = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.18, 1.1), woodMat);
-  top.position.y = 2.35; top.castShadow = true; well.add(top);
-  well.position.set(9, 0, 9);
-  levelRoot.add(well);
+  /* Колодец рядом с церковью. */
+  addLevelAsset('village_well', { position:[9, 0, 9] }, (g)=>{
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.6, 1.0, 16),
+      new THREE.MeshStandardMaterial({ color:0x8d8a82, roughness:1 }));
+    ring.position.y = 0.5; ring.castShadow = true; g.add(ring);
+    const postGeo = new THREE.BoxGeometry(0.16, 2.4, 0.16);
+    const woodMat = new THREE.MeshStandardMaterial({ color:0x7b5a37, roughness:1 });
+    for(const sx of [-1, 1]){
+      const post = new THREE.Mesh(postGeo, woodMat);
+      post.position.set(sx*1.15, 1.2, 0); post.castShadow = true; g.add(post);
+    }
+    const top = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.18, 1.1), woodMat);
+    top.position.y = 2.35; top.castShadow = true; g.add(top);
+  });
   addSolid(9, 0.5, 9, 3.2, 1.0, 3.2);
 }
 
@@ -13151,6 +13336,7 @@ function buildVillage(){
   buildVillageFields(pts, houseRects);
   buildVillageCentre();
   buildLoopStartArch(villagePath, null, 0x4a3a2a);
+  buildPilotProps(villagePath, null, 'village');
 
   /* Фоновое движение: телеги/тракторы, дроны, птицы над полями. */
   const dyn = [], dynSolids = [];
@@ -18456,6 +18642,22 @@ function maybeReportLevelValidation(){
     state.pos.copy(savedPos); state.vel.copy(savedVel);
     return { moved, dv };
   };
+  window.flyPreloadAssets = (pack) => preloadPack(pack || pilotAssetPackForLevel(LEVELS[currentLevelIndex]));
+  window.flyDebugAssets = () => {
+    const s = assetStats();
+    let assetRoots = 0, assetInstancedMeshes = 0, assetMeshes = 0;
+    levelRoot.traverse(o => {
+      if(o.userData && o.userData.assetKey) assetRoots++;
+      if(o.userData && o.userData.assetShared) assetMeshes++;
+      if(o.isInstancedMesh) assetInstancedMeshes++;
+    });
+    const lv = LEVELS[currentLevelIndex];
+    return {
+      ...s, level: lv && lv.id, terrain: lv && lv.terrain, raceId: lv && lv.raceId,
+      assetRoots, assetMeshes, assetInstancedMeshes,
+      drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
+    };
+  };
   window.flyDebugNet = {
     connect: () => { if(NET_RELAY) relayConnect(); },
     create: netCreate,
@@ -19531,24 +19733,27 @@ function buildStadium(lv){
   const lampMat = new THREE.MeshBasicMaterial({ color:0xfff6d8 });
   for(const sx of [-1, 1]) for(const sz of [-1, 1]){
     const x = cx + sx*(HW + 7), z = cz + sz*(HD + 7);
-    const pole = new THREE.Mesh(towerGeo, A.pillar);
-    pole.position.set(x, towerH/2, z); pole.castShadow = true; levelRoot.add(pole);
-    const head = new THREE.Mesh(headGeo, darkMat);
-    head.position.set(x, towerH + 0.6, z); head.castShadow = true; levelRoot.add(head);
-    for(let i = 0; i < 4; i++){
-      const lamp = new THREE.Mesh(lampGeo, lampMat);
-      lamp.position.set(x - 1.65 + i*1.1, towerH + 0.6, z + 0.38);
-      lamp.lookAt(cx, towerH + 0.6, cz);
-      levelRoot.add(lamp);
-    }
+    addLevelAsset('stadium_floodlight', { position:[x, 0, z], yaw: Math.atan2(cx - x, cz - z) }, (g)=>{
+      const pole = new THREE.Mesh(towerGeo, A.pillar);
+      pole.position.set(0, towerH/2, 0); pole.castShadow = true; g.add(pole);
+      const head = new THREE.Mesh(headGeo, darkMat);
+      head.position.set(0, towerH + 0.6, 0); head.castShadow = true; g.add(head);
+      for(let i = 0; i < 4; i++){
+        const lamp = new THREE.Mesh(lampGeo, lampMat);
+        lamp.position.set(-1.65 + i*1.1, towerH + 0.6, 0.38);
+        g.add(lamp);
+      }
+    });
     stadiumSolid(x, towerH/2, z, 1.2, towerH, 1.2);
   }
 
   /* --- табло с названием трассы на дальнем торце --- */
   const SW = 17, SH = 9.5, jz = cz + HD + T*dep + 9, jy = roofY + 4.5;
   const jgrp = new THREE.Group();
-  const panel = new THREE.Mesh(new THREE.BoxGeometry(SW + 1.2, SH + 1.2, 0.8), darkMat);
-  panel.castShadow = true; jgrp.add(panel);
+  jgrp.add(spawnAsset('stadium_scoreboard', {}, (g)=>{
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(SW + 1.2, SH + 1.2, 0.8), darkMat);
+    panel.castShadow = true; g.add(panel);
+  }));
   const face = new THREE.Mesh(
     new THREE.PlaneGeometry(SW, SH),
     new THREE.MeshBasicMaterial({ map: makeScreenTexture(lv.name, 'АРЕНА · ГОНКИ') })
@@ -19661,6 +19866,7 @@ function addAcademyLogos(lv){
 
 function buildLevelScene(lv, gates){
   clearLevelRoot();
+  preloadPilotAssets(lv);
   applyLevelAtmosphere(lv);
   /* На «Порте» всю карту покрывает вода (y=0.02), лежащая поверх общей
      зелёной земли (y=0): на дистанции две огромные плоскости сливаются по

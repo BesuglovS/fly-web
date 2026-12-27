@@ -1,0 +1,57 @@
+"""Генератор пилотного набора ассетов fly-web (Blender 5.x, headless).
+
+Запуск:
+  blender --background --python blender/src/pilot_assets.py -- [asset ...]
+Без аргументов собирает весь пилот и пишет GLB в public/assets/models/.
+Исходники моделей — этот скрипт и модули рядом (kit/nature_props/city/village/stadium).
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import nature_props as N
+import city as C
+import village as V
+import stadium as S
+
+ASSETS = {
+    'tree_pine': N.tree_pine,
+    'tree_birch': N.tree_birch,
+    'rock_boulder': N.rock_boulder,
+    'log': N.log_prop,
+    'stump': N.stump,
+    'crate': N.crate,
+    'barrel': N.barrel,
+    'bench': N.bench,
+    'barrier': N.barrier,
+    'street_lamp': N.street_lamp,
+    'kiosk': N.kiosk,
+    'city_buildings': C.city_buildings,
+    'izba': V.village_izbas,
+    'village_church': V.village_church,
+    'village_well': V.village_well,
+    'village_cart': V.village_cart,
+    'village_haystack': V.village_haystack,
+    'village_fence': V.village_fence,
+    'stadium_gantry': S.stadium_gantry,
+    'stadium_floodlight': S.stadium_floodlight,
+    'stadium_scoreboard': S.stadium_scoreboard,
+}
+
+
+def main():
+    args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    names = args or list(ASSETS.keys())
+    for name in names:
+        if name not in ASSETS:
+            print('UNKNOWN ASSET', name)
+            continue
+        ASSETS[name]()
+    print('DONE', len(names))
+
+
+if __name__ == '__main__':
+    main()

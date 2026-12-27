@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "packs": {
+    "shared": ["bench", "barrier", "crate", "barrel"],
+    "stadium": ["stadium_gantry", "stadium_floodlight", "stadium_scoreboard"],
+    "forest": ["tree_pine", "tree_birch", "rock_boulder", "log", "stump"],
+    "city": ["city_building_a", "city_building_b", "city_building_c", "city_building_d", "city_building_e", "city_building_f", "street_lamp", "kiosk", "tree_birch"],
+    "village": ["izba_a", "izba_b", "village_church", "village_well", "village_cart", "village_haystack", "village_fence", "tree_birch", "tree_pine"]
+  },
+  "assets": {
+    "tree_pine": { "file": "models/tree_pine.glb", "kind": "instanced" },
+    "tree_birch": { "file": "models/tree_birch.glb", "kind": "instanced" },
+    "rock_boulder": { "file": "models/rock_boulder.glb", "kind": "instanced" },
+    "log": { "file": "models/log.glb" },
+    "stump": { "file": "models/stump.glb", "kind": "instanced" },
+    "crate": { "file": "models/crate.glb", "kind": "instanced" },
+    "barrel": { "file": "models/barrel.glb", "kind": "instanced" },
+    "bench": { "file": "models/bench.glb", "kind": "instanced" },
+    "barrier": { "file": "models/barrier.glb", "kind": "instanced" },
+    "street_lamp": { "file": "models/street_lamp.glb", "kind": "instanced" },
+    "kiosk": { "file": "models/kiosk.glb" },
+    "city_building_a": { "file": "models/city_building_a.glb", "base": [8.0, 10.88, 8.0] },
+    "city_building_b": { "file": "models/city_building_b.glb", "base": [9.0, 17.28, 8.0] },
+    "city_building_c": { "file": "models/city_building_c.glb", "base": [8.0, 23.68, 10.0] },
+    "city_building_d": { "file": "models/city_building_d.glb", "base": [10.0, 30.08, 9.0] },
+    "city_building_e": { "file": "models/city_building_e.glb", "base": [7.0, 7.68, 7.0] },
+    "city_building_f": { "file": "models/city_building_f.glb", "base": [9.0, 14.08, 9.0] },
+    "izba_a": { "file": "models/izba_a.glb" },
+    "izba_b": { "file": "models/izba_b.glb" },
+    "village_church": { "file": "models/village_church.glb" },
+    "village_well": { "file": "models/village_well.glb" },
+    "village_cart": { "file": "models/village_cart.glb" },
+    "village_haystack": { "file": "models/village_haystack.glb", "kind": "instanced" },
+    "village_fence": { "file": "models/village_fence.glb", "kind": "instanced" },
+    "stadium_gantry": { "file": "models/stadium_gantry.glb" },
+    "stadium_floodlight": { "file": "models/stadium_floodlight.glb" },
+    "stadium_scoreboard": { "file": "models/stadium_scoreboard.glb" }
+  }
+}

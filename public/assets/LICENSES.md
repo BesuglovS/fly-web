@@ -1,0 +1,40 @@
+# Пилотные 3D-ассеты уровней
+
+Каталог `public/assets/` содержит локальные GLB-модели пилота для трасс
+«Серпантин», «Цунами», «Спираль», «Высокое напряжение» (стадион),
+«Лесная дорога», «Городская трасса» и «Деревенская дорога».
+Подключение — `public/asset-library.js` + `public/vendor/GLTFLoader.js`
+(three.js r160, импорты перенаправлены на локальный `three.module.min.js`).
+
+## Лицензии и происхождение
+
+Все модели в `public/assets/models/*.glb` созданы процедурно в Blender 5.3.1
+скриптами из `blender/src/` специально для этого проекта. Сторонние модели,
+текстуры, HDRI и звуки в GLB не включались; внешние URI и встроенные
+изображения отсутствуют. Материалы — процедурные PBR-цвета Principled BSDF.
+
+Библиотеки MCP (Poly Haven, Poly Pizza, Sketchfab) использовались только для
+поиска и оценки подходящих объектов; ни один сторонний файл не копировался.
+Поэтому атрибуция третьим лицам для пилотного набора не требуется.
+
+## Состав
+
+| Пак | Модели |
+|---|---|
+| `shared` | `bench`, `barrier`, `crate`, `barrel` |
+| `stadium` | `stadium_gantry`, `stadium_floodlight`, `stadium_scoreboard` |
+| `forest` | `tree_pine`, `tree_birch`, `rock_boulder`, `log`, `stump` |
+| `city` | `city_building_a`…`city_building_f`, `street_lamp`, `kiosk`, `tree_birch` |
+| `village` | `izba_a`, `izba_b`, `village_church`, `village_well`, `village_cart`, `village_haystack`, `village_fence`, `tree_pine`, `tree_birch` |
+
+## Правила сопровождения
+
+- Исходники и генератор: `blender/src/` (`pilot_assets.py`, `kit.py`,
+  `nature_props.py`, `city.py`, `village.py`, `stadium.py`).
+- Пересборка: `blender --factory-startup --background --python blender/src/pilot_assets.py`.
+- После изменения GLB пересобрать `public/fly-relay.zip` и прогнать
+  `node tools/check-assets.mjs`, `node tools/test-browser-assets.mjs`.
+- Ассеты необязательны: без них (`?assets=off`) и во время загрузки уровень
+  показывает процедурные фолбэки из `public/app.js`.
+- GLB-шаблоны и материалы кэшируются на сессию; `clearLevelRoot()` удаляет
+  только экземпляры/инстансы уровня и не освобождает общие ресурсы.

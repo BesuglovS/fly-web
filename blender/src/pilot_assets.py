@@ -19,6 +19,7 @@ import stadium as S
 import expansion_a as EA
 import expansion_b as EB
 import expansion_c as EC
+import expansion_d as ED
 
 ASSETS = {
     'tree_pine': N.tree_pine,
@@ -59,6 +60,16 @@ ASSETS = {
     'city17_checkpoint': EC.city17_checkpoint,
     'ravenholm_church': EC.ravenholm_church,
     'ravenholm_sawmill': EC.ravenholm_sawmill,
+    'race_gate': ED.race_gate,
+    'start_arch_loop': ED.start_arch_loop,
+    'start_arch_sport_city17': ED.start_arch_sport_city17,
+    'start_arch_sport_ravenholm': ED.start_arch_sport_ravenholm,
+    'compact_city_gable_a': ED.compact_city_gable_a,
+    'compact_city_gable_b': ED.compact_city_gable_b,
+    'compact_airport_hub': ED.compact_airport_hub,
+    'compact_night_tower': ED.compact_night_tower,
+    'compact_industrial_hall': ED.compact_industrial_hall,
+    'compact_night_office': ED.compact_night_office,
 }
 
 

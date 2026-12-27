@@ -87,7 +87,7 @@ const PACKS = {
 async function loadAndWait(id) {
   const r = await evalExpr(`(() => { if (!window.flyLoadLevel) return 'no-hook'; window.flyLoadLevel(${JSON.stringify(id)}); return 'ok'; })()`);
   if (r !== 'ok') throw new Error(`${id}: ${r}`);
-  const wait = await evalExpr(`window.flyPreloadAssets(${JSON.stringify(PACKS[id])}).then(() => true)`);
+  const wait = await evalExpr(`window.flyPreloadAssets().then(() => true)`);
   if (!wait) throw new Error(`${id}: preload failed`);
   await sleep(350);
   return evalExpr(`window.flyDebugAssets()`);

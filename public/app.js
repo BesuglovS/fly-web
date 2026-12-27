@@ -11990,17 +11990,23 @@ const PILOT_TERRAIN_PACKS = {
   metro:'metro', skyport:'skyport', foundry:'foundry', city17:'city17', ravenholm:'ravenholm',
 };
 function pilotAssetPackForLevel(lv){
-  if(!lv) return null;
-  if(lv.terrain && PILOT_TERRAIN_PACKS[lv.terrain]) return PILOT_TERRAIN_PACKS[lv.terrain];
-  if(lv.race && lv.map === 'stadium') return 'stadium';
-  if(lv.free) return (typeof cfg !== 'undefined' && cfg.map === 'city') ? ['free', 'free_city'] : 'free';
-  if(!lv.race) return 'free';
-  return null;
+  if(!lv) return [];
+  const packs = [];
+  if(lv.terrain && PILOT_TERRAIN_PACKS[lv.terrain]) packs.push(PILOT_TERRAIN_PACKS[lv.terrain]);
+  else if(lv.race && lv.map === 'stadium') packs.push('stadium');
+  else if(lv.free) packs.push((typeof cfg !== 'undefined' && cfg.map === 'city') ? 'free_city' : 'free');
+  else if(!lv.race) packs.push('free');
+  if(lv.race && lv.map !== 'stadium'){
+    packs.push('gates');
+    if(lv.terrain !== 'forest') packs.push('arches');
+  }
+  if(['skyport', 'foundry', 'city17'].includes(lv.terrain)) packs.push('compact');
+  if(lv.free) packs.push('free');
+  return Array.from(new Set(packs));
 }
 function preloadPilotAssets(lv){
   const packs = pilotAssetPackForLevel(lv);
-  if(Array.isArray(packs)) packs.forEach(p => preloadPack(p));
-  else if(packs) preloadPack(packs);
+  packs.forEach(p => preloadPack(p));
   return packs;
 }
 function addLevelAsset(key, opts, fallback){
@@ -12171,25 +12177,35 @@ function buildRaceGate(g, idx){
   g.baseColor = g.baseColor || 0xffb03a;
   g.mat = new THREE.MeshStandardMaterial({ color:g.baseColor, emissive:g.baseColor, emissiveIntensity:.35, roughness:.45, metalness:.15 });
   const grp = new THREE.Group();
-  /* Рама — 8 одинаковых боксов в одном InstancedMesh: одна отрисовка на
-     ворота вместо четырёх стоек/перекладин и четырёх косынок. */
-  const frame = new THREE.InstancedMesh(A.unitBox, g.mat, 8);
-  frame.castShadow = true; frame.receiveShadow = false;
-  const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), sc4 = new THREE.Vector3(), tr4 = new THREE.Vector3();
-  const setPart = (i, x, y, sx, sy, sz)=>{
-    tr4.set(x, y, 0); sc4.set(sx, sy, sz); m4.compose(tr4, q4, sc4); frame.setMatrixAt(i, m4);
-  };
-  const span = r*2 + t*2;
-  setPart(0, -(r+t/2), 0, t, span, t);
-  setPart(1,  (r+t/2), 0, t, span, t);
-  setPart(2, 0,  (r+t/2), span, t, t);
-  setPart(3, 0, -(r+t/2), span, t, t);
-  let gi = 4;
-  for(const sx of [-1,1]) for(const sy of [-1,1]){
-    setPart(gi++, sx*(r-t*0.1), sy*(r-t*0.1), t*1.25, t*1.25, t*1.25);
-  }
-  frame.instanceMatrix.needsUpdate = true;
-  grp.add(frame);
+  /* Рама — GLB (одна отрисовка, один материал g.mat); до загрузки — прежние
+     8 боксов в InstancedMesh. Сетка, баннер и номер остаются сверху. */
+  const frameRoot = spawnAsset('race_gate', {
+    scale: r / 3.0,
+    onAsset: (clone)=>{
+      clone.traverse(o => {
+        if(o.isMesh){ o.material = g.mat; o.castShadow = true; o.receiveShadow = false; }
+      });
+    },
+  }, (fb)=>{
+    const frame = new THREE.InstancedMesh(A.unitBox, g.mat, 8);
+    frame.castShadow = true; frame.receiveShadow = false;
+    const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), sc4 = new THREE.Vector3(), tr4 = new THREE.Vector3();
+    const setPart = (i, x, y, sx, sy, sz)=>{
+      tr4.set(x, y, 0); sc4.set(sx, sy, sz); m4.compose(tr4, q4, sc4); frame.setMatrixAt(i, m4);
+    };
+    const span = r*2 + t*2;
+    setPart(0, -(r+t/2), 0, t, span, t);
+    setPart(1,  (r+t/2), 0, t, span, t);
+    setPart(2, 0,  (r+t/2), span, t, t);
+    setPart(3, 0, -(r+t/2), span, t, t);
+    let gi = 4;
+    for(const sx of [-1,1]) for(const sy of [-1,1]){
+      setPart(gi++, sx*(r-t*0.1), sy*(r-t*0.1), t*1.25, t*1.25, t*1.25);
+    }
+    frame.instanceMatrix.needsUpdate = true;
+    fb.add(frame);
+  });
+  grp.add(frameRoot);
   const net = new THREE.Mesh(A.unitPlane, A.gateNet);
   net.scale.set(r*2, r*2, 1);
   net.renderOrder = 2; grp.add(net);
@@ -12918,13 +12934,15 @@ function buildLoopStartArch(pathFn, terrainFn, matColor){
   const AH = 5.5, AW = 7.6;
   const arch = new THREE.Group();
   const archMat = new THREE.MeshStandardMaterial({ color:matColor, roughness:.6, metalness:.3 });
-  const postGeo = new THREE.BoxGeometry(0.35, AH, 0.35);
-  for(const sx of [-1, 1]){
-    const post = new THREE.Mesh(postGeo, archMat);
-    post.position.set(sx*AW/2, AH/2, 0); post.castShadow = true; arch.add(post);
-  }
-  const beam = new THREE.Mesh(new THREE.BoxGeometry(AW + 0.35, 0.4, 0.4), archMat);
-  beam.position.y = AH; beam.castShadow = true; arch.add(beam);
+  arch.add(spawnAsset('start_arch_loop', {}, (fb)=>{
+    const postGeo = new THREE.BoxGeometry(0.35, AH, 0.35);
+    for(const sx of [-1, 1]){
+      const post = new THREE.Mesh(postGeo, archMat);
+      post.position.set(sx*AW/2, AH/2, 0); post.castShadow = true; fb.add(post);
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(AW + 0.35, 0.4, 0.4), archMat);
+    beam.position.y = AH; beam.castShadow = true; fb.add(beam);
+  }));
   const banner = new THREE.Mesh(
     new THREE.PlaneGeometry(AW, 1.1),
     new THREE.MeshBasicMaterial({ map: makeTextTexture('СТАРТ · ФИНИШ', 512, 96, '#0d1117', '#ffe066', 'bold 54px sans-serif'), transparent:true, side:THREE.DoubleSide })
@@ -14677,13 +14695,58 @@ function addElevatorRig(x, z, y0, y1, color, dyn, phase){
   });
 }
 
+const COMPACT_BUILDING_VARIANTS = {
+  airport: [
+    { key:'compact_night_office', w:9, h:20.48, d:8, roof:'flat' },
+    { key:'compact_airport_hub', w:9, h:23.68, d:9, roof:'flat' },
+    { key:'compact_night_tower', w:8, h:33.28, d:8, roof:'flat' },
+  ],
+  industrial: [
+    { key:'compact_industrial_hall', w:10, h:14.08, d:9, roof:'flat' },
+    { key:'compact_night_office', w:9, h:20.48, d:8, roof:'flat' },
+    { key:'compact_night_tower', w:8, h:33.28, d:8, roof:'flat' },
+  ],
+  night: [
+    { key:'compact_city_gable_a', w:8, h:13.4, d:8, roof:'gable', roofH:3.2, wallH:10.2 },
+    { key:'compact_city_gable_b', w:9, h:16.6, d:8, roof:'gable', roofH:3.2, wallH:13.0 },
+  ],
+};
+function compactVariantIndex(style, h){
+  if(style === 'night') return h < 15 ? 0 : 1;
+  if(style === 'airport') return h < 19 ? 0 : (h < 28 ? 1 : 2);
+  return h < 16 ? 0 : (h < 25 ? 1 : 2);
+}
+function compactBuildingFallback(g, items, V, style){
+  const tints = { airport:0x708090, industrial:0x6a6056, night:0x5a5148 };
+  const wallMat = new THREE.MeshStandardMaterial({ color:tints[style] || 0x6a6056, roughness:.88, metalness:.08 });
+  const roofMat = new THREE.MeshStandardMaterial({ color:0x2a2f36, roughness:.92 });
+  const unit = new THREE.BoxGeometry(1, 1, 1);
+  for(const it of items){
+    const w = V.w * it.sx, d = V.d * it.sz;
+    if(V.roof === 'gable'){
+      const bodyH = V.wallH * it.sy, roofH = V.roofH * it.sy;
+      const body = new THREE.Mesh(unit, wallMat);
+      body.scale.set(w, bodyH, d); body.position.set(it.x, it.y + bodyH/2, it.z);
+      body.castShadow = true; body.receiveShadow = true; g.add(body);
+      const roof = new THREE.Mesh(makeGableRoofGeo(w * 1.06, d * 1.08, roofH), roofMat);
+      roof.position.set(it.x, it.y + bodyH, it.z); roof.castShadow = true; g.add(roof);
+    } else {
+      const hReal = V.h * it.sy;
+      const body = new THREE.Mesh(unit, wallMat);
+      body.scale.set(w, hReal, d); body.position.set(it.x, it.y + hReal/2, it.z);
+      body.castShadow = true; body.receiveShadow = true; g.add(body);
+      const roof = new THREE.Mesh(unit, roofMat);
+      roof.scale.set(w + .3, .35, d + .3); roof.position.set(it.x, it.y + hReal + .18, it.z);
+      roof.castShadow = true; g.add(roof);
+    }
+  }
+}
 function addCompactBuildings(pathFn, pts, opts){
   const n = opts.count || 40;
   const radius = opts.radius || LOOP_PATH_R;
-  const facade = opts.facade || makeCityFacadeTexture();
-  const tints = opts.tints || [0xaab2bf, 0x939dad, 0xb8b0a3, 0x8792a4];
-  const mats = tints.map(c => new THREE.MeshStandardMaterial({ map:facade, color:c, roughness:.85 }));
-  const roofMat = new THREE.MeshStandardMaterial({ color:opts.roof || 0x30363e, roughness:.95 });
+  const style = opts.style || (opts.gable ? 'night' : 'industrial');
+  const variants = COMPACT_BUILDING_VARIANTS[style] || COMPACT_BUILDING_VARIANTS.industrial;
+  const buckets = variants.map(() => []);
   const placed = [];
   const roofDetails = [];
   const signs = [];
@@ -14702,39 +14765,29 @@ function addCompactBuildings(pathFn, pts, opts){
     if(opts.blocked && opts.blocked(x, z)) continue;
     if(placed.some(o => Math.abs(x-o.x) < (w+o.w)/2 + 2 && Math.abs(z-o.z) < (d+o.d)/2 + 2)) continue;
     placed.push({ x, z, w, d });
-    const mat = mats[(rnd() * mats.length) | 0];
-    const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-    box.position.set(x, h/2, z);
-    box.castShadow = true; box.receiveShadow = true;
-    levelRoot.add(box);
-    const roofH = 1.8 + rnd() * 2.4;
-    const roof = opts.gable
-      ? new THREE.Mesh(makeGableRoofGeo(w + .8, d + .8, roofH), roofMat)
-      : new THREE.Mesh(new THREE.BoxGeometry(w + .3, .35, d + .3), roofMat);
-    roof.position.set(x, h + (opts.gable ? 0 : .18), z);
-    roof.castShadow = true;
-    levelRoot.add(roof);
-    if(opts.solids){
-      if(opts.gable) addSolid(x, (h + roofH) / 2, z, w, h + roofH, d);
-      else addSolid(x, h/2, z, w, h, d);
-    }
-    if(!opts.gable && opts.ac && rnd() < .55){
-      roofDetails.push({ x:x + (rnd()-.5)*w*.5, y:h + .35, z:z + (rnd()-.5)*d*.5 });
-    }
-    if(opts.gable && rnd() < .35){
-      const chim = new THREE.Mesh(new THREE.BoxGeometry(.5, 1.6, .5),
-        new THREE.MeshStandardMaterial({ color:0x7a5a4a, roughness:1 }));
-      chim.position.set(x + w * .22, h + roofH * .7, z - d * .18);
-      levelRoot.add(chim);
+    const vi = compactVariantIndex(style, h);
+    const V = variants[vi];
+    const sy = Math.max(style === 'night' ? 0.82 : 0.76, Math.min(1.35, h / V.h));
+    const hReal = V.h * sy;
+    const it = { x, y:0, z, sx:w / V.w, sy, sz:d / V.d, yaw:0 };
+    buckets[vi].push(it);
+    if(opts.solids) addSolid(x, hReal/2, z, w, hReal, d);
+    if(V.roof !== 'gable' && opts.ac && rnd() < .55){
+      roofDetails.push({ x:x + (rnd()-.5)*w*.5, y:hReal, z:z + (rnd()-.5)*d*.5 });
     }
     if(opts.neon && rnd() < .38){
       signs.push({
-        x:x + nx*(w*.5 + .08), y:h*.55 + rnd()*h*.25, z:z + nz*(w*.5 + .08),
+        x:x + nx*(w*.5 + .08), y:hReal*.55 + rnd()*hReal*.25, z:z + nz*(w*.5 + .08),
         yaw:Math.atan2(nx, nz), w:1.8 + rnd()*2.6, h:.22 + rnd()*.45,
         color:opts.signColors ? opts.signColors[(rnd()*opts.signColors.length)|0] : 0x00d4ff,
       });
     }
   }
+  buckets.forEach((items, vi) => {
+    if(!items.length) return;
+    const V = variants[vi];
+    addLevelInstancedAsset(V.key, items, (g)=>compactBuildingFallback(g, items, V, style));
+  });
   if(roofDetails.length){
     const ac = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, .6, .8),
       new THREE.MeshStandardMaterial({ color:0x9aa3ad, roughness:.8, metalness:.2 }), roofDetails.length);
@@ -15739,6 +15792,7 @@ function buildSkyport(){
 
   /* Плотная застройка вокруг перрона: терминалы, офисы, склады и парковки. */
   addCompactBuildings(skyportPath, pts, {
+    style:'airport',
     count: 52, offMin: 14, offMax: 32,
     wMin: 7, wMax: 14, dMin: 7, dMax: 14, hMin: 10, hMax: 32,
     radius: 190, clear: 6, solids: true, ac: true, neon: true,
@@ -15896,6 +15950,7 @@ function buildFoundry(){
 
   /* Плотная промышленная застройка вокруг кольца. */
   addCompactBuildings(foundryPath, pts, {
+    style:'industrial',
     count: 56, offMin: 14, offMax: 32,
     wMin: 7, wMax: 15, dMin: 7, dMax: 15, hMin: 8, hMax: 28,
     radius: 210, clear: 5, solids: true, ac: false, neon: true,
@@ -16640,12 +16695,20 @@ function buildSportStartArch(sport, color, theme){
     color:color, roughness:theme === 'wood' ? .9 : .58,
     metalness:theme === 'wood' ? .05 : .35,
   });
-  for(const sx of [-1, 1]){
-    const post = new THREE.Mesh(new THREE.BoxGeometry(.55, H, .55), mat);
-    post.position.set(sx * W / 2, H / 2, 0); post.castShadow = true; grp.add(post);
-  }
-  const beam = new THREE.Mesh(new THREE.BoxGeometry(W + .6, .5, .5), mat);
-  beam.position.y = p.y + 4.4; beam.castShadow = true; grp.add(beam);
+  const oldArch = (fb)=>{
+    for(const sx of [-1, 1]){
+      const post = new THREE.Mesh(new THREE.BoxGeometry(.55, H, .55), mat);
+      post.position.set(sx * W / 2, H / 2, 0); post.castShadow = true; fb.add(post);
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(W + .6, .5, .5), mat);
+    beam.position.y = p.y + 4.4; beam.castShadow = true; fb.add(beam);
+  };
+  /* Тематическая GLB-арка построена под высоту дороги 7 м (Сити-17) и 6 м
+     (Равенхольм); при другом p.y остаётся процедурный вариант. */
+  const archKey = theme === 'wood' ? 'start_arch_sport_ravenholm' : 'start_arch_sport_city17';
+  const archBaseY = theme === 'wood' ? 6 : 7;
+  if(Math.abs(p.y - archBaseY) < 0.05) grp.add(spawnAsset(archKey, {}, oldArch));
+  else oldArch(grp);
   const banner = new THREE.Mesh(
     new THREE.PlaneGeometry(W - .4, 1.2),
     new THREE.MeshBasicMaterial({
@@ -17241,6 +17304,7 @@ function buildCity17(){
 
   /* Европейские кварталы: узкие дома с двускатными крышами. */
   addCompactBuildings(city17Path, pts, {
+    style:'night',
     count: 58, offMin: 14, offMax: 29,
     wMin: 7, wMax: 13, dMin: 8, dMax: 14, hMin: 10, hMax: 26,
     radius: 212, clear: 6, solids: true, ac: false, neon: true, gable: true,

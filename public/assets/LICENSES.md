@@ -35,13 +35,17 @@
 | `city17` | `city17_citadel`, `city17_checkpoint` |
 | `ravenholm` | `ravenholm_church`, `ravenholm_sawmill` |
 | `free` / `free_city` | деревья, валуны, ящики, бочки, лавки; городские здания и фонари для свободного полёта |
+| `gates` | `race_gate` — единая рама ворот (масштаб по радиусу ворот) |
+| `arches` | `start_arch_loop`, `start_arch_sport_city17`, `start_arch_sport_ravenholm` |
+| `compact` | `compact_airport_hub`, `compact_night_tower`, `compact_night_office`, `compact_industrial_hall`, `compact_city_gable_a/b` |
 
 ## Правила сопровождения
 
 - Исходники и генератор: `blender/src/` (`pilot_assets.py`, `kit.py`,
   `nature_props.py`, `city.py`, `village.py`, `stadium.py`, `expansion_a.py`
   (карьер/порт/завод), `expansion_b.py` (перевал/метро/аэропорт),
-  `expansion_c.py` (Сити-17/Равенхольм)).
+  `expansion_c.py` (Сити-17/Равенхольм), `expansion_d.py` (рама ворот,
+  стартовые арки, компактная застройка).
 - Пересборка: `blender --factory-startup --background --python blender/src/pilot_assets.py`.
 - После изменения GLB пересобрать `public/fly-relay.zip` и прогнать
   `node tools/check-assets.mjs`, `node tools/test-browser-assets.mjs`.

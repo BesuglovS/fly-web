@@ -94,6 +94,22 @@
       "tree_birch",
       "street_lamp",
       "barrier"
+    ],
+    "gates": [
+      "race_gate"
+    ],
+    "arches": [
+      "start_arch_loop",
+      "start_arch_sport_city17",
+      "start_arch_sport_ravenholm"
+    ],
+    "compact": [
+      "compact_city_gable_a",
+      "compact_city_gable_b",
+      "compact_airport_hub",
+      "compact_night_tower",
+      "compact_industrial_hall",
+      "compact_night_office"
     ]
   },
   "assets": {
@@ -283,6 +299,36 @@
     },
     "ravenholm_sawmill": {
       "file": "models/ravenholm_sawmill.glb"
+    },
+    "race_gate": {
+      "file": "models/race_gate.glb"
+    },
+    "start_arch_loop": {
+      "file": "models/start_arch_loop.glb"
+    },
+    "start_arch_sport_city17": {
+      "file": "models/start_arch_sport_city17.glb"
+    },
+    "start_arch_sport_ravenholm": {
+      "file": "models/start_arch_sport_ravenholm.glb"
+    },
+    "compact_city_gable_a": {
+      "file": "models/compact_city_gable_a.glb"
+    },
+    "compact_city_gable_b": {
+      "file": "models/compact_city_gable_b.glb"
+    },
+    "compact_airport_hub": {
+      "file": "models/compact_airport_hub.glb"
+    },
+    "compact_night_tower": {
+      "file": "models/compact_night_tower.glb"
+    },
+    "compact_industrial_hall": {
+      "file": "models/compact_industrial_hall.glb"
+    },
+    "compact_night_office": {
+      "file": "models/compact_night_office.glb"
     }
   }
 }

@@ -160,8 +160,14 @@ export function spawnAsset(key, opts, fallbackFactory){
   root.name = 'asset:' + key;
   root.userData.assetKey = key;
   applyRootTransform(root, opts);
+  const attachTemplate = (t) => {
+    const clone = cloneTemplate(t);
+    if(opts && typeof opts.onAsset === 'function') opts.onAsset(clone);
+    root.add(clone);
+    state.instances++;
+  };
   const tpl = templates.get(key);
-  if(tpl){ root.add(cloneTemplate(tpl)); state.instances++; return root; }
+  if(tpl){ attachTemplate(tpl); return root; }
   if(fallbackFactory) fallbackFactory(root);
   if(DISABLED) return root;
   root.userData.assetPending = true;
@@ -169,10 +175,8 @@ export function spawnAsset(key, opts, fallbackFactory){
     if(!root.userData.assetPending) return;
     root.userData.assetPending = false;
     disposeFallback(root);
-    if(t){
-      root.add(cloneTemplate(t));
-      state.instances++;
-    } else if(fallbackFactory) fallbackFactory(root);
+    if(t) attachTemplate(t);
+    else if(fallbackFactory) fallbackFactory(root);
   });
   root.userData.assetCancel = () => {
     root.userData.assetPending = false;

@@ -81,7 +81,8 @@
     ],
     "city17": [
       "city17_citadel",
-      "city17_checkpoint"
+      "city17_checkpoint",
+      "city17_barge"
     ],
     "ravenholm": [
       "ravenholm_church",
@@ -405,6 +406,9 @@
     },
     "drone_rival_hexa": {
       "file": "models/drone_rival_hexa.glb"
+    },
+    "city17_barge": {
+      "file": "models/city17_barge.glb"
     }
   }
 }

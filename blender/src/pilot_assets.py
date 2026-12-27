@@ -23,6 +23,7 @@ import expansion_d as ED
 import expansion_e as EE
 import expansion_f as EF
 import expansion_g as EG
+import expansion_h as EH
 
 ASSETS = {
     'tree_pine': N.tree_pine,
@@ -91,6 +92,7 @@ ASSETS = {
     'drone_rival_base': EG.drone_rival_base,
     'drone_rival_racing': EG.drone_rival_racing,
     'drone_rival_hexa': EG.drone_rival_hexa,
+    'city17_barge': EH.city17_barge,
 }
 
 

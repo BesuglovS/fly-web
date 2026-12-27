@@ -16958,15 +16958,17 @@ function addCityCanal(dyn){
   /* Баржа с контейнером. */
   const barge = new THREE.Group();
   barge.position.set(cx, .45, 30);
-  const hull = new THREE.Mesh(new THREE.BoxGeometry(5, 1.4, 14),
-    new THREE.MeshStandardMaterial({ color:0x3a444e, roughness:.8, metalness:.2 }));
-  hull.position.y = .7; hull.castShadow = true; barge.add(hull);
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(3.6, 2.4, 4),
-    new THREE.MeshStandardMaterial({ color:0x8a929c, roughness:.8 }));
-  cabin.position.set(0, 2.3, -3.6); barge.add(cabin);
-  const crate = new THREE.Mesh(new THREE.BoxGeometry(4, 2.2, 5),
-    new THREE.MeshStandardMaterial({ color:0x8a5a2b, roughness:.95 }));
-  crate.position.set(0, 2.2, 3.2); barge.add(crate);
+  barge.add(spawnAsset('city17_barge', {}, (fb)=>{
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(5, 1.4, 14),
+      new THREE.MeshStandardMaterial({ color:0x3a444e, roughness:.8, metalness:.2 }));
+    hull.position.y = .7; hull.castShadow = true; fb.add(hull);
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(3.6, 2.4, 4),
+      new THREE.MeshStandardMaterial({ color:0x8a929c, roughness:.8 }));
+    cabin.position.set(0, 2.3, -3.6); fb.add(cabin);
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(4, 2.2, 5),
+      new THREE.MeshStandardMaterial({ color:0x8a5a2b, roughness:.95 }));
+    crate.position.set(0, 2.2, 3.2); fb.add(crate);
+  }));
   levelRoot.add(barge);
   if(dyn){
     dyn.push((t)=>{

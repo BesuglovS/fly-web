@@ -3137,15 +3137,20 @@ function sanitizeCompGateTimes(raw, gateCount, elapsedSec, opts) {
     const n = Number(v);
     if (!Number.isFinite(n) || n < 0) {
       if (!repair) return null;
-      break;
+      /* BD-14/BUG-03: не рвём массив — gt позиционный (индекс = номер ворот),
+         поэтому невалидную точку заменяем предыдущей, сохраняя хвост. */
+      const safe = prev >= 0 ? prev : 0;
+      out.push(safe);
+      prev = safe;
+      continue;
     }
     if (repair) {
-      /* BD-14: чиним монотонный префикс (clamp к серверному elapsed),
-         хвост после первого нарушения отбрасываем вместо потери всего gt. */
+      /* BD-14: чиним монотонность (clamp к серверному elapsed и к prev),
+         чтобы один сбой в середине не терял последующие валидные ворота. */
       const clamped = Math.min(maxMs, Math.round(n));
-      if (clamped < prev) break;
-      out.push(clamped);
-      prev = clamped;
+      const safe = Math.max(prev, clamped);
+      out.push(safe);
+      prev = safe;
     } else {
       if (n > maxMs || n < prev) return null;
       out.push(Math.round(n));

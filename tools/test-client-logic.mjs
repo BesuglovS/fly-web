@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { compassTicks, activeRaceTime } from '../public/fpv-utils.js';
 import { escapeHtml, fmtSec, fmtTime } from '../public/ui-format.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from '../public/net-clock.js';
-import { normalizeQuat, slerpQuat, sampleAt, replayDuration, replayHasTimeline, timelineStateAt, timelineRevision, gateTimesAt, sampleMetaAt, sampleExtrasAt, sampleSticksAt } from '../public/replay-player.js';
+import { normalizeQuat, slerpQuat, sampleAt, replayDuration, replayHasTimeline, timelineStateAt, timelineRevision, replayDataRev, REPLAY_DATA_REV_MS, gateTimesAt, sampleMetaAt, sampleExtrasAt, sampleSticksAt } from '../public/replay-player.js';
 import { replayApiMode, replayListUrl, replayGetUrl, replayDownloadUrl, replayDownloadZipUrl, replayDeleteUrl } from '../public/replay-api.js';
 import {
   createStudioState, studioSetEnabled, studioManualView, studioManualShot, studioArmBit,
@@ -174,6 +174,34 @@ check('повтор v2: таймлайн состояния пилота и ре
   assert.equal(timelineRevision([{ timeline }, { timeline: [[0, 2, 0, 2]] }], 600), 3);
   assert.equal(timelineRevision([{ timeline }, { timeline: [[0, 2, 0, 2]] }], 50), 1);
   assert.equal(timelineRevision([], 600), 0);
+  /* BUG-02: dataRev растёт по времени даже без новых записей таймлайна. */
+  const revA = replayDataRev([{ timeline }], 600, false);
+  const revB = replayDataRev([{ timeline }], 600 + REPLAY_DATA_REV_MS, false);
+  assert.ok(revB > revA, `dataRev должен расти по времени: ${revA} → ${revB}`);
+  assert.ok(replayDataRev([{ timeline }], 600, true) > revA, 'конец записи добавляет ревизию');
+  assert.equal(replayDataRev([{ timeline }], NaN, false),
+    timelineRevision([{ timeline }], NaN));
+});
+
+check('повтор v2: dataRev подтверждает обгон при неизменном таймлайне', () => {
+  const timeline = [[0, 1, 0, 0]];
+  const pilots = [{ timeline }, { timeline }];
+  const mk = (id, place, prog) => ({
+    id, name: 'П' + id, place, prog, done: false, failed: false,
+    x: 0, y: 1, z: id * 10, speed: 5, alt: 2,
+  });
+  const snap = (tMs, list) => ({
+    running: true, phase: 'running', totalGates: 40, clockMs: tMs,
+    dataRev: replayDataRev(pilots, tMs, false), pilots: list,
+  });
+  const s = createStudioState();
+  studioSetEnabled(s, true, 0);
+  studioStep(s, snap(1000, [mk(1, 1, 5), mk(2, 2, 5)]), 1000);
+  studioStep(s, snap(1100, [mk(2, 1, 5), mk(1, 2, 5)]), 1100);
+  const res = studioStep(s, snap(1400, [mk(2, 1, 5), mk(1, 2, 5)]), 1400);
+  const ev = res.events.find(e => e.kind === 'lead');
+  assert.ok(ev, 'смена лидера должна подтвердиться без новой записи timeline');
+  assert.match(ev.text, /Новый лидер: П2/);
 });
 
 check('повторы: API локального релея и сайта', () => {
@@ -866,6 +894,10 @@ check('студия: ручной TAKE любого плана и возврат
   assert.equal(taken.shot.kind, 'chase');
   const gone = studioStep(s, snap([p(2, 2, 10, 10)], 5400), 1600);
   assert.equal(gone.manual, false, 'исчезнувший борт возвращает авто');
+  const resetEv = gone.events.find(e => e.kind === 'manual');
+  assert.ok(resetEv, 'оператор видит событие о сбросе ручного выбора');
+  assert.match(resetEv.text, /Ручной выбор сброшен/);
+  assert.equal(resetEv.priority, EVENT_PRIORITY.manual);
   studioArmBit(s, 'battle', 1700);
   assert.equal(s.armedBit.bit, 'battle');
 });

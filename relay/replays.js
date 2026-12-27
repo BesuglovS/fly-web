@@ -794,7 +794,11 @@ function addRace(roomId, info, race, now) {
     const rec = finMs != null ? [t, prog, timeMs, flags, finMs] : [t, prog, timeMs, flags];
     const changed = !prev || prev[1] !== rec[1] || prev[2] !== rec[2]
       || prev[3] !== rec[3] || (prev[4] == null ? null : prev[4]) !== (rec[4] == null ? null : rec[4]);
-    if (changed && list.length < MAX_TIMELINE_PER_PILOT) list.push(rec);
+    /* D-02: heartbeat таймлайна раз в 2 с — ревизия повтора (dataRev) растёт
+       даже на статичном участке; запись дублирует состояние, а не gt (gt
+       хранится отдельно в pilot.gt и обновляется всегда). */
+    const heartbeat = !!prev && (t - Number(prev[0] || 0)) >= 2000;
+    if ((changed || heartbeat) && list.length < MAX_TIMELINE_PER_PILOT) list.push(rec);
     if (t > session.maxT) session.maxT = t;
     return true;
   } catch (err) {

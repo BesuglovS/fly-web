@@ -184,6 +184,17 @@ export function timelineRevision(pilots, timeMs) {
   return sum;
 }
 
+/* Шаг «пакетов» в режиссёрском повторе (мс): в live dataRev растёт с каждым
+   race-пакетом, а в повторе одного timeline мало — между сменами прогресса
+   ревизия должна меняться по времени, иначе подтверждение обгонов
+   (pendingMoves в studioStep) ждёт следующей записи таймлайна. */
+export const REPLAY_DATA_REV_MS = 250;
+export function replayDataRev(pilots, timeMs, atEnd) {
+  const t = Number(timeMs);
+  const bucket = Number.isFinite(t) ? Math.floor(Math.max(0, t) / REPLAY_DATA_REV_MS) : 0;
+  return timelineRevision(pilots, t) + bucket + (atEnd ? 1 : 0);
+}
+
 /**
  * Времена ворот, уже пройденные к моменту timeMs (срез по времени, без
  * «утечки будущего» из полного gt). Бинарный поиск по неубывающему массиву.

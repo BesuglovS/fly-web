@@ -4,7 +4,7 @@ import { compassTicks, activeRaceTime } from './fpv-utils.js';
 import { elapsedFromServer, countdownFromDeadline, clockSkewSample, deadlineFromServer } from './net-clock.js';
 import {
   sampleAt, replayDuration, replayHasTimeline, timelineStateAt, timelineRevision,
-  gateTimesAt, sampleMetaAt, sampleExtrasAt, sampleSticksAt,
+  replayDataRev, gateTimesAt, sampleMetaAt, sampleExtrasAt, sampleSticksAt,
 } from './replay-player.js';
 import { replayApiMode, replayGetUrl } from './replay-api.js';
 import { buildRaceLine } from './race-line.js';
@@ -21568,7 +21568,7 @@ function replayDirectorSnapshot(timeMs){
     phase,
     totalGates: Math.max(1, levelGates ? levelGates.length : 1),
     clockMs: Math.max(0, timeMs),
-    dataRev: timelineRevision(replayState.pilots, timeMs) + (atEnd ? 1 : 0),
+    dataRev: replayDataRev(replayState.pilots, timeMs, atEnd),
     pilots,
   };
 }
@@ -21822,7 +21822,7 @@ function replayStickHudSync(res){
     replayState.stickHudKey = key;
     titleEl.textContent = 'СТИКИ · ' + list.map(p => p.name || 'Гонщик').join(' · ');
     padsEl.innerHTML = list.map(p =>
-      '<div class="rp-stick-item" data-stick-replay="' + p.id + '">' +
+      '<div class="rp-stick-item" data-stick-replay="' + escapeHtml(String(p.id)) + '">' +
         '<div class="rp-stick-name">' + escapeHtml(p.name || 'Гонщик') + '</div>' +
         specStickPadsMarkup() +
       '</div>').join('');
@@ -21928,7 +21928,15 @@ async function replayBoot(){
     replayState.timeMs = 0;
     replayState.speed = 1;
     replayState.hasTimeline = replayHasTimeline(data);
-    replayState.view = replayState.hasTimeline && REPLAY_QS.get('director') === '1'
+    /* Deep-link: ?replay=<id>&t=<ms>&director=1&shot=<key> — открыть момент
+       (в мс от старта) и/или сразу режиссёрский вид. Неизвестный shot не
+       ломает загрузку: достаточно включить режиссёра на этом времени. */
+    const deepTargetRaw = Number(REPLAY_QS.get('t'));
+    const deepTargetMs = Number.isFinite(deepTargetRaw) && deepTargetRaw > 0
+      ? Math.round(deepTargetRaw) : 0;
+    const deepShot = String(REPLAY_QS.get('shot') || '').trim();
+    const deepDirector = REPLAY_QS.get('director') === '1' || !!deepShot;
+    replayState.view = replayState.hasTimeline && deepDirector
       ? 'director' : 'overview';
     replayState.seeking = false;
     replayState.camInit = false;
@@ -21955,6 +21963,12 @@ async function replayBoot(){
     replayApplyPoses(0);
     replayState.ready = true;
     replayState.playing = replayState.durationMs > 0;
+    if(deepTargetMs > 0){
+      /* Ссылка на момент: остаёмся на паузе в нужной точке, чтобы зритель
+         мог осмотреться и нажать «Играть». */
+      replayState.playing = false;
+      replaySeekTo(Math.min(replayState.durationMs, deepTargetMs));
+    }
     replayUpdatePlayState();
   }catch(err){
     replayHudError(err && err.message ? err.message : 'ошибка сети');

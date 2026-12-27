@@ -311,6 +311,29 @@ try {
     const panel = document.getElementById('rpStickPanel');
     return panel && panel.hidden ? { ok: true } : null;
   }, 2000, 'replay sticks hidden on overview');
+
+  /* D-04: deep-link на момент и режиссёрский вид (?replay=id&t=3200&director=1). */
+  await cdpCall('Page.navigate', {
+    url: `http://127.0.0.1:${relayPort}/?replay=${encodeURIComponent(rec.id)}&director=1&t=3200`,
+  });
+  const deep = await waitExpr(() => {
+    const btn = document.querySelector('#rpViews button[data-replay-view="director"]');
+    const st = document.getElementById('rpDirStatus');
+    const time = document.getElementById('rpTime');
+    const play = document.getElementById('rpPlay');
+    if (!btn || !st || !time || !play) return null;
+    if (!btn.classList.contains('sel') || st.hidden) return null;
+    return { time: time.textContent || '', status: st.textContent || '', play: play.textContent || '' };
+  }, 15000, 'replay deep link');
+  if (!/^3\.2 с/.test(deep.time)) {
+    throw new Error('deep-link не перемотал повтор на 3.2 с: ' + JSON.stringify(deep));
+  }
+  if (!/Играть/.test(deep.play)) {
+    throw new Error('deep-link должен открывать момент на паузе: ' + JSON.stringify(deep));
+  }
+  if (!/🎬/.test(deep.status)) {
+    throw new Error('deep-link не включил режиссёрский вид: ' + JSON.stringify(deep));
+  }
   if (cdpState.exceptions.length) {
     throw new Error('JS exceptions: ' + JSON.stringify(cdpState.exceptions.map(
       (e) => e.exception?.description || e.text || 'exception',

@@ -219,6 +219,38 @@ test('модуль записи: телеметрия, переподключе�
   }
 });
 
+test('модуль записи: heartbeat таймлайна и gt без смены прогресса', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-heartbeat-'));
+  try {
+    assert.equal(replays.initReplays({ dataDir: dir }), true);
+    replays.begin({
+      roomId: 9, kind: 'room', startedAt: 1000,
+      pilots: [{ key: 'u:1', userId: 1, clientId: 1, name: 'Пилот' }],
+    });
+    assert.equal(replays.addSample(9, { clientId: 1 }, [0, 1, 0], [0, 0, 0, 1], 1100), true);
+    /* t = 500: первая запись таймлайна. */
+    assert.equal(replays.addRace(9, { clientId: 1 }, { prog: 2, time: 0.4, gt: [100, 350] }, 1500), true);
+    /* t = 650: gt уточнился без изменения prog/time — pilot.gt обновляется. */
+    assert.equal(replays.addRace(9, { clientId: 1 }, { prog: 2, time: 0.4, gt: [100, 360] }, 1650), true);
+    /* t = 2500: то же состояние, но прошло ≥2 с — heartbeat-запись. */
+    assert.equal(replays.addRace(9, { clientId: 1 }, { prog: 2, time: 0.4, gt: [100, 360] }, 3500), true);
+    /* t = 2650 (<2 с после heartbeat): дубль без изменений не пишется. */
+    assert.equal(replays.addRace(9, { clientId: 1 }, { prog: 2, time: 0.4, gt: [100, 360] }, 3650), true);
+    const entry = replays.finish(9, {
+      results: [{ user_id: 1, name: 'Пилот', place: 1, fin: null, time: 0, prog: 2, done: false, failed: false }],
+    });
+    assert.ok(entry);
+    const full = replays.get(entry.id);
+    assert.deepEqual(full.pilots[0].timeline, [
+      [500, 2, 400, 0],
+      [2500, 2, 400, 0],
+    ], 'heartbeat пишется раз в 2 с, дубли внутри окна не раздувают timeline');
+    assert.deepEqual(full.pilots[0].gt, [100, 360], 'gt обновляется независимо от записей timeline');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('модуль записи: ротация по числу записей и защита id', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-prune-'));
   try {
@@ -814,9 +846,10 @@ test('живой релей: заезд соревнования пишется 
   const adminRace = await admin.wait((m) => m.t === 'race' && m.sid);
   assert.equal(Number(adminRace.sid), 101);
   assert.deepEqual(adminRace.gt, [500, 1000]);
-  st2.send({ t: 'race', prog: 2, time: 1.1, done: false, failed: false, gt: [1200, 600] });
+  st2.send({ t: 'race', prog: 3, time: 1.1, done: false, failed: false, gt: [1200, 600, 1500] });
   const badGt = await admin.wait((m) => m.t === 'race' && Number(m.sid) === 102);
-  assert.deepEqual(badGt.gt, [1200], 'немонотонный gt: сохранён монотонный префикс, пакет не сломан');
+  assert.deepEqual(badGt.gt, [1200, 1200, 1500],
+    'немонотонный gt: значение прижато к prev, индекс ворот и валидный хвост сохранены');
   admin.send({ t: 'comp_finish' });
 
   const list = await waitReplays(port, 1);
@@ -849,7 +882,7 @@ test('живой релей: заезд соревнования пишется 
   assert.equal(pFirst.timeline[0][1], 5, 'prog из race-пакета в таймлайне');
   assert.deepEqual(pFirst.gt, [500, 1000], 'gt в таймлайне');
   assert.ok(Array.isArray(pSecond.timeline) && pSecond.timeline.length >= 1, 'таймлайн второго борта записан');
-  assert.deepEqual(pSecond.gt, [1200], 'монотонный префикс gt попал в запись');
+  assert.deepEqual(pSecond.gt, [1200, 1200, 1500], 'починенный gt с сохранённым хвостом попал в запись');
   assert.ok(pFirst.samples.some((s) => s.length === 16), 'st.v/ct/стики пишутся хвостом сэмпла (BD-13)');
   assert.ok(pFirst.samples.every((s) => s.length === 16 || s.length === 12 || s.length === 8),
     'невалидные стики/нет v — сэмпл остаётся валидным без выдуманных нулей');

@@ -48,7 +48,7 @@ const STUDIO_SWITCH_MARGIN = 0.18;
    тем крупнее событие для фильтра ленты, звука и будущих перехватов. */
 export const EVENT_PRIORITY = {
   record: 10, finish: 9, photo: 8, fail: 7, lead: 6, overtake: 6,
-  dropout: 5, rejoin: 4, duel: 4, sector: 3, gate: 2, start: 3,
+  dropout: 5, rejoin: 4, duel: 4, manual: 4, sector: 3, gate: 2, start: 3,
 };
 export const EVENT_MAJOR_MIN = 4;
 /* Сближение в дуэли: «борьба вот-вот начнётся», если B догоняет A за ≤ ETA с. */
@@ -1486,6 +1486,13 @@ export function studioStep(state, snap, now) {
   if (manual && state.overrideShot && shot && shot.kind === 'overview'
     && state.overrideShot.kind && state.overrideShot.kind !== 'overview'
     && state.overrideShot.kind !== 'grid' && state.overrideShot.kind !== 'podium') {
+    /* BUG-10: оператор должен видеть, что ручной TAKE сброшен, а не гадать,
+       почему в эфире снова авто-план. */
+    const lost = state.overrideShot;
+    const lostIds = (lost.ids || []).map(String).filter(Boolean);
+    const lostLabel = String(lost.label || lost.pilotId || lostIds[0] || 'фокус вне эфира');
+    addEvent(state, t, safeSnap.clockMs, 'manual',
+      'Ручной выбор сброшен: ' + lostLabel, lostIds);
     state.overrideView = '';
     state.overrideShot = null;
     state.overrideUntil = 0;

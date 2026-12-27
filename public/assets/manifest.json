@@ -94,7 +94,10 @@
       "rock_boulder",
       "crate",
       "barrel",
-      "bench"
+      "bench",
+      "rock_spire_a",
+      "rock_spire_b",
+      "rock_spire_c"
     ],
     "free_city": [
       "city_building_a",

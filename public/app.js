@@ -18857,7 +18857,9 @@ function buildMapDecor(kind, gates){
     }
     spawnTreeInstances(pines, birches, {});
   } else if(kind === 'canyon'){
-    const rocks = [];
+    /* скальные шпили a/b/c (как в карьере) вместо растянутых валунов */
+    const buckets = QUARRY_ROCK_KEYS.map(() => []);
+    let rn = 0;
     for(let i = 0; i < 42; i++){
       const a = rnd()*Math.PI*2, r = 18 + rnd()*200;
       const x = Math.cos(a)*r, z = Math.sin(a)*r;
@@ -18865,15 +18867,23 @@ function buildMapDecor(kind, gates){
       const s = 0.9 + rnd()*1.5;
       const h = (7 + rnd()*14) * s;
       const rad = (2 + rnd()*3.4) * s;
-      rocks.push({ x, y:0, z, sx:rad, sy:h / 1.5, sz:rad, yaw:rnd()*Math.PI*2 });
+      buckets[rn % 3].push({ x, y:0, z, sx:rad * 0.9, sy:h / QUARRY_ROCK_H, sz:rad * 0.9, yaw:rnd()*Math.PI*2 });
       addSolid(x, h/2, z, rad*1.5, h, rad*1.5);
+      rn++;
     }
-    addLevelInstancedAsset('rock_boulder', rocks, (g)=>{
-      const rock = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 8),
-        new THREE.MeshStandardMaterial({ color:0x8a7a5f, roughness:1 }), rocks.length);
-      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
-      rocks.forEach((it, i)=>{ q.setFromAxisAngle(Y_AXIS, it.yaw); sc.set(it.sx * 1.5, it.sy * 1.5, it.sz * 1.5); tr.set(it.x, it.sy * 1.5 / 2, it.z); m.compose(tr, q, sc); rock.setMatrixAt(i, m); });
-      rock.instanceMatrix.needsUpdate = true; rock.castShadow = true; g.add(rock);
+    buckets.forEach((items, vi) => {
+      if(!items.length) return;
+      addLevelInstancedAsset(QUARRY_ROCK_KEYS[vi], items, (g)=>{
+        const rock = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 8),
+          new THREE.MeshStandardMaterial({ color:0x8a7a5f, roughness:1 }), items.length);
+        const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+        items.forEach((it, i)=>{
+          const h = it.sy * QUARRY_ROCK_H;
+          q.setFromAxisAngle(Y_AXIS, it.yaw); sc.set(it.sx / 0.9, h, it.sz / 0.9);
+          tr.set(it.x, h / 2, it.z); m.compose(tr, q, sc); rock.setMatrixAt(i, m);
+        });
+        rock.instanceMatrix.needsUpdate = true; rock.castShadow = true; g.add(rock);
+      });
     });
     /* редкие деревья в расщелинах */
     for(let i = 0; i < 12; i++){

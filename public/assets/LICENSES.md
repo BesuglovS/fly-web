@@ -34,7 +34,7 @@
 | `foundry` | `foundry_furnace`, `foundry_robot`, `foundry_tank` |
 | `city17` | `city17_citadel`, `city17_checkpoint`, `city17_barge` |
 | `ravenholm` | `ravenholm_church`, `ravenholm_sawmill` |
-| `free` / `free_city` | деревья, валуны, ящики, бочки, лавки; городские здания и фонари для свободного полёта |
+| `free` / `free_city` | деревья, валуны, скальные шпили, ящики, бочки, лавки; городские здания и фонари для свободного полёта |
 | `gates` | `race_gate` — единая рама ворот (масштаб по радиусу ворот) |
 | `arches` | `start_arch_loop`, `start_arch_sport_city17`, `start_arch_sport_ravenholm` |
 | `compact` | `compact_airport_hub`, `compact_night_tower`, `compact_night_office`, `compact_industrial_hall`, `compact_city_gable_a/b` |

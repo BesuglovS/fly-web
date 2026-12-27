@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Браузерная проверка пилотных GLB-ассетов: все 7 трасс пилота грузятся с
- * ассетами и без JS-исключений, переключение уровней туда-обратно не ломает
- * кэш, а ?assets=off оставляет процедурные фолбэки.
+ * Браузерная проверка GLB-ассетов: все 15 трасс, свободный полёт и упражнение
+ * грузятся с ассетами и без JS-исключений, переключение уровней туда-обратно
+ * не ломает кэш, а ?assets=off оставляет процедурные фолбэки.
  *
  *   node tools/test-browser-assets.mjs
  *   CHROME_BIN=/usr/bin/google-chrome node tools/test-browser-assets.mjs
@@ -77,7 +77,12 @@ async function waitFor(expression, timeoutMs = 12000) {
   }
   return null;
 }
-const PACKS = { utt1: 'stadium', utt2: 'stadium', utt5: 'stadium', utt4: 'stadium', forest: 'forest', city: 'city', village: 'village' };
+const PACKS = {
+  utt1: 'stadium', utt2: 'stadium', utt5: 'stadium', utt4: 'stadium',
+  forest: 'forest', city: 'city', village: 'village',
+  quarry: 'quarry', port: 'port', alpine: 'alpine', metro: 'metro', skyport: 'skyport',
+  foundry: 'foundry', city17: 'city17', ravenholm: 'ravenholm', 'free-flight': 'free', takeoff: 'free',
+};
 
 async function loadAndWait(id) {
   const r = await evalExpr(`(() => { if (!window.flyLoadLevel) return 'no-hook'; window.flyLoadLevel(${JSON.stringify(id)}); return 'ok'; })()`);
@@ -164,7 +169,7 @@ try {
       (e) => e.text || e.exception?.description || 'exception')));
   }
   if (problems.length) throw new Error(problems.join('; '));
-  console.log('OK: пилотные ассеты загружены на 7 трассах, кэш и фолбэк работают');
+  console.log('OK: ассеты загружены на всех трассах и в свободном полёте, кэш и фолбэк работают');
 } catch (err) {
   console.error('FAIL: ' + (err && err.stack ? err.stack : err));
   process.exitCode = 1;

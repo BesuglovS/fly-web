@@ -16,6 +16,9 @@ import nature_props as N
 import city as C
 import village as V
 import stadium as S
+import expansion_a as EA
+import expansion_b as EB
+import expansion_c as EC
 
 ASSETS = {
     'tree_pine': N.tree_pine,
@@ -39,6 +42,23 @@ ASSETS = {
     'stadium_gantry': S.stadium_gantry,
     'stadium_floodlight': S.stadium_floodlight,
     'stadium_scoreboard': S.stadium_scoreboard,
+    'quarry_truck': EA.quarry_truck,
+    'quarry_excavator': EA.quarry_excavator,
+    'port_containers': EA.port_containers,
+    'port_crane': EA.port_crane,
+    'port_ship': EA.port_ship,
+    'port_warehouse': EA.port_warehouse,
+    'foundry_furnace': EA.foundry_furnace,
+    'foundry_robot': EA.foundry_robot,
+    'alpine_chalet': EB.alpine_chalet,
+    'alpine_snow_pine': EB.alpine_snow_pine,
+    'metro_train_car': EB.metro_train_car,
+    'skyport_airliner': EB.skyport_airliner,
+    'skyport_tower': EB.skyport_tower,
+    'city17_citadel': EC.city17_citadel,
+    'city17_checkpoint': EC.city17_checkpoint,
+    'ravenholm_church': EC.ravenholm_church,
+    'ravenholm_sawmill': EC.ravenholm_sawmill,
 }
 
 

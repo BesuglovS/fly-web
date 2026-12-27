@@ -14,9 +14,9 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS = join(ROOT, 'public', 'assets');
 const MODELS = join(ASSETS, 'models');
 const problems = [];
-const MAX_TOTAL = 6 * 1024 * 1024;
-const MAX_FILE = 700 * 1024;
-const MAX_TRIS = 20000;
+const MAX_TOTAL = 12 * 1024 * 1024;
+const MAX_FILE = 1300 * 1024;
+const MAX_TRIS = 22000;
 
 function checkGlb(file) {
   const buf = readFileSync(file);

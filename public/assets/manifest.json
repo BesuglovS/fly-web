@@ -1,39 +1,288 @@
 {
   "version": 1,
   "packs": {
-    "shared": ["bench", "barrier", "crate", "barrel"],
-    "stadium": ["stadium_gantry", "stadium_floodlight", "stadium_scoreboard"],
-    "forest": ["tree_pine", "tree_birch", "rock_boulder", "log", "stump"],
-    "city": ["city_building_a", "city_building_b", "city_building_c", "city_building_d", "city_building_e", "city_building_f", "street_lamp", "kiosk", "tree_birch"],
-    "village": ["izba_a", "izba_b", "village_church", "village_well", "village_cart", "village_haystack", "village_fence", "tree_birch", "tree_pine"]
+    "shared": [
+      "bench",
+      "barrier",
+      "crate",
+      "barrel"
+    ],
+    "stadium": [
+      "stadium_gantry",
+      "stadium_floodlight",
+      "stadium_scoreboard"
+    ],
+    "forest": [
+      "tree_pine",
+      "tree_birch",
+      "rock_boulder",
+      "log",
+      "stump"
+    ],
+    "city": [
+      "city_building_a",
+      "city_building_b",
+      "city_building_c",
+      "city_building_d",
+      "city_building_e",
+      "city_building_f",
+      "street_lamp",
+      "kiosk",
+      "tree_birch"
+    ],
+    "village": [
+      "izba_a",
+      "izba_b",
+      "village_church",
+      "village_well",
+      "village_cart",
+      "village_haystack",
+      "village_fence",
+      "tree_birch",
+      "tree_pine"
+    ],
+    "quarry": [
+      "quarry_truck",
+      "quarry_excavator"
+    ],
+    "port": [
+      "port_container_a",
+      "port_container_b",
+      "port_container_c",
+      "port_crane",
+      "port_ship",
+      "port_warehouse"
+    ],
+    "alpine": [
+      "alpine_chalet",
+      "alpine_snow_pine"
+    ],
+    "metro": [
+      "metro_train_car"
+    ],
+    "skyport": [
+      "skyport_airliner",
+      "skyport_tower"
+    ],
+    "foundry": [
+      "foundry_furnace",
+      "foundry_robot"
+    ],
+    "city17": [
+      "city17_citadel",
+      "city17_checkpoint"
+    ],
+    "ravenholm": [
+      "ravenholm_church",
+      "ravenholm_sawmill"
+    ],
+    "free": [
+      "tree_pine",
+      "tree_birch",
+      "rock_boulder",
+      "crate",
+      "barrel",
+      "bench"
+    ],
+    "free_city": [
+      "city_building_a",
+      "city_building_b",
+      "city_building_c",
+      "city_building_d",
+      "city_building_e",
+      "city_building_f",
+      "tree_birch",
+      "street_lamp",
+      "barrier"
+    ]
   },
   "assets": {
-    "tree_pine": { "file": "models/tree_pine.glb", "kind": "instanced" },
-    "tree_birch": { "file": "models/tree_birch.glb", "kind": "instanced" },
-    "rock_boulder": { "file": "models/rock_boulder.glb", "kind": "instanced" },
-    "log": { "file": "models/log.glb" },
-    "stump": { "file": "models/stump.glb", "kind": "instanced" },
-    "crate": { "file": "models/crate.glb", "kind": "instanced" },
-    "barrel": { "file": "models/barrel.glb", "kind": "instanced" },
-    "bench": { "file": "models/bench.glb", "kind": "instanced" },
-    "barrier": { "file": "models/barrier.glb", "kind": "instanced" },
-    "street_lamp": { "file": "models/street_lamp.glb", "kind": "instanced" },
-    "kiosk": { "file": "models/kiosk.glb" },
-    "city_building_a": { "file": "models/city_building_a.glb", "base": [8.0, 10.88, 8.0] },
-    "city_building_b": { "file": "models/city_building_b.glb", "base": [9.0, 17.28, 8.0] },
-    "city_building_c": { "file": "models/city_building_c.glb", "base": [8.0, 23.68, 10.0] },
-    "city_building_d": { "file": "models/city_building_d.glb", "base": [10.0, 30.08, 9.0] },
-    "city_building_e": { "file": "models/city_building_e.glb", "base": [7.0, 7.68, 7.0] },
-    "city_building_f": { "file": "models/city_building_f.glb", "base": [9.0, 14.08, 9.0] },
-    "izba_a": { "file": "models/izba_a.glb" },
-    "izba_b": { "file": "models/izba_b.glb" },
-    "village_church": { "file": "models/village_church.glb" },
-    "village_well": { "file": "models/village_well.glb" },
-    "village_cart": { "file": "models/village_cart.glb" },
-    "village_haystack": { "file": "models/village_haystack.glb", "kind": "instanced" },
-    "village_fence": { "file": "models/village_fence.glb", "kind": "instanced" },
-    "stadium_gantry": { "file": "models/stadium_gantry.glb" },
-    "stadium_floodlight": { "file": "models/stadium_floodlight.glb" },
-    "stadium_scoreboard": { "file": "models/stadium_scoreboard.glb" }
+    "tree_pine": {
+      "file": "models/tree_pine.glb",
+      "kind": "instanced"
+    },
+    "tree_birch": {
+      "file": "models/tree_birch.glb",
+      "kind": "instanced"
+    },
+    "rock_boulder": {
+      "file": "models/rock_boulder.glb",
+      "kind": "instanced"
+    },
+    "log": {
+      "file": "models/log.glb"
+    },
+    "stump": {
+      "file": "models/stump.glb",
+      "kind": "instanced"
+    },
+    "crate": {
+      "file": "models/crate.glb",
+      "kind": "instanced"
+    },
+    "barrel": {
+      "file": "models/barrel.glb",
+      "kind": "instanced"
+    },
+    "bench": {
+      "file": "models/bench.glb",
+      "kind": "instanced"
+    },
+    "barrier": {
+      "file": "models/barrier.glb",
+      "kind": "instanced"
+    },
+    "street_lamp": {
+      "file": "models/street_lamp.glb",
+      "kind": "instanced"
+    },
+    "kiosk": {
+      "file": "models/kiosk.glb"
+    },
+    "city_building_a": {
+      "file": "models/city_building_a.glb",
+      "base": [
+        8,
+        10.88,
+        8
+      ]
+    },
+    "city_building_b": {
+      "file": "models/city_building_b.glb",
+      "base": [
+        9,
+        17.28,
+        8
+      ]
+    },
+    "city_building_c": {
+      "file": "models/city_building_c.glb",
+      "base": [
+        8,
+        23.68,
+        10
+      ]
+    },
+    "city_building_d": {
+      "file": "models/city_building_d.glb",
+      "base": [
+        10,
+        30.08,
+        9
+      ]
+    },
+    "city_building_e": {
+      "file": "models/city_building_e.glb",
+      "base": [
+        7,
+        7.68,
+        7
+      ]
+    },
+    "city_building_f": {
+      "file": "models/city_building_f.glb",
+      "base": [
+        9,
+        14.08,
+        9
+      ]
+    },
+    "izba_a": {
+      "file": "models/izba_a.glb"
+    },
+    "izba_b": {
+      "file": "models/izba_b.glb"
+    },
+    "village_church": {
+      "file": "models/village_church.glb"
+    },
+    "village_well": {
+      "file": "models/village_well.glb"
+    },
+    "village_cart": {
+      "file": "models/village_cart.glb"
+    },
+    "village_haystack": {
+      "file": "models/village_haystack.glb",
+      "kind": "instanced"
+    },
+    "village_fence": {
+      "file": "models/village_fence.glb",
+      "kind": "instanced"
+    },
+    "stadium_gantry": {
+      "file": "models/stadium_gantry.glb"
+    },
+    "stadium_floodlight": {
+      "file": "models/stadium_floodlight.glb"
+    },
+    "stadium_scoreboard": {
+      "file": "models/stadium_scoreboard.glb"
+    },
+    "quarry_truck": {
+      "file": "models/quarry_truck.glb",
+      "kind": "instanced"
+    },
+    "quarry_excavator": {
+      "file": "models/quarry_excavator.glb",
+      "kind": "instanced"
+    },
+    "port_container_a": {
+      "file": "models/port_container_a.glb",
+      "kind": "instanced"
+    },
+    "port_container_b": {
+      "file": "models/port_container_b.glb",
+      "kind": "instanced"
+    },
+    "port_container_c": {
+      "file": "models/port_container_c.glb",
+      "kind": "instanced"
+    },
+    "port_crane": {
+      "file": "models/port_crane.glb"
+    },
+    "port_ship": {
+      "file": "models/port_ship.glb"
+    },
+    "port_warehouse": {
+      "file": "models/port_warehouse.glb",
+      "kind": "instanced"
+    },
+    "alpine_chalet": {
+      "file": "models/alpine_chalet.glb",
+      "kind": "instanced"
+    },
+    "alpine_snow_pine": {
+      "file": "models/alpine_snow_pine.glb",
+      "kind": "instanced"
+    },
+    "metro_train_car": {
+      "file": "models/metro_train_car.glb"
+    },
+    "skyport_airliner": {
+      "file": "models/skyport_airliner.glb"
+    },
+    "skyport_tower": {
+      "file": "models/skyport_tower.glb"
+    },
+    "foundry_furnace": {
+      "file": "models/foundry_furnace.glb"
+    },
+    "foundry_robot": {
+      "file": "models/foundry_robot.glb"
+    },
+    "city17_citadel": {
+      "file": "models/city17_citadel.glb"
+    },
+    "city17_checkpoint": {
+      "file": "models/city17_checkpoint.glb"
+    },
+    "ravenholm_church": {
+      "file": "models/ravenholm_church.glb"
+    },
+    "ravenholm_sawmill": {
+      "file": "models/ravenholm_sawmill.glb"
+    }
   }
 }

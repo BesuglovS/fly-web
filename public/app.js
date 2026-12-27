@@ -11985,18 +11985,23 @@ function disposeTree(node){
 
 /* Пилотные GLB-ассеты: пак выбирается по уровню, загрузка идёт параллельно
    сборке сцены, а до её окончания и при ?assets=off видны процедурные модели. */
+const PILOT_TERRAIN_PACKS = {
+  forest:'forest', city:'city', village:'village', quarry:'quarry', port:'port', alpine:'alpine',
+  metro:'metro', skyport:'skyport', foundry:'foundry', city17:'city17', ravenholm:'ravenholm',
+};
 function pilotAssetPackForLevel(lv){
   if(!lv) return null;
-  if(lv.terrain === 'forest') return 'forest';
-  if(lv.terrain === 'city') return 'city';
-  if(lv.terrain === 'village') return 'village';
+  if(lv.terrain && PILOT_TERRAIN_PACKS[lv.terrain]) return PILOT_TERRAIN_PACKS[lv.terrain];
   if(lv.race && lv.map === 'stadium') return 'stadium';
+  if(lv.free) return (typeof cfg !== 'undefined' && cfg.map === 'city') ? ['free', 'free_city'] : 'free';
+  if(!lv.race) return 'free';
   return null;
 }
 function preloadPilotAssets(lv){
-  const pack = pilotAssetPackForLevel(lv);
-  if(pack) preloadPack(pack);
-  return pack;
+  const packs = pilotAssetPackForLevel(lv);
+  if(Array.isArray(packs)) packs.forEach(p => preloadPack(p));
+  else if(packs) preloadPack(packs);
+  return packs;
 }
 function addLevelAsset(key, opts, fallback){
   const root = spawnAsset(key, opts || {}, fallback ? (g)=>fallback(g) : null);
@@ -12965,30 +12970,32 @@ function buildScatterTrees(pts, count, opts){
     spawnTreeInstances(pines, birches, opts);
     return;
   }
-  /* Снежный перевал: ёлки со снежными шапками (пока процедурные). */
-  const trunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1.7, 6);
-  const leafGeo  = new THREE.ConeGeometry(opts.leafR || 1.5, opts.leafH || 2.3, 7);
-  const trunkMat = new THREE.MeshStandardMaterial({ color:opts.trunkColor || 0x5a4327, roughness:1 });
-  const leafA = new THREE.MeshStandardMaterial({ color:opts.leafA || 0x2f6d33, roughness:1 });
-  const leafB = new THREE.MeshStandardMaterial({ color:opts.leafB || 0x255227, roughness:1 });
-  const snowMat = new THREE.MeshStandardMaterial({ color:0xeef6fb, roughness:1 });
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
-  const leaf1  = new THREE.InstancedMesh(leafGeo, leafA, n);
-  const leaf2  = new THREE.InstancedMesh(leafGeo, leafB, n);
-  const leafSnow = new THREE.InstancedMesh(leafGeo, snowMat, n);
-  trunks.castShadow = leaf1.castShadow = leaf2.castShadow = true;
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
-  snowItems.forEach((it, k)=>{
-    const s = it.s, x = it.x, y = it.y, z = it.z;
-    q.setFromAxisAngle(Y_AXIS, it.yaw); sc.set(s, s, s);
-    tr.set(x, y + 0.85*s, z); m.compose(tr, q, sc); trunks.setMatrixAt(k, m);
-    tr.set(x, y + 1.9*s,  z); m.compose(tr, q, sc); leaf1.setMatrixAt(k, m);
-    tr.set(x, y + 3.0*s,  z); m.compose(tr, q, sc); leaf2.setMatrixAt(k, m);
-    sc.set(s*0.76, s*0.55, s*0.76);
-    tr.set(x, y + 3.42*s, z); m.compose(tr, q, sc); leafSnow.setMatrixAt(k, m);
+  /* Снежный перевал: GLB-ели со снежными шапками, до загрузки — прежние конусы. */
+  addLevelInstancedAsset('alpine_snow_pine', snowItems, (g)=>{
+    const trunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1.7, 6);
+    const leafGeo  = new THREE.ConeGeometry(opts.leafR || 1.5, opts.leafH || 2.3, 7);
+    const trunkMat = new THREE.MeshStandardMaterial({ color:opts.trunkColor || 0x5a4327, roughness:1 });
+    const leafA = new THREE.MeshStandardMaterial({ color:opts.leafA || 0x2f6d33, roughness:1 });
+    const leafB = new THREE.MeshStandardMaterial({ color:opts.leafB || 0x255227, roughness:1 });
+    const snowMat = new THREE.MeshStandardMaterial({ color:0xeef6fb, roughness:1 });
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
+    const leaf1  = new THREE.InstancedMesh(leafGeo, leafA, n);
+    const leaf2  = new THREE.InstancedMesh(leafGeo, leafB, n);
+    const leafSnow = new THREE.InstancedMesh(leafGeo, snowMat, n);
+    trunks.castShadow = leaf1.castShadow = leaf2.castShadow = true;
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+    snowItems.forEach((it, k)=>{
+      const s = it.s, x = it.x, y = it.y, z = it.z;
+      q.setFromAxisAngle(Y_AXIS, it.yaw); sc.set(s, s, s);
+      tr.set(x, y + 0.85*s, z); m.compose(tr, q, sc); trunks.setMatrixAt(k, m);
+      tr.set(x, y + 1.9*s,  z); m.compose(tr, q, sc); leaf1.setMatrixAt(k, m);
+      tr.set(x, y + 3.0*s,  z); m.compose(tr, q, sc); leaf2.setMatrixAt(k, m);
+      sc.set(s*0.76, s*0.55, s*0.76);
+      tr.set(x, y + 3.42*s, z); m.compose(tr, q, sc); leafSnow.setMatrixAt(k, m);
+    });
+    trunks.instanceMatrix.needsUpdate = leaf1.instanceMatrix.needsUpdate = leaf2.instanceMatrix.needsUpdate = leafSnow.instanceMatrix.needsUpdate = true;
+    g.add(trunks); g.add(leaf1); g.add(leaf2); g.add(leafSnow);
   });
-  trunks.instanceMatrix.needsUpdate = leaf1.instanceMatrix.needsUpdate = leaf2.instanceMatrix.needsUpdate = leafSnow.instanceMatrix.needsUpdate = true;
-  levelRoot.add(trunks); levelRoot.add(leaf1); levelRoot.add(leaf2); levelRoot.add(leafSnow);
 }
 
 /* --- город: кварталы, фонари, парк --- */
@@ -13509,43 +13516,8 @@ function buildQuarryRocks(pts){
   levelRoot.add(inst);
 }
 
-function makeQuarryTruck(x, y, z, yaw, bodyMat, darkMat){
-  const v = makeVehicle('dumpTruck', {
-    color: bodyMat.color.getHex(),
-    accent: darkMat.color.getHex(),
-    detail: true,
-    shadow: true,
-  });
-  v.grp.position.set(x, y, z);
-  v.grp.rotation.y = yaw;
-  levelRoot.add(v.grp);
-  addSolid(x, y + v.dims.h/2, z, v.dims.w, v.dims.h, v.dims.len, yaw);
-}
-
-function makeQuarryExcavator(x, y, z, yaw, bodyMat, darkMat){
-  const g = new THREE.Group();
-  const tracks = new THREE.Mesh(new THREE.BoxGeometry(4.0, 1.2, 6.0), darkMat);
-  tracks.position.y = 0.6; tracks.castShadow = true; g.add(tracks);
-  const body = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.8, 4.4), bodyMat);
-  body.position.y = 2.6; body.castShadow = true; g.add(body);
-  const cab = new THREE.Mesh(new THREE.BoxGeometry(1.8, 2.0, 2.0), darkMat);
-  cab.position.set(-1.0, 4.1, 0.4); cab.castShadow = true; g.add(cab);
-  const cabWin = new THREE.Mesh(new THREE.BoxGeometry(1.5, .9, .05), getVehicleAssets().mat.glass);
-  cabWin.position.set(-1.0, 4.35, 1.42); g.add(cabWin);
-  const boom = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.75, 8.0), bodyMat);
-  boom.position.set(1.3, 4.4, 4.2); boom.rotation.x = -0.45; boom.castShadow = true; g.add(boom);
-  const stick = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, 5.0), bodyMat);
-  stick.position.set(1.3, 3.1, 7.6); stick.rotation.x = 0.7; g.add(stick);
-  const bucket = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.4, 1.6), darkMat);
-  bucket.position.set(1.3, 1.5, 9.4); g.add(bucket);
-  g.position.set(x, y, z); g.rotation.y = yaw;
-  levelRoot.add(g);
-  addSolid(x, y + 2.6, z, 7.6, 5.2, 7.6);
-}
-
 function buildQuarryProps(pts){
-  const bodyMat = new THREE.MeshStandardMaterial({ color:0xd7a53a, roughness:.7, metalness:.2 });
-  const darkMat = new THREE.MeshStandardMaterial({ color:0x2b313c, roughness:.8, metalness:.3 });
+  const excavators = [], trucks = [];
   for(let i = 0; i < 10; i++){
     const t = (i + 0.3)/10;
     const p = quarryPath(t), tg = quarryTangent(t);
@@ -13557,9 +13529,28 @@ function buildQuarryProps(pts){
     if(distToRoad(pts, x, z) < 13) continue;
     const y = quarryTerrain(x, z);
     const yaw = Math.atan2(tg.x, tg.z) + (rnd() - 0.5)*0.5;
-    if(i % 3 === 0) makeQuarryExcavator(x, y, z, yaw, bodyMat, darkMat);
-    else makeQuarryTruck(x, y, z, yaw, bodyMat, darkMat);
+    if(i % 3 === 0){
+      excavators.push({ x, y, z, s:1, yaw });
+      addSolid(x, y + 2.8, z, 5.4, 5.6, 9.0, yaw);
+    } else {
+      trucks.push({ x, y, z, s:1, yaw });
+      addSolid(x, y + 2.35, z, 4.25, 4.7, 9.2, yaw);
+    }
   }
+  addLevelInstancedAsset('quarry_excavator', excavators, (g)=>{
+    const m = new THREE.MeshStandardMaterial({ color:0xd7a53a, roughness:.7, metalness:.2 });
+    const geo = new THREE.BoxGeometry(4.6, 4.6, 8.4), body = new THREE.InstancedMesh(geo, m, excavators.length);
+    const xf = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+    excavators.forEach((it, i)=>{ q.setFromAxisAngle(Y_AXIS, it.yaw); tr.set(it.x, it.y + 2.6, it.z); xf.compose(tr, q, sc); body.setMatrixAt(i, xf); });
+    body.instanceMatrix.needsUpdate = true; body.castShadow = true; g.add(body);
+  });
+  addLevelInstancedAsset('quarry_truck', trucks, (g)=>{
+    const m = new THREE.MeshStandardMaterial({ color:0xd7a53a, roughness:.7, metalness:.2 });
+    const geo = new THREE.BoxGeometry(3.6, 4.4, 8.8), body = new THREE.InstancedMesh(geo, m, trucks.length);
+    const xf = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
+    trucks.forEach((it, i)=>{ q.setFromAxisAngle(Y_AXIS, it.yaw); tr.set(it.x, it.y + 2.3, it.z); xf.compose(tr, q, sc); body.setMatrixAt(i, xf); });
+    body.instanceMatrix.needsUpdate = true; body.castShadow = true; g.add(body);
+  });
 }
 
 function buildQuarry(){
@@ -13598,16 +13589,12 @@ function buildQuarry(){
 
 /* ---------- ПОРТ ---------- */
 function buildPortContainers(pts){
-  const max = 240;
-  const geo = new THREE.BoxGeometry(1, 1, 1);
-  const mat = new THREE.MeshStandardMaterial({ color:0xffffff, roughness:.75, metalness:.15 });
-  const inst = new THREE.InstancedMesh(geo, mat, max);
-  inst.castShadow = true; inst.receiveShadow = true;
-  const colors = [0xc0392b, 0x2d7fb8, 0x2e8b57, 0xd9a441, 0x8e5a9e, 0x4d5a66, 0xb84a3a];
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
-  const col = new THREE.Color();
-  let n = 0;
-  for(let i = 0; i < 96 && n < max; i++){
+  const keys = ['port_container_a', 'port_container_b', 'port_container_c'];
+  const tints = [0xb43a2f, 0x266a9f, 0x2e7d5b];
+  const buckets = keys.map(() => []);
+  const n = 0;
+  let total = 0;
+  for(let i = 0; i < 96 && total < 240; i++){
     const t = (i + 0.31)/96;
     const p = portPath(t), tg = portTangent(t);
     const side = (i % 2) ? 1 : -1;
@@ -13621,26 +13608,32 @@ function buildPortContainers(pts){
     const cw = along ? 6.1 : 2.6;
     const cd = along ? 2.6 : 6.1;
     const stack = 1 + ((i*5) % 3);
-    for(let s = 0; s < stack && n < max; s++){
-      const y = 1.42 + s*2.62;
-      tr.set(x, y, z); sc.set(cw, 2.55, cd);
-      m.compose(tr, q, sc); inst.setMatrixAt(n, m);
-      col.setHex(colors[(i + s) % colors.length]);
-      inst.setColorAt(n, col);
-      addSolid(x, y, z, cw + 0.1, 2.55, cd + 0.1);
-      n++;
+    for(let s = 0; s < stack && total < 240; s++){
+      const cy = 1.42 + s*2.62;
+      const vi = (i + s) % 3;
+      buckets[vi].push({ x, y:0.145 + s*2.62, z, sx:6.1/6.0, sy:1, sz:2.6/2.4, yaw: along ? 0 : Math.PI/2 });
+      addSolid(x, cy, z, cw + 0.1, 2.55, cd + 0.1);
+      total++;
     }
   }
-  inst.count = n;
-  inst.instanceMatrix.needsUpdate = true;
-  if(inst.instanceColor) inst.instanceColor.needsUpdate = true;
-  levelRoot.add(inst);
+  buckets.forEach((items, vi) => {
+    if(!items.length) return;
+    addLevelInstancedAsset(keys[vi], items, (g)=>{
+      const mat = new THREE.MeshStandardMaterial({ color:tints[vi], roughness:.72, metalness:.18 });
+      const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(6.0, 2.55, 2.4), mat, items.length);
+      inst.castShadow = true; inst.receiveShadow = true;
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+      items.forEach((it, i)=>{
+        q.setFromAxisAngle(Y_AXIS, it.yaw); sc.set(it.sx, it.sy, it.sz);
+        tr.set(it.x, it.y + 1.275, it.z); m.compose(tr, q, sc); inst.setMatrixAt(i, m);
+      });
+      inst.instanceMatrix.needsUpdate = true; g.add(inst);
+    });
+  });
 }
 
 function buildPortWarehouses(pts){
-  const wallMat = new THREE.MeshStandardMaterial({ color:0x9aa0a8, roughness:.9 });
-  const roofMat = new THREE.MeshStandardMaterial({ color:0x4d5560, roughness:.9 });
-  const doorMat = new THREE.MeshStandardMaterial({ color:0x2f5570, roughness:.8 });
+  const items = [];
   for(let i = 0; i < 8; i++){
     const t = (i + 0.42)/8;
     const p = portPath(t), tg = portTangent(t);
@@ -13651,49 +13644,40 @@ function buildPortWarehouses(pts){
     if(Math.hypot(x, z) > LOOP_PATH_R - 20) continue;
     if(distToRoad(pts, x, z) < 13) continue;
     const yaw = Math.atan2(tg.x, tg.z);
-    const g = new THREE.Group();
-    const body = new THREE.Mesh(new THREE.BoxGeometry(7, 6.5, 12), wallMat);
-    body.position.y = 3.25; body.castShadow = true; body.receiveShadow = true; g.add(body);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.5, 12.6), roofMat);
-    roof.position.y = 6.75; roof.castShadow = true; g.add(roof);
-    const door = new THREE.Mesh(new THREE.BoxGeometry(4.2, 4.4, 0.2), doorMat);
-    door.position.set(0, 2.2, 6.1); g.add(door);
-    g.position.set(x, 0.12, z); g.rotation.y = yaw;
-    levelRoot.add(g);
+    items.push({ x, y:0.12, z, s:1, yaw });
     addSolid(x, 0.12 + 3.25, z, 12.6, 6.5, 12.6);
   }
+  addLevelInstancedAsset('port_warehouse', items, (g)=>{
+    const wallMat = new THREE.MeshStandardMaterial({ color:0x9aa0a8, roughness:.9 });
+    const roofMat = new THREE.MeshStandardMaterial({ color:0x4d5560, roughness:.9 });
+    const doorMat = new THREE.MeshStandardMaterial({ color:0x2f5570, roughness:.8 });
+    for(const it of items){
+      const body = new THREE.Mesh(new THREE.BoxGeometry(7, 6.5, 12), wallMat);
+      body.position.set(it.x, it.y + 3.25, it.z); body.rotation.y = it.yaw; body.castShadow = true; body.receiveShadow = true; g.add(body);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.5, 12.6), roofMat);
+      roof.position.set(it.x, it.y + 6.75, it.z); roof.rotation.y = it.yaw; roof.castShadow = true; g.add(roof);
+      const door = new THREE.Mesh(new THREE.BoxGeometry(4.2, 4.4, 0.2), doorMat);
+      door.position.set(it.x + Math.sin(it.yaw) * 6.1, it.y + 2.2, it.z + Math.cos(it.yaw) * 6.1); door.rotation.y = it.yaw; door.position.y += 0.12; g.add(door);
+    }
+  });
 }
 
 function buildPortCrane(x, z, yaw, orangeMat, darkMat){
-  const g = new THREE.Group();
-  const legGeo = new THREE.BoxGeometry(0.8, 18, 0.8);
   const legs = [];
-  for(const lx of [-3.2, 3.2]){
-    for(const lz of [0, 11]){
+  for(const lx of [-3.2, 3.2]) for(const lz of [0, 11]) legs.push({ lx, lz });
+  addLevelAsset('port_crane', { position:[x, 0.12, z], yaw }, (g)=>{
+    const legGeo = new THREE.BoxGeometry(0.8, 18, 0.8);
+    for(const l of legs){
       const leg = new THREE.Mesh(legGeo, orangeMat);
-      leg.position.set(lx, 9, lz); leg.castShadow = true; g.add(leg);
-      legs.push({ lx, lz });
+      leg.position.set(l.lx, 9, l.lz); leg.castShadow = true; g.add(leg);
     }
-  }
-  const beam = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.2, 12.6), orangeMat);
-  beam.position.set(0, 18, 5.5); beam.castShadow = true; g.add(beam);
-  const jib = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.0, 15), orangeMat);
-  jib.position.set(0, 18, 18); jib.castShadow = true; g.add(jib);
-  const counter = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.8, 4), darkMat);
-  counter.position.set(0, 17.4, -3); g.add(counter);
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.0, 2.2), darkMat);
-  cabin.position.set(2.2, 16.4, 7); cabin.castShadow = true; g.add(cabin);
-  const cable = new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 18, 24), new THREE.Vector3(0, 4.5, 20)
-    ]),
-    new THREE.LineBasicMaterial({ color:0x22262c })
-  );
-  g.add(cable);
-  const hook = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.2, 1.4), darkMat);
-  hook.position.set(0, 3.9, 20); g.add(hook);
-  g.position.set(x, 0.12, z); g.rotation.y = yaw;
-  levelRoot.add(g);
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.2, 12.6), orangeMat);
+    beam.position.set(0, 18, 5.5); beam.castShadow = true; g.add(beam);
+    const jib = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.0, 15), orangeMat);
+    jib.position.set(0, 18, 18); jib.castShadow = true; g.add(jib);
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.0, 2.2), darkMat);
+    cabin.position.set(2.2, 16.4, 7); cabin.castShadow = true; g.add(cabin);
+  });
   const cs = Math.cos(yaw), sn = Math.sin(yaw);
   for(const l of legs){
     const wx = x + l.lx*cs + l.lz*sn;
@@ -13718,22 +13702,12 @@ function buildPortCranes(pts){
 }
 
 function makePortShip(x, z, yaw, hullMat, deckMat){
-  const g = new THREE.Group();
-  const hull = new THREE.Mesh(new THREE.BoxGeometry(8, 3.2, 30), hullMat);
-  hull.position.y = 1.0; hull.castShadow = true; g.add(hull);
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.4, 28), deckMat);
-  deck.position.y = 2.8; g.add(deck);
-  const bridge = new THREE.Mesh(new THREE.BoxGeometry(5.5, 5.0, 5.0), deckMat);
-  bridge.position.set(0, 5.2, -10); bridge.castShadow = true; g.add(bridge);
-  for(let i = 0; i < 4; i++){
-    const cont = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.4, 5.2), new THREE.MeshStandardMaterial({
-      color:[0x2d7fb8, 0xc0392b, 0xd9a441, 0x2e8b57][i], roughness:.8
-    }));
-    cont.position.set((i%2 ? 1.2 : -1.2), 4.0, -4 + (i*2.6));
-    g.add(cont);
-  }
-  g.position.set(x, 0, z); g.rotation.y = yaw;
-  levelRoot.add(g);
+  addLevelAsset('port_ship', { position:[x, 0, z], yaw }, (g)=>{
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(8, 3.2, 30), hullMat);
+    hull.position.y = 1.0; hull.castShadow = true; g.add(hull);
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(5.5, 5.0, 5.0), deckMat);
+    bridge.position.set(0, 5.2, -10); bridge.castShadow = true; g.add(bridge);
+  });
 }
 
 function buildPortPiers(){
@@ -13803,12 +13777,9 @@ function buildPort(){
 }
 
 /* ---------- ЗИМНИЙ ПЕРЕВАЛ ---------- */
+const ALPINE_CHALET_BASE = { w:9.0, d:8.0, h:9.9 };
 function buildAlpineChalets(pts){
-  const wallMats = [0xa97a4d, 0x8f633d, 0xb98b5d, 0x7d5a3c]
-    .map(c => new THREE.MeshStandardMaterial({ color:c, roughness:.95 }));
-  const roofMats = [0x3f3a36, 0x4b4038, 0x34302d]
-    .map(c => new THREE.MeshStandardMaterial({ color:c, roughness:1 }));
-  const trimMat = new THREE.MeshStandardMaterial({ color:0xe8eef3, roughness:1 });
+  const items = [];
   const rects = [];
   const n = 34;
   for(let i = 0; i < n; i++){
@@ -13823,19 +13794,26 @@ function buildAlpineChalets(pts){
     if(Math.hypot(x, z) > LOOP_PATH_R - 14) continue;
     if(distToRoad(pts, x, z) < Math.hypot(w, d)*0.5 + 11) continue;
     if(rects.some(o => Math.hypot(x - o.x, z - o.z) < o.r + Math.hypot(w, d)*0.5 + 2)) continue;
-    const y = alpineTerrain(x, z);
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMats[(rnd()*wallMats.length)|0]);
-    body.position.set(x, y + h/2, z);
-    body.castShadow = true; body.receiveShadow = true;
-    levelRoot.add(body);
     const roofH = 2.4 + rnd()*1.2;
-    const roof = new THREE.Mesh(makeGableRoofGeo(w*1.18, d*1.14, roofH), roofMats[(rnd()*roofMats.length)|0]);
-    roof.position.set(x, y + h, z); roof.castShadow = true; levelRoot.add(roof);
-    const balcony = new THREE.Mesh(new THREE.BoxGeometry(w*0.9, 0.25, 0.8), trimMat);
-    balcony.position.set(x, y + h*0.58, z + d*0.5); levelRoot.add(balcony);
-    addSolid(x, y + (h + roofH)/2, z, w + 0.4, h + roofH, d + 0.4);
+    const y = alpineTerrain(x, z);
+    const B = ALPINE_CHALET_BASE;
+    const sy = Math.max(0.82, Math.min(1.16, (h + roofH) / B.h));
+    const hReal = B.h * sy;
+    const yaw = Math.atan2(-nx, -nz) + (rnd() - 0.5) * 0.1;
+    items.push({ x, y, z, sx:w / B.w, sy, sz:d / B.d, yaw });
+    addSolid(x, y + hReal/2, z, w + 0.4, hReal, d + 0.4, yaw);
     rects.push({ x, z, r:Math.hypot(w, d)*0.5 + 3 });
   }
+  addLevelInstancedAsset('alpine_chalet', items, (g)=>{
+    const wallMat = new THREE.MeshStandardMaterial({ color:0xa97a4d, roughness:.95 });
+    const roofMat = new THREE.MeshStandardMaterial({ color:0x3f3a36, roughness:1 });
+    for(const it of items){
+      const body = new THREE.Mesh(new THREE.BoxGeometry(6.4 * it.sx, 5.4 * it.sy, 5.6 * it.sz), wallMat);
+      body.position.set(it.x, it.y + 3.1 * it.sy, it.z); body.rotation.y = it.yaw; body.castShadow = true; g.add(body);
+      const roof = new THREE.Mesh(makeGableRoofGeo(7.4 * it.sx, 6.6 * it.sz, 3.0 * it.sy), roofMat);
+      roof.position.set(it.x, it.y + 5.8 * it.sy, it.z); roof.rotation.y = it.yaw; roof.castShadow = true; g.add(roof);
+    }
+  });
   return rects;
 }
 
@@ -14660,23 +14638,20 @@ function addLinearTrain(ax, az, bx, bz, y, color, dyn){
   group.rotation.y = yaw;
   const bodyMat = new THREE.MeshStandardMaterial({ color:0x26313a, roughness:.48, metalness:.55 });
   const winMat = new THREE.MeshBasicMaterial({ color });
+  /* Три вагона из GLB; до загрузки — прежние коробки-фолбэки. */
   for(let i = 0; i < 3; i++){
-    const car = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.7, 7.2), bodyMat);
-    car.position.z = (i - 1) * 7.7;
-    car.castShadow = true;
+    const place = (i - 1) * 7.7;
+    const car = spawnAsset('metro_train_car', {}, (g)=>{
+      const box = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.7, 7.2), bodyMat);
+      box.castShadow = true; g.add(box);
+      const win = new THREE.Mesh(new THREE.BoxGeometry(.06, 1.1, 5.5), winMat);
+      win.position.set(1.28, .1, 0); g.add(win);
+      const win2 = win.clone(); win2.position.x = -1.28; g.add(win2);
+    });
+    car.position.z = place;
     group.add(car);
-    const win = new THREE.Mesh(new THREE.BoxGeometry(.06, 1.1, 5.5), winMat);
-    win.position.set(1.28, .35, car.position.z);
-    group.add(win);
-    const win2 = win.clone();
-    win2.position.x = -1.28;
-    group.add(win2);
   }
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(1.7, .16, .12), new THREE.MeshBasicMaterial({ color:0xffffff }));
-  nose.position.set(0, .7, 11.7);
-  group.add(nose);
   levelRoot.add(group);
-  const len = Math.max(0.001, Math.hypot(dx, dz));
   dyn.push((elapsed)=>{
     let u = (elapsed * 0.035) % 2;
     let dir = 1;
@@ -15681,23 +15656,15 @@ function buildMetro(){
    ============================================================ */
 function addSkyportPlane(dyn, opts){
   const group = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color:0xdce7f2, roughness:.4, metalness:.35 });
-  const darkMat = new THREE.MeshStandardMaterial({ color:0x28313b, roughness:.6, metalness:.3 });
-  const windowMat = new THREE.MeshBasicMaterial({ color:0x9fe8ff });
-  const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(.55, .72, 8.5, 10), bodyMat);
-  fuselage.rotation.x = Math.PI / 2; fuselage.castShadow = true; group.add(fuselage);
-  const wing = new THREE.Mesh(new THREE.BoxGeometry(9.2, .14, 1.8), bodyMat);
-  wing.position.z = .6; wing.castShadow = true; group.add(wing);
-  const tail = new THREE.Mesh(new THREE.BoxGeometry(3.4, .12, .8), bodyMat);
-  tail.position.set(0, .5, -3.6); group.add(tail);
-  const fin = new THREE.Mesh(new THREE.BoxGeometry(.12, 1.4, 1.1), bodyMat);
-  fin.position.set(0, .8, -3.8); group.add(fin);
-  const win = new THREE.Mesh(new THREE.BoxGeometry(.12, .22, 5.4), windowMat);
-  win.position.set(0, .38, .1); group.add(win);
-  for(const sx of [-1, 1]){
-    const eng = new THREE.Mesh(new THREE.CylinderGeometry(.3, .3, 1.2, 8), darkMat);
-    eng.rotation.x = Math.PI / 2; eng.position.set(sx*3.0, -.1, .7); group.add(eng);
-  }
+  group.add(spawnAsset('skyport_airliner', {}, (g)=>{
+    const bodyMat = new THREE.MeshStandardMaterial({ color:0xdce7f2, roughness:.4, metalness:.35 });
+    const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(.55, .72, 8.5, 10), bodyMat);
+    fuselage.rotation.x = Math.PI / 2; fuselage.castShadow = true; g.add(fuselage);
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(9.2, .14, 1.8), bodyMat);
+    wing.position.z = .6; wing.castShadow = true; g.add(wing);
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(.12, 1.4, 1.1), bodyMat);
+    fin.position.set(0, .8, -3.8); g.add(fin);
+  }));
   group.position.set(opts.x, opts.y || .8, opts.z);
   group.rotation.y = opts.yaw || Math.PI/2;
   levelRoot.add(group);
@@ -15738,10 +15705,12 @@ function buildSkyport(){
     addSolid(x, h/2, z, 24, h, 17);
     hangarBeacons.push([x, h + 1.15, z]);
   }
-  const tower = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3.1, 22, 12), concrete);
-  tower.position.set(125, 11, 70); tower.castShadow = true; levelRoot.add(tower);
-  const cab = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 3.6, 3.2, 12), glass);
-  cab.position.set(125, 22.2, 70); levelRoot.add(cab);
+  addLevelAsset('skyport_tower', { position:[125, 0, 70] }, (g)=>{
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3.1, 22, 12), concrete);
+    tower.position.set(0, 11, 0); tower.castShadow = true; g.add(tower);
+    const cab = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 3.6, 3.2, 12), glass);
+    cab.position.set(0, 22.2, 0); g.add(cab);
+  });
   addSolid(125, 11, 70, 6, 22, 6);
   const beaconMat = new THREE.MeshStandardMaterial({ color:0xff3b30, emissive:0xff3b30, emissiveIntensity:1.4 });
   const beacon = new THREE.Mesh(new THREE.SphereGeometry(.32, 8, 6), beaconMat);
@@ -15890,14 +15859,16 @@ function buildFoundry(){
     addSolid(x, 6.55, z, 7.6, 13, 7.6);
   }
   tanks.instanceMatrix.needsUpdate = true; levelRoot.add(tanks);
-  const furnace = new THREE.Mesh(new THREE.CylinderGeometry(7, 8.5, 17, 16), dark);
-  furnace.position.set(-18, 8.55, 30); furnace.castShadow = true; levelRoot.add(furnace);
-  for(let i = 0; i < 3; i++){
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(7.2, .28, 6, 20), hot);
-    ring.rotation.x = Math.PI / 2; ring.position.set(-18, 3 + i*4.5, 30); levelRoot.add(ring);
-  }
-  const chimney = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.3, 20, 10), steel);
-  chimney.position.set(-18, 27.25, 30); chimney.castShadow = true; levelRoot.add(chimney);
+  addLevelAsset('foundry_furnace', { position:[-18, 0, 30] }, (g)=>{
+    const furnace = new THREE.Mesh(new THREE.CylinderGeometry(7, 8.5, 17, 16), dark);
+    furnace.position.set(0, 8.55, 0); furnace.castShadow = true; g.add(furnace);
+    for(let i = 0; i < 3; i++){
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(7.2, .28, 6, 20), hot);
+      ring.rotation.x = Math.PI / 2; ring.position.set(0, 3 + i*4.5, 0); g.add(ring);
+    }
+    const chimney = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.3, 20, 10), steel);
+    chimney.position.set(0, 27.25, 0); chimney.castShadow = true; g.add(chimney);
+  });
   addSolid(-18, 8.55, 30, 16, 17, 16);
 
   /* Живой свет печи: пульсирует и иногда «вспыхивает». */
@@ -16003,16 +15974,17 @@ function buildFoundry(){
     boxes.instanceMatrix.needsUpdate = true;
   });
 
-  const armBaseMat = steel;
   for(const side of [-1, 1]){
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.4, 1.2, 10), armBaseMat);
-    base.position.set(-18 + side*12, .65, 12); levelRoot.add(base);
     const arm = new THREE.Group();
-    const segment = new THREE.Mesh(new THREE.BoxGeometry(1.2, .8, 7), hotSoft);
-    segment.position.z = 3.2; arm.add(segment);
-    const jaw = new THREE.Mesh(new THREE.BoxGeometry(1.4, .6, 1.8), dark);
-    jaw.position.z = 6.8; arm.add(jaw);
-    arm.position.set(-18 + side*12, 1.45, 12);
+    arm.position.set(-18 + side*12, 0, 12);
+    arm.add(spawnAsset('foundry_robot', {}, (g)=>{
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.4, 1.2, 10), steel);
+      base.position.y = .65; g.add(base);
+      const segment = new THREE.Mesh(new THREE.BoxGeometry(1.2, .8, 7), hotSoft);
+      segment.position.set(0, 1.45, 3.2); g.add(segment);
+      const jaw = new THREE.Mesh(new THREE.BoxGeometry(1.4, .6, 1.8), dark);
+      jaw.position.set(0, 1.45, 6.8); g.add(jaw);
+    }));
     levelRoot.add(arm);
     dyn.push((t)=>{ arm.rotation.y = Math.sin(t * .7 + side) * .8; });
   }
@@ -16064,20 +16036,21 @@ function addCombineCitadel(x, z, dyn){
   const shell = new THREE.MeshStandardMaterial({ color:0x232a33, roughness:.5, metalness:.55 });
   const shellDark = new THREE.MeshStandardMaterial({ color:0x151b23, roughness:.42, metalness:.6 });
   const glow = new THREE.MeshBasicMaterial({ color:0x63d4ff });
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(26, 34, 18, 8), shellDark);
-  base.position.y = 9; base.castShadow = true; grp.add(base);
-  /* Опорные пилоны, как у башни Цитадели. */
-  for(let i = 0; i < 3; i++){
-    const a = i * Math.PI * 2 / 3 + .4;
-    const butt = new THREE.Mesh(new THREE.BoxGeometry(7, 118, 9), shell);
-    butt.position.set(Math.cos(a) * 17, 71, Math.sin(a) * 17);
-    butt.rotation.y = -a;
-    butt.castShadow = true; grp.add(butt);
-  }
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(11, 19, 150, 8), shell);
-  shaft.position.y = 93; shaft.castShadow = true; grp.add(shaft);
-  const crown = new THREE.Mesh(new THREE.ConeGeometry(15, 38, 8), shellDark);
-  crown.position.y = 187; crown.castShadow = true; grp.add(crown);
+  /* Статичная оболочка Цитадели — GLB; пульсирующие кольца, маяк и луч — ниже. */
+  grp.add(spawnAsset('city17_citadel', {}, (g)=>{
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(26, 34, 18, 8), shellDark);
+    base.position.y = 9; base.castShadow = true; g.add(base);
+    for(let i = 0; i < 3; i++){
+      const a = i * Math.PI * 2 / 3 + .4;
+      const butt = new THREE.Mesh(new THREE.BoxGeometry(7, 118, 9), shell);
+      butt.position.set(Math.cos(a) * 17, 71, Math.sin(a) * 17);
+      butt.rotation.y = -a; butt.castShadow = true; g.add(butt);
+    }
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(11, 19, 150, 8), shell);
+    shaft.position.y = 93; shaft.castShadow = true; g.add(shaft);
+    const crown = new THREE.Mesh(new THREE.ConeGeometry(15, 38, 8), shellDark);
+    crown.position.y = 187; crown.castShadow = true; g.add(crown);
+  }));
   for(const [yy, rr] of [[54, 17.8], [104, 15.2], [146, 13.0]]){
     const ring = new THREE.Mesh(new THREE.TorusGeometry(rr, .55, 6, 24), glow);
     ring.rotation.x = Math.PI / 2; ring.position.y = yy; grp.add(ring);
@@ -16174,15 +16147,18 @@ function addCombineCheckpoint(pathFn, t, dyn){
   const dark = new THREE.MeshStandardMaterial({ color:0x252d36, roughness:.55, metalness:.45 });
   const glow = new THREE.MeshStandardMaterial({ color:0x63d4ff, emissive:0x1f7ea8, emissiveIntensity:1.3, roughness:.4 });
   for(const sx of [-1, 1]){
-    const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.0, 13, 1.0), dark);
-    pillar.position.set(sx * 9.4, 6.5, 0);
-    pillar.castShadow = true; grp.add(pillar);
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(.12, 10, .12), glow);
-    strip.position.set(sx * 9.4 - sx * .55, 6.4, 0); grp.add(strip);
     addSolid(p.x + sx * 9.4 * tg.z, 6.5, p.z - sx * 9.4 * tg.x, 1.1, 13, 1.1, yaw);
   }
-  const beam = new THREE.Mesh(new THREE.BoxGeometry(20.2, 1.0, 1.2), dark);
-  beam.position.y = 12.5; beam.castShadow = true; grp.add(beam);
+  grp.add(spawnAsset('city17_checkpoint', {}, (g)=>{
+    for(const sx of [-1, 1]){
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.0, 13, 1.0), dark);
+      pillar.position.set(sx * 9.4, 6.5, 0); pillar.castShadow = true; g.add(pillar);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(.12, 10, .12), glow);
+      strip.position.set(sx * 9.4 - sx * .55, 6.4, 0); g.add(strip);
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(20.2, 1.0, 1.2), dark);
+    beam.position.y = 12.5; beam.castShadow = true; g.add(beam);
+  }));
   const panel = new THREE.Mesh(new THREE.PlaneGeometry(8.4, 2.1),
     new THREE.MeshBasicMaterial({
       map:makeTextTexture('C17 · КОНТРОЛЬ', 512, 128, '#111820', '#9fe8ff', 'bold 64px sans-serif'),
@@ -16343,44 +16319,27 @@ function addRavenholmChurch(cx, cz, dyn){
   const hill = new THREE.Mesh(new THREE.CylinderGeometry(38, 46, 5, 28), hillMat);
   hill.position.set(cx, 2.5, cz); hill.receiveShadow = true; levelRoot.add(hill);
   const baseY = 5;
-  const wallMat = new THREE.MeshStandardMaterial({ color:0x8a8374, roughness:.96 });
-  const roofMat = new THREE.MeshStandardMaterial({ color:0x3a342e, roughness:1 });
-  const goldMat = new THREE.MeshStandardMaterial({ color:0x9a7a32, roughness:.45, metalness:.4 });
   const windowMat = new THREE.MeshBasicMaterial({ color:0xff9a3c });
-
-  const body = new THREE.Mesh(new THREE.BoxGeometry(16, 10, 26), wallMat);
-  body.position.set(cx, baseY + 5, cz + 3);
-  body.castShadow = true; body.receiveShadow = true; levelRoot.add(body);
+  /* Неф, башня, шпиль и окна — GLB на вершине холма; фолбэк — прежние коробки. */
+  addLevelAsset('ravenholm_church', { position:[cx, baseY, cz] }, (g)=>{
+    const wallMat = new THREE.MeshStandardMaterial({ color:0x8a8374, roughness:.96 });
+    const roofMat = new THREE.MeshStandardMaterial({ color:0x3a342e, roughness:1 });
+    const goldMat = new THREE.MeshStandardMaterial({ color:0x9a7a32, roughness:.45, metalness:.4 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(16, 10, 26), wallMat);
+    body.position.set(0, 5, 3); body.castShadow = true; g.add(body);
+    const roof = new THREE.Mesh(makeGableRoofGeo(18, 28.5, 8.5), roofMat);
+    roof.position.set(0, 10, 3); roof.castShadow = true; g.add(roof);
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(7, 24, 7), wallMat);
+    tower.position.set(0, 12, -12); tower.castShadow = true; g.add(tower);
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(5.2, 10, 4), roofMat);
+    spire.position.set(0, 29, -12); spire.rotation.y = Math.PI / 4; spire.castShadow = true; g.add(spire);
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(.22, 3.4, .22), goldMat);
+    crossV.position.set(0, 35.7, -12); g.add(crossV);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(1.8, .22, .22), goldMat);
+    crossH.position.set(0, 36, -12); g.add(crossH);
+  });
   addSolid(cx, baseY + 5, cz + 3, 16, 10, 26);
-  const roof = new THREE.Mesh(makeGableRoofGeo(18, 28.5, 8.5), roofMat);
-  roof.position.set(cx, baseY + 10, cz + 3); roof.castShadow = true; levelRoot.add(roof);
-
-  const tower = new THREE.Mesh(new THREE.BoxGeometry(7, 24, 7), wallMat);
-  tower.position.set(cx, baseY + 12, cz - 12);
-  tower.castShadow = true; levelRoot.add(tower);
   addSolid(cx, baseY + 12, cz - 12, 7, 24, 7);
-  const spire = new THREE.Mesh(new THREE.ConeGeometry(5.2, 10, 4), roofMat);
-  spire.position.set(cx, baseY + 29, cz - 12);
-  spire.rotation.y = Math.PI / 4; spire.castShadow = true; levelRoot.add(spire);
-  const crossV = new THREE.Mesh(new THREE.BoxGeometry(.22, 3.4, .22), goldMat);
-  crossV.position.set(cx, baseY + 35.7, cz - 12); levelRoot.add(crossV);
-  const crossH = new THREE.Mesh(new THREE.BoxGeometry(1.8, .22, .22), goldMat);
-  crossH.position.set(cx, baseY + 36, cz - 12); levelRoot.add(crossH);
-
-  /* Тёплые окна: по бокам нефа и круглое окно на фронтоне. */
-  for(const side of [-1, 1]){
-    for(const dz of [-7, 1, 9]){
-      const win = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 4.2), windowMat);
-      win.position.set(cx + side * 8.03, baseY + 6.2, cz + 3 + dz);
-      win.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
-      levelRoot.add(win);
-    }
-  }
-  const rose = new THREE.Mesh(new THREE.CircleGeometry(2.4, 18), windowMat);
-  rose.position.set(cx, baseY + 8.2, cz + 16.06); levelRoot.add(rose);
-  const door = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 3.6),
-    new THREE.MeshStandardMaterial({ color:0x2a211b, roughness:.95 }));
-  door.position.set(cx, baseY + 1.8, cz + 16.07); levelRoot.add(door);
 
   const churchLight = new THREE.PointLight(0xff9a3c, 1.9, 62, 1.4);
   churchLight.position.set(cx, baseY + 9, cz + 3);
@@ -16513,14 +16472,16 @@ function addRavenholmSawmill(x, z, yaw, dyn){
   const woodDark = new THREE.MeshStandardMaterial({ color:0x3f342a, roughness:1 });
   const roofMat = new THREE.MeshStandardMaterial({ color:0x3a3028, roughness:1 });
   const bladeMat = new THREE.MeshStandardMaterial({ color:0xb9c4ce, roughness:.3, metalness:.75 });
-  const body = new THREE.Mesh(new THREE.BoxGeometry(14, 5.5, 9), wood);
-  body.position.y = 2.75; body.castShadow = true; body.receiveShadow = true; grp.add(body);
-  const roof = new THREE.Mesh(makeGableRoofGeo(16, 10, 3.6), roofMat);
-  roof.position.y = 5.5; roof.castShadow = true; grp.add(roof);
-  /* Тёмный проём и вывеска. */
-  const opening = new THREE.Mesh(new THREE.PlaneGeometry(7, 3.2),
-    new THREE.MeshStandardMaterial({ color:0x120e0b, roughness:1 }));
-  opening.position.set(0, 1.9, 4.52); grp.add(opening);
+  /* Корпус пилорамы и штабель — GLB; вывеска, диск и свет остаются динамическими. */
+  grp.add(spawnAsset('ravenholm_sawmill', {}, (g)=>{
+    const body = new THREE.Mesh(new THREE.BoxGeometry(14, 5.5, 9), wood);
+    body.position.y = 2.75; body.castShadow = true; body.receiveShadow = true; g.add(body);
+    const roof = new THREE.Mesh(makeGableRoofGeo(16, 10, 3.6), roofMat);
+    roof.position.y = 5.5; roof.castShadow = true; g.add(roof);
+    const opening = new THREE.Mesh(new THREE.PlaneGeometry(7, 3.2),
+      new THREE.MeshStandardMaterial({ color:0x120e0b, roughness:1 }));
+    opening.position.set(0, 1.9, 4.52); g.add(opening);
+  }));
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 1.3),
     new THREE.MeshBasicMaterial({
       map:makeTextTexture('ПИЛОРАМА', 256, 64, '#1a120c', '#ffb45a', 'bold 44px sans-serif'),
@@ -16541,13 +16502,7 @@ function addRavenholmSawmill(x, z, yaw, dyn){
     tooth.rotation.z = a; spin.add(tooth);
   }
   grp.add(spin);
-  /* Штабель брёвен и опилки. */
-  for(let i = 0; i < 5; i++){
-    const log = new THREE.Mesh(new THREE.CylinderGeometry(.34, .34, 6, 8), woodDark);
-    log.rotation.z = Math.PI / 2;
-    log.position.set(-4.4 + (i % 2) * .2, .34 + ((i / 2) | 0) * .62, 1.8 + (i % 2) * .5);
-    log.castShadow = true; grp.add(log);
-  }
+  /* Штабель брёвен уже в GLB; здесь остаются опилки. */
   const dust = new THREE.Mesh(new THREE.ConeGeometry(1.2, .5, 12),
     new THREE.MeshStandardMaterial({ color:0xc9a86a, roughness:1 }));
   dust.position.set(2.8, .25, 3.0); grp.add(dust);
@@ -18642,7 +18597,10 @@ function maybeReportLevelValidation(){
     state.pos.copy(savedPos); state.vel.copy(savedVel);
     return { moved, dv };
   };
-  window.flyPreloadAssets = (pack) => preloadPack(pack || pilotAssetPackForLevel(LEVELS[currentLevelIndex]));
+  window.flyPreloadAssets = (pack) => {
+    const packs = pack || pilotAssetPackForLevel(LEVELS[currentLevelIndex]);
+    return Promise.all((Array.isArray(packs) ? packs : [packs]).filter(Boolean).map(p => preloadPack(p)));
+  };
   window.flyDebugAssets = () => {
     const s = assetStats();
     let assetRoots = 0, assetInstancedMeshes = 0, assetMeshes = 0;
@@ -18791,44 +18749,75 @@ function makeDecorClear(gates, clear){
 function buildMapDecor(kind, gates){
   seed = (kind === 'city') ? 4242 : (kind === 'canyon') ? 90210 : 1337;
   const clear = makeDecorClear(gates, kind === 'city' ? 15 : kind === 'canyon' ? 15 : 9);
+  const pines = [], birches = [];
   if(kind === 'city'){
-    /* кварталы — сохраняем центр свободным для площадки */
-    for(let i=0;i<30;i++){
+    /* кварталы — GLB-здания (6 вариантов) и деревья; коллайдеры как раньше */
+    const buckets = CITY_BUILDING_VARIANTS.map(() => []);
+    for(let i = 0; i < 30; i++){
       const a = rnd()*Math.PI*2, r = 26 + rnd()*190;
       const x = Math.cos(a)*r, z = Math.sin(a)*r;
       const w = 8+rnd()*7, h = 9+rnd()*22, d = 8+rnd()*7;
-      const col = [0x55617a,0x4d5d6e,0x5d6a83,0x465066][rnd()*4|0];
       if(!clear(x, z)) continue;
-      makeBuildingRow(x, z, w, h, d, col);
+      const vi = cityBuildingVariantFor(h);
+      const V = CITY_BUILDING_VARIANTS[vi];
+      const sy = Math.max(0.8, Math.min(1.34, h / V.h));
+      const hReal = V.h * sy;
+      buckets[vi].push({ x, y:0, z, sx:w / V.w, sy, sz:d / V.d, yaw:0 });
+      addSolid(x, hReal/2, z, w, hReal, d);
     }
-    for(let i=0;i<10;i++){
+    const facade = makeCityFacadeTexture();
+    const tints = [0xaab2bf, 0x939dad, 0xb8b0a3, 0x8792a4, 0xc0b6a9, 0x9aa4b6];
+    buckets.forEach((items, vi) => {
+      if(!items.length) return;
+      const V = CITY_BUILDING_VARIANTS[vi];
+      addLevelInstancedAsset(V.key, items, (g)=>cityBuildingFallback(g, items, V, facade, tints));
+    });
+    for(let i = 0; i < 22; i++){
       const a = rnd()*Math.PI*2, r = 22 + rnd()*120;
       const x = Math.cos(a)*r, z = Math.sin(a)*r;
       if(!clear(x, z)) continue;
-      levelRoot.add(makeTree(x, z, 0.8+rnd()*0.8));
+      const item = { x, y:0, z, s:0.8 + rnd()*0.8, yaw:rnd()*Math.PI*2 };
+      if(rnd() < 0.55) pines.push(item); else birches.push(item);
     }
+    spawnTreeInstances(pines, birches, {});
   } else if(kind === 'canyon'){
-    for(let i=0;i<42;i++){
+    const rocks = [];
+    for(let i = 0; i < 42; i++){
       const a = rnd()*Math.PI*2, r = 18 + rnd()*200;
       const x = Math.cos(a)*r, z = Math.sin(a)*r;
       if(!clear(x, z)) continue;
-      makeRock(x, z, 0.9+rnd()*1.5);
+      const s = 0.9 + rnd()*1.5;
+      const h = (7 + rnd()*14) * s;
+      const rad = (2 + rnd()*3.4) * s;
+      rocks.push({ x, y:0, z, sx:rad, sy:h / 1.5, sz:rad, yaw:rnd()*Math.PI*2 });
+      addSolid(x, h/2, z, rad*1.5, h, rad*1.5);
     }
+    addLevelInstancedAsset('rock_boulder', rocks, (g)=>{
+      const rock = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 8),
+        new THREE.MeshStandardMaterial({ color:0x8a7a5f, roughness:1 }), rocks.length);
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+      rocks.forEach((it, i)=>{ q.setFromAxisAngle(Y_AXIS, it.yaw); sc.set(it.sx * 1.5, it.sy * 1.5, it.sz * 1.5); tr.set(it.x, it.sy * 1.5 / 2, it.z); m.compose(tr, q, sc); rock.setMatrixAt(i, m); });
+      rock.instanceMatrix.needsUpdate = true; rock.castShadow = true; g.add(rock);
+    });
     /* редкие деревья в расщелинах */
-    for(let i=0;i<12;i++){
+    for(let i = 0; i < 12; i++){
       const a = rnd()*Math.PI*2, r = 25 + rnd()*160;
       const x = Math.cos(a)*r, z = Math.sin(a)*r;
       if(!clear(x, z)) continue;
-      levelRoot.add(makeTree(x, z, 0.7+rnd()*0.9));
+      const item = { x, y:0, z, s:0.7 + rnd()*0.9, yaw:rnd()*Math.PI*2 };
+      if(rnd() < 0.6) pines.push(item); else birches.push(item);
     }
+    spawnTreeInstances(pines, birches, {});
   } else {
-    /* луг — исходная сцена */
-    for(let i=0;i<46;i++){
+    /* луг — GLB-деревья вместо конусов */
+    for(let i = 0; i < 46; i++){
       const a = rnd()*Math.PI*2, r = 20 + rnd()*170;
       const x = Math.cos(a)*r, z = Math.sin(a)*r;
       if(!clear(x, z)) continue;
-      levelRoot.add(makeTree(x, z, 0.8+rnd()*1.4));
+      const item = { x, y:0, z, s:0.8 + rnd()*1.4, yaw:rnd()*Math.PI*2 };
+      if(rnd() < 0.55) pines.push(item); else birches.push(item);
     }
+    spawnTreeInstances(pines, birches, {});
   }
 }
 
@@ -19864,6 +19853,25 @@ function addAcademyLogos(lv){
   sign(s.x - 7, s.z + 5, 3.4, Math.atan2(7, -5), gy);
 }
 
+/* Обучающие упражнения без карты: несколько новых пропсов вокруг стартовой
+   площадки (без коллайдеров, вне коридора первого кольца). */
+function buildTrainingProps(lv){
+  if(!lv || lv.race || lv.free || lv.terrain || lv.map) return;
+  const s = lv.start || { x:0, y:GROUND_REST, z:0 };
+  const gy = Math.max(0, (s.y || GROUND_REST) - GROUND_REST);
+  const barrels = [], crates = [], benches = [];
+  [[0.25, 7.4], [2.15, 8.0], [4.05, 7.6], [5.35, 8.4]].forEach(([a, d], i) => {
+    barrels.push({ x:s.x + Math.cos(a)*d, y:gy, z:s.z + Math.sin(a)*d, s:0.95 + (i % 2) * 0.08, yaw:a });
+  });
+  [[1.15, 8.4], [3.1, 8.8], [5.75, 8.6]].forEach(([a, d], i) => {
+    crates.push({ x:s.x + Math.cos(a)*d, y:gy, z:s.z + Math.sin(a)*d, s:0.9 + (i % 2) * 0.1, yaw:a * 1.7 });
+  });
+  benches.push({ x:s.x + Math.cos(0.75) * 10.2, y:gy, z:s.z + Math.sin(0.75) * 10.2, s:1, yaw:Math.atan2(-Math.cos(0.75), -Math.sin(0.75)) });
+  addLevelInstancedAsset('barrel', barrels);
+  addLevelInstancedAsset('crate', crates);
+  addLevelInstancedAsset('bench', benches);
+}
+
 function buildLevelScene(lv, gates){
   clearLevelRoot();
   preloadPilotAssets(lv);
@@ -19906,6 +19914,7 @@ function buildLevelScene(lv, gates){
   else if(lv.race) buildStadium(lv);
   else if(lv.free) buildMapDecor(cfg.map);
   else if(lv.map) buildMapDecor(lv.map, sceneGates);
+  buildTrainingProps(lv);
   if(['city', 'village', 'quarry', 'port', 'alpine'].includes(lv.terrain)){
     const loop = TRACK_LOOPS[lv.terrain];
     if(loop) buildLoopProps(loop.path, loop.terrain || null);

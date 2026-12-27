@@ -26,11 +26,22 @@
 | `forest` | `tree_pine`, `tree_birch`, `rock_boulder`, `log`, `stump` |
 | `city` | `city_building_a`…`city_building_f`, `street_lamp`, `kiosk`, `tree_birch` |
 | `village` | `izba_a`, `izba_b`, `village_church`, `village_well`, `village_cart`, `village_haystack`, `village_fence`, `tree_pine`, `tree_birch` |
+| `quarry` | `quarry_truck`, `quarry_excavator` |
+| `port` | `port_container_a/b/c`, `port_crane`, `port_ship`, `port_warehouse` |
+| `alpine` | `alpine_chalet`, `alpine_snow_pine` |
+| `metro` | `metro_train_car` |
+| `skyport` | `skyport_airliner`, `skyport_tower` |
+| `foundry` | `foundry_furnace`, `foundry_robot` |
+| `city17` | `city17_citadel`, `city17_checkpoint` |
+| `ravenholm` | `ravenholm_church`, `ravenholm_sawmill` |
+| `free` / `free_city` | деревья, валуны, ящики, бочки, лавки; городские здания и фонари для свободного полёта |
 
 ## Правила сопровождения
 
 - Исходники и генератор: `blender/src/` (`pilot_assets.py`, `kit.py`,
-  `nature_props.py`, `city.py`, `village.py`, `stadium.py`).
+  `nature_props.py`, `city.py`, `village.py`, `stadium.py`, `expansion_a.py`
+  (карьер/порт/завод), `expansion_b.py` (перевал/метро/аэропорт),
+  `expansion_c.py` (Сити-17/Равенхольм)).
 - Пересборка: `blender --factory-startup --background --python blender/src/pilot_assets.py`.
 - После изменения GLB пересобрать `public/fly-relay.zip` и прогнать
   `node tools/check-assets.mjs`, `node tools/test-browser-assets.mjs`.

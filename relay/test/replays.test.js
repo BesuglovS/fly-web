@@ -273,6 +273,30 @@ test('модуль записи: обрыв связи без токена — �
   }
 });
 
+test('F-06: старый клиент с ct без v не получает выдуманные нули', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-ct-'));
+  try {
+    replays.initReplays({ dataDir: dir });
+    replays.begin({
+      roomId: 51, kind: 'room', startedAt: 1000,
+      pilots: [{ key: 'u:1', userId: 1, clientId: 1, name: 'Старый' }],
+    });
+    /* Первый сэмпл без v: хвост не пишем вовсе (8-элементный). */
+    assert.equal(replays.addSample(51, { clientId: 1, name: 'Старый' }, [0, 0, 0], [0, 0, 0, 1], 1100, { ct: 0.2 }), true);
+    /* Второй: скорость выводится из Δp/Δt, а не нулями. */
+    assert.equal(replays.addSample(51, { clientId: 1, name: 'Старый' }, [10, 0, 0], [0, 0, 0, 1], 1200, { ct: 0.2, s: [0.5, 0, 0, 0] }), true);
+    const entry = replays.finish(51, { results: [] });
+    const full = replays.get(entry.id);
+    assert.equal(full.pilots[0].samples[0].length, 8, 'без v и без предыдущей точки хвост не пишется');
+    assert.equal(full.pilots[0].samples[1].length, 16, 'v выведен + ct + стики');
+    assert.equal(full.pilots[0].samples[1][8], 80, 'vx ≈ Δx/Δt = 100 м/с, клампится до 80');
+    assert.ok(!full.pilots[0].samples.some((row) => row.length === 12 && row[8] === 0 && row[9] === 0 && row[10] === 0),
+      'нет строк [0,0,0,ct]');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('модуль записи: ошибка записи на диск — повтор и уведомление (NEW-05)', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-replays-retry-'));
   try {
@@ -827,8 +851,9 @@ test('живой релей: заезд соревнования пишется 
   assert.ok(Array.isArray(pSecond.timeline) && pSecond.timeline.length >= 1, 'таймлайн второго борта записан');
   assert.deepEqual(pSecond.gt, [1200], 'монотонный префикс gt попал в запись');
   assert.ok(pFirst.samples.some((s) => s.length === 16), 'st.v/ct/стики пишутся хвостом сэмпла (BD-13)');
-  assert.ok(pFirst.samples.every((s) => s.length === 16 || s.length === 12),
-    'невалидные стики не дописываются — сэмпл остаётся 12-элементным');
+  assert.ok(pFirst.samples.every((s) => s.length === 16 || s.length === 12 || s.length === 8),
+    'невалидные стики/нет v — сэмпл остаётся валидным без выдуманных нулей');
   assert.deepEqual(pFirst.samples[0].slice(12), [0.25, -0.5, 0.75, -1], 'стики пилота в сэмпле повтора');
-  assert.ok(pSecond.samples.every((s) => s.length === 12), 'без стиков хвост остаётся 12-элементным');
+  assert.ok(pSecond.samples.every((s) => s.length === 8 || s.length === 12),
+    'старый клиент без v: хвост не фабрикуется нулями');
 });

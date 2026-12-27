@@ -14,6 +14,12 @@
 
 export const PILOT_STORAGE_KEY = 'pioneer-web-fly-pilot';
 export const PILOT_API_URL = '/api/results/progress.php';
+
+/** Ключ localStorage: гостевой профиль — базовый, аккаунты — отдельные (F-19). */
+export function pilotStorageKey(accountId) {
+  const uid = Math.max(0, Math.trunc(Number(accountId) || 0));
+  return uid > 0 ? PILOT_STORAGE_KEY + ':u' + uid : PILOT_STORAGE_KEY;
+}
 export const PILOT_TZ_OFFSET_MIN = 240;          // UTC+4, Самара, без перехода на летнее время
 export const PILOT_WINDOW_DAYS = 30;
 export const PILOT_MODES = ['angle', 'acro'];
@@ -124,9 +130,9 @@ export function pilotRankForXp(xp) {
   };
 }
 
-/** Снимок ранга на день: окно [day-29 … day]. */
+/** Снимок ранга на день: окно [day-30 … day-1] (сегодняшний XP идёт завтра). */
 export function pilotRankSnapshot(dailyXp, day) {
-  const windowXp = pilotWindowXp(dailyXp, day, PILOT_WINDOW_DAYS);
+  const windowXp = pilotWindowXp(dailyXp, pilotDayAdd(day, -1), PILOT_WINDOW_DAYS);
   const info = pilotRankForXp(windowXp);
   return { day, windowXp, index: info.index, rankId: info.rank.id, title: info.rank.title };
 }
@@ -156,13 +162,16 @@ export function pilotForecast(state, nowMs = Date.now()) {
   const todayXp = Math.max(0, Math.round(Number(daily[today]) || 0));
   const expiring = Math.max(0, Math.round(Number(daily[pilotDayAdd(today, -(PILOT_WINDOW_DAYS - 1))]) || 0));
   const info = pilotRankForXp(windowXp);
+  const snap = state && state.rank && state.rank.day === today
+    ? Math.max(0, Math.round(asNum(state.rank.windowXp, 0)))
+    : pilotRankSnapshot(daily, today).windowXp;
   return {
     day: tomorrow,
     windowXp,
     index: info.index,
     rank: info.rank,
     title: info.rank.title,
-    delta: windowXp - pilotWindowXp(daily, today, PILOT_WINDOW_DAYS),
+    delta: windowXp - snap,
     todayXp,
     expiring,
   };
@@ -331,6 +340,85 @@ export function normalizePilotState(raw) {
   return base;
 }
 
+/**
+ * Слияние двух локальных состояний (две вкладки: симулятор и /pilot.html).
+ * Не теряет неподтверждённые события/достижения и не откатывает статистику
+ * назад; вызывается перед записью в localStorage (merge-before-write).
+ */
+export function pilotMergeLocal(state, other) {
+  if (!state || !other) return state;
+  const a = state, b = normalizePilotState(other);
+  const sameAccount = !a.accountId || !b.accountId || Number(a.accountId) === Number(b.accountId);
+  if (!sameAccount) return a;
+  for (const [d, v] of Object.entries(b.dailyXp || {})) {
+    const cur = Math.max(0, Math.round(asNum(a.dailyXp[d], 0)));
+    if (v > cur) a.dailyXp[d] = v;
+  }
+  for (const [d, v] of Object.entries(b.compDaily || {})) {
+    const cur = Math.max(0, Math.round(asNum(a.compDaily[d], 0)));
+    if (v > cur) a.compDaily[d] = v;
+  }
+  a.xpTotal = Object.values(a.dailyXp).reduce((x, y) => x + (Number(y) || 0), 0);
+  for (const ev of (b.pending || [])) {
+    if (ev && !a.pending.some(p => p && p.key === ev.key)) a.pending.push(ev);
+  }
+  if (a.pending.length > 400) a.pending.splice(0, a.pending.length - 400);
+  for (const [id, ba] of Object.entries(b.achievements || {})) {
+    if (!PILOT_ACHIEVEMENTS_BY_ID[id] || !ba) continue;
+    const aa = a.achievements[id];
+    if (!aa) { a.achievements[id] = { ...ba }; continue; }
+    if (ba.at > aa.at) aa.at = ba.at;
+    aa.seen = !!(aa.seen || ba.seen);
+    aa.synced = !!(aa.synced || ba.synced);
+    if (aa.synced) delete aa.rejected;
+    else if (ba.rejected) aa.rejected = true;
+  }
+  const sb = b.stats, sa = a.stats;
+  for (const k of ['flights', 'gates', 'flightSec', 'distanceKm', 'restarts', 'freeSec']) {
+    sa[k] = Math.max(asNum(sa[k], 0), asNum(sb[k], 0));
+  }
+  for (const k of ['softLanding', 'lowBattery', 'motorFail', 'cleanRun', 'acroTrack']) {
+    sa.style[k] = !!(sa.style[k] || sb.style[k]);
+  }
+  sa.style.cleanRuns = Math.max(asNum(sa.style.cleanRuns, 0), asNum(sb.style.cleanRuns, 0));
+  for (const [id, bl] of Object.entries(sb.levels || {})) {
+    const al = sa.levels[id];
+    if (!al) { sa.levels[id] = { ...bl }; continue; }
+    al.done = al.done || bl.done;
+    al.stars = Math.max(al.stars || 0, bl.stars || 0);
+    al.best = al.best > 0 && bl.best > 0 ? Math.min(al.best, bl.best) : Math.max(al.best || 0, bl.best || 0);
+    al.runs = Math.max(al.runs || 0, bl.runs || 0);
+    al.clean = !!(al.clean || bl.clean);
+    al.acro = !!(al.acro || bl.acro);
+  }
+  for (const [key, bt] of Object.entries(sb.tracks || {})) {
+    const at = sa.tracks[key];
+    if (!at) { sa.tracks[key] = { ...bt }; continue; }
+    at.done = at.done || bt.done;
+    at.stars = Math.max(at.stars || 0, bt.stars || 0);
+    at.best = at.best > 0 && bt.best > 0 ? Math.min(at.best, bt.best) : Math.max(at.best || 0, bt.best || 0);
+    at.runs = Math.max(at.runs || 0, bt.runs || 0);
+    at.clean = !!(at.clean || bt.clean);
+  }
+  for (const [id, v] of Object.entries(sb.maps || {})) if (v) sa.maps[id] = true;
+  for (const k of Object.keys(sa.online)) sa.online[k] = Math.max(asNum(sa.online[k], 0), asNum(sb.online[k], 0));
+  if (sb.streak && (sb.streak.lastDay > sa.streak.lastDay || sb.streak.best > sa.streak.best)) {
+    if (sb.streak.lastDay > sa.streak.lastDay) {
+      sa.streak.days = sb.streak.days;
+      sa.streak.lastDay = sb.streak.lastDay;
+    }
+    sa.streak.best = Math.max(sa.streak.best, sb.streak.best);
+  }
+  if (b.rank && (!a.rank || b.rank.day > a.rank.day
+    || (b.rank.day === a.rank.day && b.rank.windowXp > a.rank.windowXp))) {
+    a.rank = { ...b.rank };
+  }
+  a.syncedAt = Math.max(asNum(a.syncedAt, 0), asNum(b.syncedAt, 0));
+  if (b.serverDay && b.serverDay > a.serverDay) a.serverDay = b.serverDay;
+  if (!a.accountId && b.accountId) a.accountId = b.accountId;
+  return a;
+}
+
 /* ============================================================
    Журнал начислений (события для локального/серверного учёта)
    ============================================================ */
@@ -479,8 +567,9 @@ export const ACHIEVEMENTS = [
     s => [s.style && s.style.cleanRun ? 1 : 0, 1]),
   A('acro-track', 'Акро на трассе', 'Финишировать на гоночной трассе в режиме Acro', '⚡', 'skill', 50,
     s => [s.style && s.style.acroTrack ? 1 : 0, 1]),
-  A('five-clean', 'Пять чистых', 'Пройти 5 трасс чистым кругом', '💎', 'skill', 120,
-    s => [Math.min(5, (s.style && s.style.cleanRuns) || 0), 5]),
+  A('five-clean', 'Пять чистых', 'Пройти 5 разных трасс чистым кругом', '💎', 'skill', 120,
+    s => [Math.min(5, new Set(trackEntries(s).filter(([, t]) => t.clean)
+      .map(([key]) => key.slice(0, key.indexOf('|')))).size), 5]),
 
   /* --- Исследователь --- */
   A('first-map', 'Свободный полёт', 'Полетать на карте свободного полёта', '🕊️', 'explore', 20,
@@ -749,6 +838,7 @@ export function pilotApplyEvent(state, rawEvent, nowMs = Date.now()) {
        в dailyXp до вызова, поэтому вычтем его из xp-остатка только для
        возвращаемого значения. */
     res.xp += compXp;
+    res.baseXp = res.xp;
     return res;
   }
 

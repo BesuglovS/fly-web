@@ -45,6 +45,7 @@ const FLY_PILOT_XP = [
     'streak_week' => 50,
     'race_base' => 10,
     'race_place_max' => 40,
+    'race_daily_cap' => 150,
 ];
 
 const FLY_PILOT_TRACKS = [
@@ -207,13 +208,30 @@ function flyPilotSyncArchive(PDO $db, int $userId): void
             );
         }
     }
+    /* Участник заезда: финишировал, сошёл или успел пройти хотя бы ворота.
+       DNS-строки без прогресса участием не считаются (как и на клиенте). */
+    $part = '(r2.done = 1 OR r2.failed = 1 OR r2.prog > 0)';
+    /* Один агрегированный JOIN вместо коррелированного COUNT(*) на каждую
+       строку архива (F-07: меньше работы под write-транзакцией). */
     $stmt = $db->prepare(
-        'SELECT r.event_id, r.place, r.done, r.failed, e.finished_at,
-                (SELECT COUNT(*) FROM race_rows r2 WHERE r2.event_id = r.event_id AND r2.user_id > 0) AS total
-         FROM race_rows r JOIN race_events e ON e.id = r.event_id
-         WHERE r.user_id = ? AND r.event_id > 0'
+        "SELECT r.event_id, r.place, r.done, r.failed, r.prog, e.finished_at, t.total
+         FROM race_rows r
+         JOIN race_events e ON e.id = r.event_id
+         JOIN (
+             SELECT event_id, COUNT(*) AS total FROM race_rows r2
+              WHERE r2.user_id > 0 AND {$part}
+              GROUP BY event_id
+         ) t ON t.event_id = r.event_id
+         WHERE r.user_id = ? AND r.event_id > 0 AND (r.done = 1 OR r.failed = 1 OR r.prog > 0)
+         ORDER BY r.event_id ASC"
     );
     $stmt->execute([$userId]);
+    $raceCap = (int) (FLY_PILOT_XP['race_daily_cap'] ?? 150);
+    $usedByDay = [];
+    $sumStmt = $db->prepare(
+        "SELECT COALESCE(SUM(xp), 0) FROM pilot_ledger
+          WHERE user_id = ? AND day = ? AND kind = 'race'"
+    );
     foreach ($stmt->fetchAll() as $row) {
         $total = (int) $row['total'];
         if ($total < 1) {
@@ -226,25 +244,56 @@ function flyPilotSyncArchive(PDO $db, int $userId): void
             $xp += (int) round((int) FLY_PILOT_XP['race_place_max'] * ($total - $place) / max(1, $total - 1));
         }
         $at = (int) $row['finished_at'] > 0 ? (int) $row['finished_at'] : time();
-        flyPilotLedgerInsert(
-            $db, $userId,
-            'ra:' . (int) $row['event_id'] . ':' . $userId,
-            'race', flyPilotDayKey($at), $xp
-        );
+        $day = flyPilotDayKey($at);
+        $key = 'ra:' . (int) $row['event_id'] . ':' . $userId;
+        if (!array_key_exists($day, $usedByDay)) {
+            $sumStmt->execute([$userId, $day]);
+            $usedByDay[$day] = max(0, (int) $sumStmt->fetchColumn());
+        }
+        $left = max(0, $raceCap - $usedByDay[$day]);
+        $grant = min($xp, $left);
+        if ($grant <= 0) {
+            continue;
+        }
+        if (flyPilotLedgerInsert($db, $userId, $key, 'race', $day, $grant)) {
+            $usedByDay[$day] += $grant;
+        }
     }
 }
 
+/** Есть ли запись журнала с данным ключом (или префиксом) у пользователя. */
+function flyPilotLedgerCount(PDO $db, int $userId, string $prefix): int
+{
+    $stmt = $db->prepare(
+        'SELECT COUNT(*) FROM pilot_ledger
+          WHERE user_id = ? AND substr(key, 1, length(?)) = ?'
+    );
+    $stmt->execute([$userId, $prefix, $prefix]);
+    return max(0, (int) $stmt->fetchColumn());
+}
+
+function flyPilotLedgerHas(PDO $db, int $userId, string $key): bool
+{
+    $stmt = $db->prepare('SELECT 1 FROM pilot_ledger WHERE user_id = ? AND key = ? LIMIT 1');
+    $stmt->execute([$userId, $key]);
+    return (bool) $stmt->fetchColumn();
+}
+
 /** Снимок ранга на сегодня (создаётся один раз в сутки и не меняется). */
-function flyPilotEnsureRank(PDO $db, int $userId, ?int $now = null): array
+function flyPilotEnsureRank(PDO $db, int $userId, ?int $now = null, bool $syncArchive = true): array
 {
     $now = $now ?? time();
     $today = flyPilotDayKey($now);
-    flyPilotSyncArchive($db, $userId);
+    if ($syncArchive) {
+        flyPilotSyncArchive($db, $userId);
+    }
     $st = $db->prepare('SELECT window_xp, rank_index, created_at FROM pilot_rank_snapshots WHERE user_id = ? AND day = ?');
     $st->execute([$userId, $today]);
     $row = $st->fetch();
     if (!$row) {
-        $windowXp = flyPilotWindowXp($db, $userId, $today);
+        /* Ранг дня фиксирует окно, закончившееся ВЧЕРА: заработанное сегодня
+           попадёт в ранг только завтра, независимо от порядка запросов. */
+        $windowXp = flyPilotWindowXp($db, $userId, flyPilotDayAdd($today, -1));
         $idx = flyPilotRankIndex($windowXp);
         $db->prepare(
             'INSERT OR IGNORE INTO pilot_rank_snapshots (user_id, day, window_xp, rank_index, created_at)
@@ -264,10 +313,10 @@ function flyPilotEnsureRank(PDO $db, int $userId, ?int $now = null): array
     ];
 }
 
-function flyPilotState(PDO $db, int $userId, ?int $now = null): array
+function flyPilotState(PDO $db, int $userId, ?int $now = null, bool $syncArchive = true): array
 {
     $now = $now ?? time();
-    $rank = flyPilotEnsureRank($db, $userId, $now);
+    $rank = flyPilotEnsureRank($db, $userId, $now, $syncArchive);
     $today = $rank['day'];
     $from = flyPilotDayAdd($today, -(FLY_PILOT_WINDOW_DAYS - 1));
     $daily = [];
@@ -335,7 +384,8 @@ function flyPilotVerifyAchievement(PDO $db, int $userId, string $id): bool
         }
         return $n;
     };
-    $eventTotal = '(SELECT COUNT(*) FROM race_rows r2 WHERE r2.event_id = r.event_id AND r2.user_id > 0)';
+    $eventTotal = '(SELECT COUNT(*) FROM race_rows r2 WHERE r2.event_id = r.event_id AND r2.user_id > 0 AND (r2.done = 1 OR r2.failed = 1 OR r2.prog > 0))';
+    $part = '(done = 1 OR failed = 1 OR prog > 0)';
     switch ($id) {
         case 'first-track': return $tracksDone($db, $userId) >= 1;
         case 'five-tracks': return $tracksDone($db, $userId) >= 5;
@@ -356,7 +406,7 @@ function flyPilotVerifyAchievement(PDO $db, int $userId, string $id): bool
         case 'all-acro-three':
             return (int) $one($db, "SELECT COUNT(DISTINCT track) FROM solo_records WHERE user_id = ? AND mode = 'acro' AND stars >= 3", [$userId]) >= count(FLY_PILOT_TRACKS);
         case 'first-net':
-            return (int) $one($db, 'SELECT COUNT(*) FROM race_rows WHERE user_id = ?', [$userId]) >= 1;
+            return (int) $one($db, "SELECT COUNT(*) FROM race_rows WHERE user_id = ? AND {$part}", [$userId]) >= 1;
         case 'podium':
             return (int) $one(
                 $db,
@@ -370,7 +420,7 @@ function flyPilotVerifyAchievement(PDO $db, int $userId, string $id): bool
                 [$userId]
             ) >= 1;
         case 'five-races':
-            return (int) $one($db, 'SELECT COUNT(DISTINCT event_id) FROM race_rows WHERE user_id = ?', [$userId]) >= 5;
+            return (int) $one($db, "SELECT COUNT(DISTINCT event_id) FROM race_rows WHERE user_id = ? AND {$part}", [$userId]) >= 5;
         case 'five-wins':
             return (int) $one(
                 $db,
@@ -380,7 +430,7 @@ function flyPilotVerifyAchievement(PDO $db, int $userId, string $id): bool
         case 'full-grid':
             return (int) $one(
                 $db,
-                'SELECT COUNT(*) FROM race_rows r WHERE r.user_id = ? AND ' . $eventTotal . ' >= 6',
+                'SELECT COUNT(*) FROM race_rows r WHERE r.user_id = ? AND ' . $part . ' AND ' . $eventTotal . ' >= 6',
                 [$userId]
             ) >= 1;
         default:
@@ -388,8 +438,39 @@ function flyPilotVerifyAchievement(PDO $db, int $userId, string $id): bool
     }
 }
 
+/** Ключ события в формате клиентской очереди pending (для ack). */
+function flyPilotClientEventKey(array $ev): string
+{
+    $kind = (string) ($ev['kind'] ?? '');
+    $ref = trim((string) ($ev['ref'] ?? ''));
+    $mode = (string) ($ev['mode'] ?? 'angle');
+    $level = max(1, min(3, (int) ($ev['level'] ?? 1)));
+    switch ($kind) {
+        case 'lesson': return 'ls:' . $ref;
+        case 'lesson_clean': return 'lc:' . $ref;
+        case 'solo': return 'sm:' . $ref . ':' . $mode . ':' . $level;
+        case 'map': return 'mp:' . $ref;
+        case 'streak': return 'st:' . $ref;
+        case 'streak_week': return 'sw:' . $ref;
+        default: return $kind . ':' . $ref . (!empty($ev['mode']) ? ':' . $ev['mode'] : '')
+            . (!empty($ev['level']) ? ':' . $ev['level'] : '');
+    }
+}
+
+/** Есть ли в журнале подтверждённая активность (не серия/ачивка) за день. */
+function flyPilotDayHasActivity(PDO $db, int $userId, string $day): bool
+{
+    $stmt = $db->prepare(
+        "SELECT 1 FROM pilot_ledger
+          WHERE user_id = ? AND day = ? AND kind IN ('lesson','lesson_clean','solo','race')
+          LIMIT 1"
+    );
+    $stmt->execute([$userId, $day]);
+    return (bool) $stmt->fetchColumn();
+}
+
 /** Разобрать клиентское событие в запись журнала; null — отбросить. */
-function flyPilotNormalizeClientEvent(array $ev, string $today): ?array
+function flyPilotNormalizeClientEvent(array $ev, string $today, PDO $db, int $userId): ?array
 {
     $kind = (string) ($ev['kind'] ?? '');
     $ref = trim((string) ($ev['ref'] ?? ''));
@@ -414,12 +495,21 @@ function flyPilotNormalizeClientEvent(array $ev, string $today): ?array
             if (!in_array($ref, FLY_PILOT_LESSONS, true)) {
                 return null;
             }
+            if (!flyPilotLedgerHas($db, $userId, 'ls:' . $ref)) {
+                return null;
+            }
             return ['kind' => $kind, 'key' => 'lc:' . $ref, 'day' => $day, 'xp' => (int) FLY_PILOT_XP['lesson_clean']];
         case 'solo':
             $mode = (string) ($ev['mode'] ?? '');
             $level = (int) ($ev['level'] ?? 0);
             if (!in_array($ref, FLY_PILOT_TRACKS, true) || !in_array($mode, ['angle', 'acro'], true)
                 || $level < 1 || $level > 3) {
+                return null;
+            }
+            /* Звезда должна быть подтверждена архивом одиночных рекордов. */
+            $st = $db->prepare('SELECT stars FROM solo_records WHERE user_id = ? AND track = ? AND mode = ?');
+            $st->execute([$userId, $ref, $mode]);
+            if ((int) $st->fetchColumn() < $level) {
                 return null;
             }
             return [
@@ -439,6 +529,9 @@ function flyPilotNormalizeClientEvent(array $ev, string $today): ?array
             if ($d < $oldest) {
                 return null;
             }
+            if (!flyPilotDayHasActivity($db, $userId, $d)) {
+                return null;
+            }
             return ['kind' => $kind, 'key' => 'st:' . $d, 'day' => $d, 'xp' => (int) FLY_PILOT_XP['streak']];
         case 'streak_week':
             if (!flyPilotValidDay($ref)) {
@@ -448,9 +541,95 @@ function flyPilotNormalizeClientEvent(array $ev, string $today): ?array
             if ($d < $oldest) {
                 return null;
             }
+            /* Недельная серия — только если в журнале есть 7 подряд дней st:. */
+            for ($i = 0; $i < 7; $i++) {
+                if (!flyPilotLedgerHas($db, $userId, 'st:' . flyPilotDayAdd($d, -$i))) {
+                    return null;
+                }
+            }
             return ['kind' => $kind, 'key' => 'sw:' . $d, 'day' => $d, 'xp' => (int) FLY_PILOT_XP['streak_week']];
         default:
             return null;
+    }
+}
+
+/** Предпосылки неверифицируемых достижений по журналу (анти-подделка XP). */
+function flyPilotAchievementPrereq(PDO $db, int $userId, string $id, array $counts): bool
+{
+    $ls = (int) ($counts['ls'] ?? 0);
+    $lc = (int) ($counts['lc'] ?? 0);
+    $mp = (int) ($counts['mp'] ?? 0);
+    $sm = (int) ($counts['sm'] ?? 0);
+    $ra = (int) ($counts['ra'] ?? 0);
+    $st = (int) ($counts['st'] ?? 0);
+    $one = static function (PDO $db, string $sql, array $params): int {
+        $st = $db->prepare($sql);
+        $st->execute($params);
+        return (int) $st->fetchColumn();
+    };
+    switch ($id) {
+        case 'first-lesson': return $ls >= 1;
+        case 'all-lessons': return $ls >= count(FLY_PILOT_LESSONS);
+        case 'clean-lessons': return $lc >= 10;
+        case 'acro-basics': return $ls >= 5;
+        case 'soft-landing': return $ls >= 1;
+        case 'low-battery': return ($ls + $sm + $ra) >= 1;
+        case 'motor-fail': return $ls >= 1;
+        case 'clean-run': return $sm >= 1;
+        case 'acro-track': return $one($db, "SELECT COUNT(*) FROM pilot_ledger WHERE user_id = ? AND key LIKE 'sm:%:acro:%'", [$userId]) >= 1;
+        case 'five-clean': return $sm >= 5;
+        case 'first-map': return $mp >= 1;
+        case 'all-free-maps':
+            return flyPilotLedgerHas($db, $userId, 'mp:meadow')
+                && flyPilotLedgerHas($db, $userId, 'mp:city')
+                && flyPilotLedgerHas($db, $userId, 'mp:canyon');
+        case 'ten-locations': return $mp >= 10;
+        case 'all-locations': return $mp >= count(FLY_PILOT_LOCATIONS);
+        case 'night-full':
+            foreach (['metro', 'skyport', 'foundry', 'city17', 'ravenholm'] as $t) {
+                if (!flyPilotLedgerHas($db, $userId, 'mp:' . $t)) {
+                    return false;
+                }
+            }
+            return true;
+        case 'tournament':
+        case 'pair-race':
+        case 'comp-heat': return $ra >= 1;
+        case 'flights-10': return ($ls + $lc + $sm + $ra) >= 10;
+        case 'flights-50': return ($ls + $lc + $sm + $ra) >= 50;
+        case 'flights-100': return ($ls + $lc + $sm + $ra) >= 100;
+        case 'gates-500': return ($sm + $ra) >= 10;
+        case 'streak-7': return $st >= 7;
+        case 'night-acro':
+            foreach (['metro', 'skyport', 'foundry', 'city17', 'ravenholm'] as $t) {
+                if ($one($db, "SELECT COUNT(*) FROM pilot_ledger WHERE user_id = ? AND key LIKE ?", [$userId, 'sm:' . $t . ':acro:%']) < 1) {
+                    return false;
+                }
+            }
+            return true;
+        case 'stubborn': return ($ls + $lc + $sm + $ra) >= 10;
+        case 'marathon-day': return ($ls + $lc + $sm + $ra) >= 1;
+        case 'all-modes': {
+            $rows = $db->prepare("SELECT DISTINCT key FROM pilot_ledger WHERE user_id = ? AND key LIKE 'sm:%'");
+            $rows->execute([$userId]);
+            $seen = [];
+            foreach ($rows->fetchAll(PDO::FETCH_COLUMN) as $key) {
+                $parts = explode(':', (string) $key);
+                if (count($parts) >= 4) {
+                    $seen[$parts[1]][$parts[2]] = true;
+                }
+            }
+            foreach ($seen as $modes) {
+                if (!empty($modes['angle']) && !empty($modes['acro'])) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        default:
+            /* Прочие неверифицируемые достижения требуют хотя бы какой-то
+               подтверждённой активности, а не пустого профиля. */
+            return ($ls + $lc + $sm + $ra) >= 1;
     }
 }
 
@@ -460,25 +639,56 @@ function flyPilotSync(PDO $db, int $userId, array $body, ?int $now = null): arra
     $now = $now ?? time();
     $today = flyPilotDayKey($now);
     return FlyDb::immediateTxn($db, static function (PDO $db) use ($userId, $body, $now, $today): array {
+        flyPilotSyncArchive($db, $userId);
         $events = is_array($body['events'] ?? null) ? array_slice($body['events'], 0, FLY_PILOT_EVENT_MAX) : [];
+        $acceptedEvents = [];
+        $rejectedEvents = [];
+        /* Сначала обычные события (в т.ч. уроки/серии), затем streak_week:
+           недельный бонус проверяет уже вставленные st:-ключи. */
+        $ordered = [];
         foreach ($events as $raw) {
-            if (!is_array($raw)) {
-                continue;
-            }
-            $ev = flyPilotNormalizeClientEvent($raw, $today);
+            if (!is_array($raw)) continue;
+            $ordered[] = $raw;
+        }
+        usort($ordered, static function (array $a, array $b): int {
+            $aw = (($a['kind'] ?? '') === 'streak_week') ? 1 : 0;
+            $bw = (($b['kind'] ?? '') === 'streak_week') ? 1 : 0;
+            return $aw <=> $bw;
+        });
+        foreach ($ordered as $raw) {
+            $clientKey = flyPilotClientEventKey($raw);
+            $ev = flyPilotNormalizeClientEvent($raw, $today, $db, $userId);
             if ($ev === null) {
+                $rejectedEvents[] = $clientKey;
                 continue;
             }
             flyPilotLedgerInsert($db, $userId, $ev['key'], $ev['kind'], $ev['day'], $ev['xp']);
+            $acceptedEvents[] = $clientKey;
         }
+        $counts = [
+            'ls' => flyPilotLedgerCount($db, $userId, 'ls:'),
+            'lc' => flyPilotLedgerCount($db, $userId, 'lc:'),
+            'mp' => flyPilotLedgerCount($db, $userId, 'mp:'),
+            'sm' => flyPilotLedgerCount($db, $userId, 'sm:'),
+            'ra' => flyPilotLedgerCount($db, $userId, 'ra:'),
+            'st' => flyPilotLedgerCount($db, $userId, 'st:'),
+        ];
+        $acceptedAchievements = [];
+        $rejectedAchievements = [];
         $ach = is_array($body['achievements'] ?? null) ? array_slice($body['achievements'], 0, FLY_PILOT_ACH_MAX, true) : [];
         foreach ($ach as $id => $meta) {
             $id = (string) $id;
             if (!isset(FLY_PILOT_ACH[$id])) {
+                $rejectedAchievements[] = $id;
                 continue;
             }
             $verified = (bool) (FLY_PILOT_ACH[$id]['verified'] ?? false);
             if ($verified && !flyPilotVerifyAchievement($db, $userId, $id)) {
+                $rejectedAchievements[] = $id;
+                continue;
+            }
+            if (!$verified && !flyPilotAchievementPrereq($db, $userId, $id, $counts)) {
+                $rejectedAchievements[] = $id;
                 continue;
             }
             $at = is_array($meta) ? (int) (($meta['at'] ?? 0) / 1000) : 0;
@@ -499,7 +709,15 @@ function flyPilotSync(PDO $db, int $userId, array $body, ?int $now = null): arra
             flyPilotLedgerInsert(
                 $db, $userId, 'ach:' . $id, 'achievement', $day, (int) FLY_PILOT_ACH[$id]['xp']
             );
+            $acceptedAchievements[] = $id;
         }
-        return flyPilotState($db, $userId, $now);
+        $state = flyPilotState($db, $userId, $now, false);
+        $state['sync'] = [
+            'acceptedEvents' => array_values(array_unique($acceptedEvents)),
+            'rejectedEvents' => array_values(array_unique($rejectedEvents)),
+            'acceptedAchievements' => array_values(array_unique($acceptedAchievements)),
+            'rejectedAchievements' => array_values(array_unique($rejectedAchievements)),
+        ];
+        return $state;
     });
 }

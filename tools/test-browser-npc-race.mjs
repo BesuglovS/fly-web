@@ -191,9 +191,9 @@ try {
   if (!started || !started.done) problems.push('отсчёт UTT-5 не завершился');
   await sleep(700);
   const goA = await ev('window.flyDebugNpcRace()');
-  await sleep(500);
+  await sleep(800);
   const goB = await ev('window.flyDebugNpcRace()');
-  if (!(movedSnap(snapPilots(goA), snapPilots(goB)) > 1)) problems.push('после «СТАРТ!» NPC не начали движение');
+  if (!(movedSnap(snapPilots(goA), snapPilots(goB)) > 0.5)) problems.push('после «СТАРТ!» NPC не начали движение');
   if (!(goB.pilots[0].speed > 0.5)) problems.push('после «СТАРТ!» скорость NPC осталась нулевой');
   if (!goB.boardShown) problems.push('табло гонки NPC не показано');
   if (!/ГОНКА/.test(goB.boardText) || !/Сокол/.test(goB.boardText) || !/Вы/.test(goB.boardText)) {

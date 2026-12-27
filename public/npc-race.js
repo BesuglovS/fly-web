@@ -85,6 +85,27 @@ export function gatePositionsOnRoute(route, gates) {
 }
 
 /**
+ * Проверка, что отметки ворот на маршруте монотонны и каждая отметка
+ * действительно находится у своих ворот (fail-safe для спортивных кривых).
+ */
+export function npcRaceGateRouteValid(route, gates, gateDists) {
+  if (!route || !Array.isArray(gates) || !gates.length || !Array.isArray(gateDists)) return false;
+  if (gateDists.length !== gates.length) return false;
+  const probe = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 1 };
+  for (let i = 0; i < gates.length; i++) {
+    const g = gates[i];
+    if (!g || !Array.isArray(g.pos) || g.pos.length < 3) return false;
+    const d = Number(gateDists[i]);
+    if (!Number.isFinite(d) || d < 0 || d > route.length + 1e-6) return false;
+    if (i > 0 && d <= Number(gateDists[i - 1]) + 0.5) return false;
+    sampleNpcRoute(route, d, probe);
+    const dist = Math.hypot(probe.x - g.pos[0], probe.y - g.pos[1], probe.z - g.pos[2]);
+    if (dist > Math.max(1.5, Number(g.r) || 3)) return false;
+  }
+  return true;
+}
+
+/**
  * Исход пересечения плоскости кольцевых ворот: 'pass' | 'frame' | 'miss'.
  * Возвращает null, если поступательного пересечения плоскости не было
  * (например, NPC возвращается назад после ошибки).
@@ -434,7 +455,9 @@ export function stepNpcRacePilots(pilots, dt, ctx) {
         phase = 'error';
         freeOffsets = true;
         const r = Number(gt.r) || 3;
-        const off = err.type === 'miss' ? r + 1.55 : r;
+        /* Запас компенсирует проекцию бокового смещения линии на плоскость
+           ворот при косом подлёте (иначе «рамка» может пройти как pass). */
+        const off = err.type === 'miss' ? r + 2.0 : r + 0.45;
         targetLat = err.axis === 'side' ? err.side * off : p.laneBase * 0.3;
         targetVert = err.axis === 'up' ? off : 0.25;
         desiredSpeed = Math.min(p.cruise, cornerSpeed) * (err.type === 'frame' ? 0.97 : 0.9);
@@ -444,6 +467,15 @@ export function stepNpcRacePilots(pilots, dt, ctx) {
         targetLat = p.laneBase + 0.18 * Math.sin(cyc * 2 + ph[0]) + 0.06 * Math.sin(cyc * 5 + ph[1]);
         targetVert = 0.12 * Math.sin(cyc * 3 + ph[2]) + 0.04 * Math.sin(cyc * 7 + ph[0]);
         desiredSpeed = Math.min(p.cruise, cornerSpeed);
+        /* UTT: к посадочной площадке NPC тормозит как пилот, а не пролетает
+           её на крейсерской скорости (честная фора на финише). */
+        if (gt && gt.type === 'land' && Number.isFinite(gateT)) {
+          const remain = Math.max(0, gateT - p.travel);
+          const stopSpeed = 1.2;
+          const brake = Math.max(1, profile.accel * 2.2);
+          const vLimit = Math.sqrt(stopSpeed * stopSpeed + 2 * brake * remain);
+          desiredSpeed = Math.min(desiredSpeed, vLimit);
+        }
       }
     }
 
@@ -483,28 +515,28 @@ export function stepNpcRacePilots(pilots, dt, ctx) {
     const newLat = oldLat + (targetLat - oldLat) * kLat;
     const newVert = oldVert + (targetVert - oldVert) * kVert;
 
-    const trial = [
-      [newLat, newVert],
-      [newLat, oldVert],
-      [oldLat, newVert],
-      [oldLat, oldVert],
-    ];
-    let chosen = null;
-    for (let t = 0; t < trial.length; t++) {
-      setRacePosition(_candPos, _next, trial[t][0], trial[t][1]);
+    /* F-14: пробуем 4 варианта без аллокации массивов/объекта chosen. */
+    _trialLat[0] = newLat; _trialVert[0] = newVert;
+    _trialLat[1] = newLat; _trialVert[1] = oldVert;
+    _trialLat[2] = oldLat; _trialVert[2] = newVert;
+    _trialLat[3] = oldLat; _trialVert[3] = oldVert;
+    let moved = false, chosenLat = 0, chosenVert = 0, chosenX = 0, chosenY = 0, chosenZ = 0;
+    for (let t = 0; t < 4; t++) {
+      setRacePosition(_candPos, _next, _trialLat[t], _trialVert[t]);
       if (safe(_candPos.x, _candPos.y, _candPos.z)) {
-        chosen = { lat: trial[t][0], vert: trial[t][1], x: _candPos.x, y: _candPos.y, z: _candPos.z };
+        moved = true;
+        chosenLat = _trialLat[t]; chosenVert = _trialVert[t];
+        chosenX = _candPos.x; chosenY = _candPos.y; chosenZ = _candPos.z;
         break;
       }
     }
-    const moved = !!chosen;
-    if (chosen) {
-      p.vx = (chosen.x - prevX) / h;
-      p.vy = (chosen.y - prevY) / h;
-      p.vz = (chosen.z - prevZ) / h;
-      p.pos.x = chosen.x; p.pos.y = chosen.y; p.pos.z = chosen.z;
-      p.lateral = chosen.lat;
-      p.vertical = chosen.vert;
+    if (moved) {
+      p.vx = (chosenX - prevX) / h;
+      p.vy = (chosenY - prevY) / h;
+      p.vz = (chosenZ - prevZ) / h;
+      p.pos.x = chosenX; p.pos.y = chosenY; p.pos.z = chosenZ;
+      p.lateral = chosenLat;
+      p.vertical = chosenVert;
       p.travel = newTravel;
       p.s = newS;
     } else {
@@ -558,6 +590,8 @@ export function stepNpcRacePilots(pilots, dt, ctx) {
 }
 
 const _cur = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 1 };
+const _trialLat = [0, 0, 0, 0];
+const _trialVert = [0, 0, 0, 0];
 const _turnA = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 1 };
 const _turnB = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 1 };
 const _next = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 1 };
@@ -594,11 +628,16 @@ export function buildNpcRaceStandings(pilots, player) {
   }
   if (player && Number.isFinite(player.progress) && Number.isFinite(player.totalGates)) {
     const total = player.totalGates;
-    const gatesPassed = clamp(Math.floor(player.progress), 0, total);
+    const raw = clamp(player.progress, 0, total);
+    const gatesPassed = Math.min(total, Math.floor(raw));
+    let pfrac = raw - gatesPassed;
+    /* Целое число ворот без доли (старые вызовы) — прежняя середина отрезка;
+       дробный progress (реальная доля дистанции до следующих ворот) честнее. */
+    if (!(pfrac > 0)) pfrac = 0.5;
     rows.push({
       kind: 'player', name: 'Вы', gates: gatesPassed, totalGates: total,
       finished: !!player.finished, finishTime: player.finished ? player.finishTime : null,
-      progress: gatesPassed + 0.5,
+      progress: gatesPassed + clamp(pfrac, 0, 1) * 0.999,
       status: null, pilotIndex: -1,
     });
   }

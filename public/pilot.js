@@ -4,7 +4,8 @@ import {
   PILOT_STORAGE_KEY, PILOT_API_URL, ACHIEVEMENTS, ACH_CATEGORIES, PILOT_RANKS,
   PILOT_TRACKS, PILOT_LOCATIONS, PILOT_FREE_MAPS, PILOT_NIGHT_TRACKS, PILOT_XP,
   createPilotState, normalizePilotState, pilotSummary,
-  pilotAchievementProgress, pilotMergeServer, pilotEnsureRank, pilotDayKey,
+  pilotAchievementProgress, pilotMergeServer, pilotMergeLocal, pilotEnsureRank, pilotDayKey,
+  pilotStorageKey,
   pilotWindowDays, pilotWindowXp, pilotEventKey, pilotRankForXp,
 } from './achievements.js';
 import { trackName } from './tracks.js';
@@ -29,6 +30,7 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
   let authUser = null;
   let localMode = location.protocol === 'http:' || new URLSearchParams(location.search).has('lan');
   let busy = false;
+  let retryTimer = 0;
 
   function setNote(el, text){
     if(!el) return;
@@ -43,18 +45,36 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
     elAuth.innerHTML = html;
   }
   function save(){
-    try{ localStorage.setItem(PILOT_STORAGE_KEY, JSON.stringify(state)); }catch(_){}
+    try{
+      if(!state) return;
+      /* Merge-before-write с вкладкой симулятора: пока шёл sync-запрос,
+         там могли появиться новые pending-события/достижения. */
+      const key = pilotStorageKey(state.accountId);
+      const raw = localStorage.getItem(key);
+      if(raw){
+        let cur = null;
+        try{ cur = normalizePilotState(JSON.parse(raw)); }catch(_){}
+        if(cur) pilotMergeLocal(state, cur);
+      }
+      localStorage.setItem(key, JSON.stringify(state));
+    }catch(_){}
   }
-  function loadLocal(){
+  function loadStored(uid){
+    const key = pilotStorageKey(uid);
     let raw = null;
-    try{ raw = localStorage.getItem(PILOT_STORAGE_KEY); }catch(_){}
-    if(raw){
-      let parsed = null;
-      try{ parsed = JSON.parse(raw); }catch(_){}
-      state = normalizePilotState(parsed);
-    }else{
-      state = createPilotState();
-    }
+    try{ raw = localStorage.getItem(key) || (!uid ? localStorage.getItem(PILOT_STORAGE_KEY) : null); }catch(_){}
+    if(!raw) return null;
+    let parsed = null;
+    try{ parsed = JSON.parse(raw); }catch(_){}
+    const st = normalizePilotState(parsed);
+    if(uid) st.accountId = uid;
+    return st;
+  }
+  function loadLocal(uid){
+    const useUid = uid != null ? Number(uid) || 0 : (state ? Number(state.accountId) || 0 : 0);
+    const stored = loadStored(useUid);
+    state = stored || createPilotState();
+    if(useUid) state.accountId = useUid;
     pilotEnsureRank(state, Date.now());
     return state;
   }
@@ -111,7 +131,7 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
           '<div class="pil-rank-sub">Ранг ' + (idx + 1) + ' из ' + PILOT_RANKS.length +
             ' · всего опыта: ' + sum.xpTotal + ' XP · достижений: ' + sum.unlocked + ' / ' + sum.totalAchievements + '</div>' +
         '</div>' +
-        '<div class="pil-window"><b>' + sum.windowXp + '</b><span>XP за 30 дней (ранг на сегодня)</span></div>' +
+        '<div class="pil-window"><b>' + sum.windowXp + '</b><span>XP за 30 дней (ранг на сегодня; в зачёт идут дни до вчерашнего)</span></div>' +
       '</div>' +
       '<progress class="pil-prog" max="100" value="' + Math.round(sum.progress * 100) + '" ' +
         'aria-label="Прогресс до следующего ранга"></progress>' +
@@ -209,6 +229,7 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
     const items = [{ id: 'all', title: 'Все' }].concat(ACH_CATEGORIES);
     elFilters.innerHTML = items.map(c =>
       '<button type="button" class="pil-filter' + (achFilter === c.id ? ' active' : '') +
+      '" aria-pressed="' + (achFilter === c.id ? 'true' : 'false') +
       '" data-cat="' + escapeHtml(c.id) + '">' + escapeHtml(c.title) + '</button>').join('');
     elFilters.querySelectorAll('button[data-cat]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -246,7 +267,7 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
         under = '<div class="pil-ach-date">Получено' +
           (unlocked.at ? ' ' + escapeHtml(fmtDate(unlocked.at)) : '') + '</div>';
       }else if(!hiddenNow){
-        under = '<div class="pil-ach-prog"><progress max="' + prog.target + '" value="' + prog.cur + '"></progress>' +
+        under = '<div class="pil-ach-prog"><progress max="' + prog.target + '" value="' + prog.cur + '" aria-label="Прогресс достижения"></progress>' +
           '<span>' + prog.cur + ' / ' + prog.target + '</span></div>';
       }
       return '<div class="pil-ach' + (unlocked ? ' unlocked' : '') + (hiddenNow ? ' hidden-ach' : '') + '">' +
@@ -327,14 +348,22 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
         return;
       }
       const uid = Number(authUser.id) || 0;
-      if(uid && state.accountId && Number(state.accountId) !== uid){
-        /* Вошёл другой аккаунт: не отправляем ему чужой локальный профиль. */
-        state = createPilotState();
-        state.accountId = uid;
+      if(uid && Number(state.accountId || 0) !== uid){
+        const prevUid = Number(state.accountId || 0);
+        if(prevUid) save();               /* чужой профиль остаётся под своим ключом */
+        const own = loadStored(uid);
+        if(own){
+          state = own;
+          state.accountId = uid;
+        }else if(!prevUid){
+          /* Первый вход: клонируем гостя, гостевой ключ сохраняем отдельно. */
+          state = normalizePilotState(JSON.parse(JSON.stringify(state)));
+          state.accountId = uid;
+        }else{
+          state = createPilotState();
+          state.accountId = uid;
+        }
         pilotEnsureRank(state, Date.now());
-        save();
-      }else if(uid && !state.accountId){
-        state.accountId = uid;
         save();
       }
       const sentPending = pendingEvents();
@@ -358,24 +387,42 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
       if(!res.ok || !data || !data.state){
         throw new Error((data && data.error) || ('HTTP ' + res.status));
       }
-      state.pending = (state.pending || []).filter(e => !sentKeys.has(e.key));
+      const sync = data.sync || data.state.sync || null;
+      if(sync && Array.isArray(sync.acceptedEvents)){
+        const accepted = new Set(sync.acceptedEvents);
+        state.pending = (state.pending || []).filter(e => !accepted.has(e.key || pilotEventKey(e)));
+      }else{
+        state.pending = (state.pending || []).filter(e => !sentKeys.has(e.key));
+      }
       const srvAch = data.state.achievements && typeof data.state.achievements === 'object' ? data.state.achievements : {};
+      const acceptedAch = sync && Array.isArray(sync.acceptedAchievements) ? new Set(sync.acceptedAchievements) : null;
       for(const id of sentIds){
         const local = state.achievements[id];
         if(!local) continue;
         if(srvAch[id]) local.synced = true;
+        else if(acceptedAch) local.synced = acceptedAch.has(id);
         else {
           const meta = ACHIEVEMENTS.find(a => a.id === id);
           if(!(meta && meta.verified)) local.synced = true;
         }
+        if(!local.synced) local.rejected = true;
+        else delete local.rejected;
       }
       for(const id of Object.keys(srvAch)){
-        if(state.achievements[id]) state.achievements[id].synced = true;
+        if(state.achievements[id]){
+          state.achievements[id].synced = true;
+          delete state.achievements[id].rejected;
+        }
       }
       pilotMergeServer(state, data.state, Date.now());
       save();
+      const pendingLeft = (state.pending || []).length;
+      const unconfirmedAch = Object.values(state.achievements || {}).filter(a => a && !a.synced).length;
+      const tail = (pendingLeft || unconfirmedAch)
+        ? ' · не подтверждено сервером: ' + pendingLeft + ' событий, ' + unconfirmedAch + ' достижений'
+        : '';
       setNote(elStatus, 'Профиль синхронизирован с сайтом · ранг обновлён ' +
-        (state.rank && state.rank.day ? state.rank.day : 'сегодня'));
+        (state.rank && state.rank.day ? state.rank.day : 'сегодня') + tail);
       render();
     }catch(err){
       setNote(elError, 'Не удалось синхронизировать профиль с сайтом: ' +
@@ -383,17 +430,23 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
       render();
     }finally{
       busy = false;
+      const unsyncedLeft = state && (
+        (state.pending && state.pending.length) ||
+        Object.values(state.achievements || {}).some(a => a && !a.synced));
+      if(unsyncedLeft && !localMode && authUser && !retryTimer){
+        retryTimer = setTimeout(()=>{ retryTimer = 0; syncNow(); }, 20000);
+      }
     }
   }
 
   elRefresh.addEventListener('click', () => {
-    loadLocal();
+    loadLocal(state ? state.accountId : 0);
     render();
     if(!localMode) syncNow();
   });
   window.addEventListener('storage', (e) => {
-    if(e.key === PILOT_STORAGE_KEY){
-      loadLocal();
+    if(String(e.key || '').startsWith(PILOT_STORAGE_KEY)){
+      loadLocal(state ? state.accountId : 0);
       render();
     }
   });

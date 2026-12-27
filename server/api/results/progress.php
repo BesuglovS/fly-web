@@ -24,8 +24,11 @@ flyRateLimit($db, $userId);
 
 $action = (string) ($body['action'] ?? 'state');
 try {
+    $sync = null;
     if ($action === 'sync') {
         $state = flyPilotSync($db, $userId, $body);
+        $sync = is_array($state['sync'] ?? null) ? $state['sync'] : null;
+        unset($state['sync']);
     } else {
         $state = flyPilotState($db, $userId);
     }
@@ -34,4 +37,8 @@ try {
     flyFail('Не удалось обновить профиль пилота', 500);
 }
 
-flyJson(['ok' => true, 'state' => $state]);
+$out = ['ok' => true, 'state' => $state];
+if ($sync !== null) {
+    $out['sync'] = $sync;
+}
+flyJson($out);

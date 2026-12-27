@@ -10,19 +10,19 @@ import { replayApiMode, replayGetUrl } from './replay-api.js';
 import { buildRaceLine } from './race-line.js';
 import {
   NPC_MAX, NPC_DIFFICULTIES, NPC_DEFAULT_SETTINGS, normalizeNpcSettings,
-  npcDifficulty, npcSummaryLabel, hashSeed, normalizeNpcRoute,
+  npcDifficulty, npcSummaryLabel, hashSeed, normalizeNpcRoute, sampleNpcRoute,
   createNpcPilot, stepNpcPilots,
 } from './npc-pilots.js';
 import {
-  buildNpcRaceRoute, gatePositionsOnRoute, createNpcRacePilot,
+  buildNpcRaceRoute, gatePositionsOnRoute, npcRaceGateRouteValid, createNpcRacePilot,
   planNpcRaceMistakes, stepNpcRacePilots, buildNpcRaceStandings,
   npcRacePlayerPlace,
 } from './npc-race.js';
 import {
   PILOT_STORAGE_KEY, PILOT_API_URL, ACHIEVEMENTS, PILOT_ACHIEVEMENTS_BY_ID,
   createPilotState, normalizePilotState, pilotEnsureRank, pilotForecast,
-  pilotApplyEvent, pilotSummary, pilotMergeServer, pilotEvaluateAchievements,
-  pilotEventKey, pilotRankForXp, pilotDayKey, PILOT_RANKS, PILOT_LOCATIONS,
+  pilotApplyEvent, pilotSummary, pilotMergeServer, pilotMergeLocal, pilotEvaluateAchievements,
+  pilotEventKey, pilotRankForXp, pilotDayKey, pilotStorageKey, PILOT_RANKS, PILOT_LOCATIONS,
 } from './achievements.js';
 import {
   preloadPack, spawnAsset, spawnInstancedAsset, releaseAssetRoot, assetStats, getAssetTemplate,
@@ -1040,6 +1040,8 @@ function makeDroneMeshLow(m){
     wrap.rotation.order = 'YXZ';
     const root = spawnAsset(rivalKey, {});
     root.scale.setScalar(m.scale || 1);
+    /* Лёгкие борта соперников (до 8 в сети/NPC): без теней. */
+    root.traverse(o => { if(o.isMesh){ o.castShadow = false; o.receiveShadow = false; } });
     wrap.add(root);
     return { group:wrap, props:[] };
   }
@@ -3112,6 +3114,7 @@ function syncNetMeta(m){
   if(m.maxHard) netRoom.maxHard = Number(m.maxHard) || netRoom.maxHard;
 }
 function relayEnter(m){
+  soloCountdownCancel();
   netRoom.active = true;
   relayRejoinRoomId = 0;
   relayRejoinAttempts = 0;
@@ -4718,6 +4721,7 @@ async function netJoin(roomId){
 
 async function enterRoom(data){
   stopLobbyPolling();
+  soloCountdownCancel();
   netRoom.active = true;
   netRoom.id = Number(data.room && data.room.id) || 0;
   netRoom.selfId = data.self ? Number(data.self.id) : (Number(authUser.id) || 0);
@@ -12214,6 +12218,9 @@ function buildRaceGate(g, idx){
   g.raceGate = true;
   g.baseColor = g.baseColor || 0xffb03a;
   g.mat = new THREE.MeshStandardMaterial({ color:g.baseColor, emissive:g.baseColor, emissiveIntensity:.35, roughness:.45, metalness:.15 });
+  /* Хост-материал переиспользует GLB-рама через onAsset: disposeFallback не
+     должен его освобождать при замене фолбэка; уровень освободит позже. */
+  g.mat.userData.assetHost = true;
   const grp = new THREE.Group();
   /* Рама — GLB (одна отрисовка, один материал g.mat); до загрузки — прежние
      8 боксов в InstancedMesh. Сетка, баннер и номер остаются сверху. */
@@ -14625,6 +14632,9 @@ function addCarTraffic(pathFn, opts, dyn){
           clone.traverse(o => {
             if(o.isMesh && o.material && o.material.name === 'pv_body'){
               o.material = o.material.clone();
+              /* Клон материала принадлежит уровню, а не общему кэшу GLB:
+                 clone() копирует userData.keep — иначе disposeTree его не тронет. */
+              o.material.userData = {};
               o.material.color.setHex(color);
               o.material.needsUpdate = true;
             }
@@ -16760,6 +16770,11 @@ function raceLineFor(lv){
 }
 function addRaceLine(line, color){
   if(!line) return;
+  /* Небезопасную линию (касается коллайдера/рельефа) не рисуем как идеал. */
+  if(Number(line.blocked) > 0){
+    console.warn('[raceline] линия заблокирована: blocked=' + line.blocked);
+    return;
+  }
   let curve = line.curve || null;
   if(!curve && Array.isArray(line.points) && line.points.length >= 3){
     const vecs = line.points.map(p => new THREE.Vector3(p[0], p[1], p[2]));
@@ -18221,7 +18236,32 @@ let pilotSyncing = false;
 let pilotSyncQueued = false;
 
 function pilotSave(){
-  try{ localStorage.setItem(PILOT_KEY, JSON.stringify(pilotState)); }catch(_){}
+  try{
+    /* Merge-before-write: вторая вкладка (/pilot.html) могла сохранить
+       синхронизированные данные/достижения, пока шёл fetch — не затираем.
+       F-19: у каждого аккаунта свой ключ, гостевой профиль — в базовом. */
+    if(!pilotState) return;
+    const key = pilotStorageKey(pilotState.accountId);
+    const raw = localStorage.getItem(key);
+    if(raw){
+      let cur = null;
+      try{ cur = normalizePilotState(JSON.parse(raw)); }catch(_){}
+      if(cur) pilotMergeLocal(pilotState, cur);
+    }
+    localStorage.setItem(key, JSON.stringify(pilotState));
+  }catch(_){}
+}
+function pilotLoadStored(accountId) {
+  try{
+    const key = pilotStorageKey(accountId);
+    const raw = localStorage.getItem(key) || (!accountId ? localStorage.getItem(PILOT_KEY) : null);
+    if(raw){
+      let parsed = null;
+      try{ parsed = JSON.parse(raw); }catch(_){}
+      return normalizePilotState(parsed);
+    }
+  }catch(_){}
+  return null;
 }
 function pilotSeedFromProgress(state){
   let seeded = 0;
@@ -18258,13 +18298,8 @@ function pilotSeedFromProgress(state){
   return seeded;
 }
 function pilotLoadState(){
-  let raw = null;
-  try{ raw = localStorage.getItem(PILOT_KEY); }catch(_){}
-  if(raw){
-    let parsed = null;
-    try{ parsed = JSON.parse(raw); }catch(_){}
-    return normalizePilotState(parsed);
-  }
+  const stored = pilotLoadStored(0);
+  if(stored) return stored;
   const fresh = createPilotState();
   const seeded = pilotSeedFromProgress(fresh);
   if(seeded){
@@ -18409,17 +18444,31 @@ async function pilotSyncNow(){
     if(!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if(!data || !data.state) throw new Error('bad response');
-    pilotState.pending = pilotState.pending.filter(e => !sentKeys.has(e.key));
+    const sync = data.sync || data.state.sync || null;
+    if(sync && Array.isArray(sync.acceptedEvents)){
+      const accepted = new Set(sync.acceptedEvents);
+      pilotState.pending = pilotState.pending.filter(e => !accepted.has(e.key || pilotEventKey(e)));
+    }else{
+      /* Старый сервер без ack: интерфейс совместимости. */
+      pilotState.pending = pilotState.pending.filter(e => !sentKeys.has(e.key));
+    }
     const srvAch = data.state.achievements && typeof data.state.achievements === 'object' ? data.state.achievements : {};
+    const acceptedAch = sync && Array.isArray(sync.acceptedAchievements) ? new Set(sync.acceptedAchievements) : null;
     for(const id of sentAchIds){
       const local = pilotState.achievements[id];
       if(!local) continue;
       if(srvAch[id]) local.synced = true;
+      else if(acceptedAch) local.synced = acceptedAch.has(id);
       else if(PILOT_ACHIEVEMENTS_BY_ID[id] && PILOT_ACHIEVEMENTS_BY_ID[id].verified) local.synced = false;
       else local.synced = true;
+      if(!local.synced) local.rejected = true;
+      else delete local.rejected;
     }
     for(const id of Object.keys(srvAch)){
-      if(pilotState.achievements[id]) pilotState.achievements[id].synced = true;
+      if(pilotState.achievements[id]){
+        pilotState.achievements[id].synced = true;
+        delete pilotState.achievements[id].rejected;
+      }
     }
     const merged = pilotMergeServer(pilotState, data.state, Date.now());
     pilotSave();
@@ -18442,6 +18491,14 @@ async function pilotSyncNow(){
       pilotSyncQueued = false;
       pilotQueueSync(400);
     }
+    /* F-16: отклонённые/неподтверждённые события остаются в pending —
+       повторяем позже (например, solo ждёт записи в solo_records). */
+    const unsyncedLeft = pilotState && (
+      (pilotState.pending && pilotState.pending.length) ||
+      Object.values(pilotState.achievements || {}).some(a => a && !a.synced));
+    if(unsyncedLeft && pilotAuthReady() && !pilotRetryTimer && !pilotSyncQueued){
+      pilotRetryTimer = setTimeout(()=>{ pilotRetryTimer = 0; pilotSyncNow(); }, 20000);
+    }
   }
 }
 function pilotOnAuthChange(){
@@ -18450,15 +18507,25 @@ function pilotOnAuthChange(){
     /* Смена аккаунта в том же браузере: не сливаем чужой локальный профиль
        в новый аккаунт. Гостевой профиль при первом входе, наоборот,
        подхватывается и синхронизируется с аккаунтом. */
-    if(uid && pilotState.accountId && Number(pilotState.accountId) !== uid){
-      pilotState = createPilotState();
-      pilotState.accountId = uid;
+    if(uid && Number(pilotState.accountId || 0) !== uid){
+      const prevUid = Number(pilotState.accountId || 0);
+      if(prevUid) pilotSave();            /* сохранить старый профиль под его ключом */
+      const own = pilotLoadStored(uid);
+      if(own){
+        pilotState = own;
+        pilotState.accountId = uid;
+      }else if(!prevUid){
+        /* Первый вход с гостевого профиля: клонируем гостя в аккаунт,
+           но гостевой ключ не удаляем (F-19). */
+        pilotState = normalizePilotState(JSON.parse(JSON.stringify(pilotState)));
+        pilotState.accountId = uid;
+      }else{
+        pilotState = createPilotState();
+        pilotState.accountId = uid;
+      }
       pilotEnsureRank(pilotState, Date.now());
       pilotSave();
       pilotRenderUI();
-    }else if(uid && !pilotState.accountId){
-      pilotState.accountId = uid;
-      pilotSave();
     }
     pilotSyncNow();
   }else{
@@ -19080,6 +19147,43 @@ function buildNpcFreeRoute(mapId, variant, altitudeBonus){
   return null;
 }
 
+/* F-14: подготовленные статические коллайдеры уровня (cos/sin и полугабариты
+   считаются один раз на уровень, а не на каждый trial каждого NPC 120 Гц). */
+const _npcStaticCache = { ref:null, trackLen:-1, stadiumLen:-1, list:null };
+function npcStaticBoxes(){
+  const lv = levelSpec || LEVELS[currentLevelIndex];
+  const ref = levelState || lv;
+  if(_npcStaticCache.ref === ref && _npcStaticCache.list
+     && _npcStaticCache.trackLen === trackSolids.length
+     && _npcStaticCache.stadiumLen === stadiumSolids.length) return _npcStaticCache.list;
+  const list = [];
+  const add = (o)=>{
+    if(!o || !o.pos || !o.size) return;
+    const yaw = o.yaw || 0;
+    list.push({
+      cx:o.pos[0], cy:o.pos[1], cz:o.pos[2],
+      hx:o.size[0]*.5, hy:o.size[1]*.5, hz:o.size[2]*.5,
+      cos:Math.cos(yaw), sin:Math.sin(yaw),
+    });
+  };
+  if(lv && lv.obstacles) for(const o of lv.obstacles) add(o);
+  for(const o of trackSolids) add(o);
+  for(const o of stadiumSolids) add(o);
+  _npcStaticCache.ref = ref;
+  _npcStaticCache.trackLen = trackSolids.length;
+  _npcStaticCache.stadiumLen = stadiumSolids.length;
+  _npcStaticCache.list = list;
+  return list;
+}
+function npcBoxBlocks(b, x, y, z, margin){
+  const dy = y - b.cy;
+  if(Math.abs(dy) >= b.hy + margin) return false;
+  const dx = x - b.cx, dz = z - b.cz;
+  const lx = dx * b.cos - dz * b.sin;
+  const lz = dx * b.sin + dz * b.cos;
+  return Math.abs(lx) < b.hx + margin && Math.abs(lz) < b.hz + margin;
+}
+
 /* Точка свободна для NPC: над землёй, в границах мира, вне AABB/OBB
    домов и скал (с запасом на габарит дрона и отклонение от линии). */
 function npcPointSafe(x, y, z){
@@ -19088,20 +19192,8 @@ function npcPointSafe(x, y, z){
   const lim = WORLD_LIMIT - 16;
   if(Math.abs(x) > lim || Math.abs(z) > lim) return false;
   if(terrainFn && y < terrainFn(x, z) + 3.2) return false;
-  const margin = 1.15;
-  const blockedBy = (o)=>{
-    if(!o || !o.pos || !o.size) return false;
-    const w = o.size[0], h = o.size[1], d = o.size[2];
-    const yaw = o.yaw || 0, cy = Math.cos(yaw), sy = Math.sin(yaw);
-    const dx = x - o.pos[0], dy = y - o.pos[1], dz = z - o.pos[2];
-    const lx = dx*cy - dz*sy, lz = dx*sy + dz*cy;
-    return Math.abs(lx) < w*.5 + margin && Math.abs(dy) < h*.5 + margin && Math.abs(lz) < d*.5 + margin;
-  };
-  const lv = levelSpec || LEVELS[currentLevelIndex];
-  if(lv && lv.obstacles){
-    for(const o of lv.obstacles) if(blockedBy(o)) return false;
-  }
-  for(const o of trackSolids) if(blockedBy(o)) return false;
+  const boxes = npcStaticBoxes();
+  for(let i = 0; i < boxes.length; i++) if(npcBoxBlocks(boxes[i], x, y, z, 1.15)) return false;
   return true;
 }
 
@@ -19271,56 +19363,68 @@ function npcRaceStaticSafe(x, y, z){
   if(y < gy + 0.55 || y > 170) return false;
   const lim = WORLD_LIMIT - 6;
   if(Math.abs(x) > lim || Math.abs(z) > lim) return false;
-  const margin = 0.68;
-  const blockedBy = (o)=>{
-    if(!o || !o.pos || !o.size) return false;
-    const w = o.size[0], h = o.size[1], d = o.size[2];
-    const yaw = o.yaw || 0, cy = Math.cos(yaw), sy = Math.sin(yaw);
-    const dx = x - o.pos[0], dy = y - o.pos[1], dz = z - o.pos[2];
-    const lx = dx*cy - dz*sy, lz = dx*sy + dz*cy;
-    return Math.abs(lx) < w*.5 + margin && Math.abs(dy) < h*.5 + margin && Math.abs(lz) < d*.5 + margin;
-  };
-  const lv = levelSpec || LEVELS[currentLevelIndex];
-  if(lv && lv.obstacles){
-    for(const o of lv.obstacles) if(blockedBy(o)) return false;
-  }
-  for(const o of trackSolids) if(blockedBy(o)) return false;
-  for(const o of stadiumSolids) if(blockedBy(o)) return false;
+  const boxes = npcStaticBoxes();
+  for(let i = 0; i < boxes.length; i++) if(npcBoxBlocks(boxes[i], x, y, z, 0.68)) return false;
   return true;
 }
 
 /* Безопасность с учётом подвижных помех: NPC притормаживает/смещается перед
    ними и не пролетает сквозь. Цилиндры (брёвна) считаем как в resolveCollisions,
    коробки — консервативной сферой по габариту. */
+/* F-14: подготовленный снимок подвижных коллайдеров (мировые позиции и
+   cos/sin считаются один раз перед шагом, а не в каждом trial). */
+const _npcDynPool = [];
+let _npcDynCache = { solids: null, list: null };
+function npcPrepareRaceDyn(){
+  const solids = levelDyn && Array.isArray(levelDyn.solids) ? levelDyn.solids : null;
+  if(!solids || !solids.length){ _npcDynCache.solids = null; _npcDynCache.list = []; return; }
+  const list = [];
+  let n = 0;
+  for(const s of solids){
+    if(!s || !s.obj) continue;
+    s.obj.updateWorldMatrix(true, false);
+    s.obj.getWorldPosition(_npcDynP);
+    if(s.offset){
+      s.obj.getWorldQuaternion(_npcDynQ);
+      _npcDynOff.set(s.offset[0] || 0, s.offset[1] || 0, s.offset[2] || 0).applyQuaternion(_npcDynQ);
+      _npcDynP.add(_npcDynOff);
+    }
+    let it = _npcDynPool[n];
+    if(!it) it = _npcDynPool[n] = { shape:'box', x:0, y:0, z:0, cos:1, sin:0, rad:1, half:2, r:1 };
+    n++;
+    it.x = _npcDynP.x; it.y = _npcDynP.y; it.z = _npcDynP.z;
+    if(s.shape === 'cylinder'){
+      const yaw = s.yaw || 0;
+      it.shape = 'cylinder'; it.cos = Math.cos(yaw); it.sin = Math.sin(yaw);
+      it.rad = Math.max(.2, Number(s.radius) || 1);
+      it.half = Math.max(.2, Number(s.halfLen) || 2);
+    }else{
+      const sz = s.size || [1, 1, 1];
+      it.shape = 'box';
+      it.r = Math.hypot(sz[0], sz[1], sz[2]) * .5 + 0.6;
+    }
+    list.push(it);
+  }
+  _npcDynCache.solids = solids;
+  _npcDynCache.list = list;
+}
 function npcRacePointSafe(x, y, z){
   if(!npcRaceStaticSafe(x, y, z)) return false;
-  if(levelDyn && levelDyn.solids){
-    for(const s of levelDyn.solids){
-      if(!s || !s.obj) continue;
-      s.obj.updateWorldMatrix(true, false);
-      s.obj.getWorldPosition(_npcDynP);
-      if(s.offset){
-        s.obj.getWorldQuaternion(_npcDynQ);
-        _npcDynOff.set(s.offset[0] || 0, s.offset[1] || 0, s.offset[2] || 0).applyQuaternion(_npcDynQ);
-        _npcDynP.add(_npcDynOff);
-      }
-      const dx = x - _npcDynP.x, dy = y - _npcDynP.y, dz = z - _npcDynP.z;
-      if(s.shape === 'cylinder'){
-        const yaw = s.yaw || 0, cy = Math.cos(yaw), sy = Math.sin(yaw);
-        const lx = dx*cy - dz*sy, lz = dx*sy + dz*cy;
-        const rad = Math.max(.2, Number(s.radius) || 1);
-        const half = Math.max(.2, Number(s.halfLen) || 2);
-        const qx = clamp(lx, -half, half);
-        const rr = Math.hypot(dy, lz);
-        const k = rr > rad ? rad / rr : 1;
-        const ex = lx - qx, ey = dy * (1 - k), ez = lz * (1 - k);
-        if(ex*ex + ey*ey + ez*ez < 0.65*0.65) return false;
-      } else {
-        const sz = s.size || [1, 1, 1];
-        const r = Math.hypot(sz[0], sz[1], sz[2]) * .5 + 0.6;
-        if(dx*dx + dy*dy + dz*dz < r*r) return false;
-      }
-    }
+  const solids = levelDyn && Array.isArray(levelDyn.solids) ? levelDyn.solids : null;
+  if(!solids || !solids.length) return true;
+  if(_npcDynCache.solids !== solids || !_npcDynCache.list) npcPrepareRaceDyn();
+  const list = _npcDynCache.list;
+  for(let i = 0; i < list.length; i++){
+    const s = list[i];
+    const dx = x - s.x, dy = y - s.y, dz = z - s.z;
+    if(s.shape === 'cylinder'){
+      const lx = dx*s.cos - dz*s.sin, lz = dx*s.sin + dz*s.cos;
+      const qx = clamp(lx, -s.half, s.half);
+      const rr = Math.hypot(dy, lz);
+      const k = rr > s.rad ? s.rad / rr : 1;
+      const ex = lx - qx, ey = dy * (1 - k), ez = lz * (1 - k);
+      if(ex*ex + ey*ey + ez*ez < 0.65*0.65) return false;
+    }else if(dx*dx + dy*dy + dz*dz < s.r*s.r) return false;
   }
   return true;
 }
@@ -19331,7 +19435,7 @@ function npcRacePointSafe(x, y, z){
 function npcRaceErrorFeasible(gate, desc){
   if(!gate || gate.type !== 'ring' || !Array.isArray(gate.pos)) return false;
   const r = Number(gate.r) || 3;
-  const off = desc.type === 'miss' ? r + 1.55 : r;
+  const off = desc.type === 'miss' ? r + 2.0 : r + 0.45;
   const yaw = gate.faceYaw || 0;
   const nx = Math.sin(yaw), nz = Math.cos(yaw);
   const rx = Math.cos(yaw), rz = -Math.sin(yaw);
@@ -19354,6 +19458,7 @@ function npcRaceErrorFeasible(gate, desc){
 function buildNpcRaceRouteForLevel(lv){
   const line = raceLineFor(lv);
   if(!line) return null;
+  if(Number(line.blocked) > 0) return null;
   let pts = null;
   let closed = line.closed !== false;
   if(Array.isArray(line.points) && line.points.length >= 3){
@@ -19370,16 +19475,43 @@ function buildNpcRaceRouteForLevel(lv){
   const gates = lv.gates || [];
   const gateDists = gatePositionsOnRoute(route, gates);
   if(gateDists.length !== gates.length) return null;
+  /* Fail-safe: отметки ворот должны монотонно возрастать и совпадать с
+     центрами ворот. Иначе (например, независимая спортивная кривая
+     city17/ravenholm) NPC зависли бы навечно — лучше не создавать их. */
+  if(!npcRaceGateRouteValid(route, gates, gateDists)) return null;
   return { route, closed: route.closed !== false, gates, gateDists };
 }
 
+/* Продольная доля игрока на маршруте между пройденными и следующими воротами:
+   честное сравнение с NPC (а не фиксированные +0.5 за воротами). */
+function npcRacePlayerProgress(){
+  const total = levelGates ? levelGates.length : 0;
+  const passed = levelState ? Math.max(0, Math.min(total, Math.floor(Number(levelState.progress) || 0))) : 0;
+  if(passed >= total || !npcRaceState || !npcRaceState.route || !Array.isArray(npcRaceState.gateDists)
+     || npcRaceState.gateDists.length !== total) {
+    return { progress: passed, totalGates: total, finished: false };
+  }
+  const gd = npcRaceState.gateDists;
+  const prev = passed > 0 && gd[passed - 1] != null ? gd[passed - 1] : 0;
+  const next = gd[passed] != null ? gd[passed] : npcRaceState.route.length;
+  if(!(next > prev)) return { progress: passed, totalGates: total, finished: false };
+  const probe = { x:0, y:0, z:0, tx:0, ty:0, tz:1 };
+  const step = Math.max(0.5, (next - prev) / 40);
+  let bestD = Infinity, bestS = prev;
+  const px = state.pos.x, py = state.pos.y, pz = state.pos.z;
+  for(let s = prev; s <= next + 1e-6; s += step){
+    const ss = Math.min(next, s);
+    sampleNpcRoute(npcRaceState.route, ss, probe);
+    const dx = probe.x - px, dy = probe.y - py, dz = probe.z - pz;
+    const d = dx*dx + dy*dy + dz*dz;
+    if(d < bestD){ bestD = d; bestS = ss; }
+  }
+  const frac = Math.max(0, Math.min(1, (bestS - prev) / (next - prev)));
+  return { progress: passed + frac, totalGates: total, finished: false };
+}
 function npcRaceSummaryRows(){
   if(!npcRaceState || !levelState) return [];
-  return buildNpcRaceStandings(npcRaceState.pilots, {
-    progress:levelState.progress,
-    totalGates:levelGates ? levelGates.length : 0,
-    finished:false,
-  });
+  return buildNpcRaceStandings(npcRaceState.pilots, npcRacePlayerProgress());
 }
 
 function npcRacePlaceNow(){
@@ -19560,6 +19692,7 @@ function buildNpcRaceRivals(lv){
 /* Шаг гонки NPC (вызывается в фиксированном шаге физики после «СТАРТ!»). */
 function updateNpcRace(dt){
   if(!npcRaceState || !levelState || levelState.done) return;
+  npcPrepareRaceDyn();
   const events = stepNpcRacePilots(npcRaceState.pilots, dt, {
     elapsed:raceElapsedTime(),
     safe:npcRacePointSafe,
@@ -20262,7 +20395,9 @@ function ringCrossed(g){
      через плоскость засчитывал бы ворота. 25 м за кадр физически невозможно. */
   const jump = Math.hypot(state.pos.x - prev.x, state.pos.y - prev.y, state.pos.z - prev.z);
   if(jump > 25) return false;
-  if((prev.along > 0) === (along > 0)) return false; /* плоскость не пересекли */
+  /* Зачёт только в прямом направлении (из отрицательной полуплоскости в
+     неотрицательную), как у NPC: обратный пролёт/облёт не засчитывается. */
+  if(!(prev.along < 0 && along >= 0)) return false;
   const denom = prev.along - along;
   const t = denom === 0 ? 0 : prev.along / denom;
   const cs = prev.side + (side - prev.side) * t;
@@ -20712,7 +20847,8 @@ function animate(){
   netInterpPeers(dt);
   /* Одиночная гонка на время: до «СТАРТ!» физика, таймер и мир стоят.
      Пауза, стартовый экран и скрытая вкладка останавливают отсчёт (paused). */
-  const soloHold = !netRace.active && soloCountdown.active;
+  if(soloCountdown.active && !soloCountdownAllowed()) soloCountdownCancel();
+  const soloHold = !netRace.active && soloCountdown.active && soloCountdownAllowed();
   if(soloHold){
     if(!paused && !netSpectator && !netRoom.compBlocked){
       soloCountdown.left = Math.max(0, soloCountdown.left - activeDt);

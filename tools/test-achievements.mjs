@@ -14,8 +14,8 @@ import {
   PILOT_WINDOW_DAYS, PILOT_TZ_OFFSET_MIN, PILOT_XP,
   createPilotState, normalizePilotState, pilotDayKey, pilotDayAdd, pilotWindowDays,
   pilotWindowXp, pilotRankForXp, pilotEnsureRank, pilotForecast, pilotNextUpdateAt,
-  pilotApplyEvent, pilotAchievementProgress, pilotSummary, pilotMergeServer,
-  pilotEventKey, pilotLedgerXp, PILOT_STORAGE_KEY, PILOT_API_URL,
+  pilotApplyEvent, pilotAchievementProgress, pilotSummary, pilotMergeServer, pilotMergeLocal,
+  pilotEventKey, pilotLedgerXp, pilotStorageKey, PILOT_STORAGE_KEY, PILOT_API_URL,
 } from '../public/achievements.js';
 
 const errors = [];
@@ -27,6 +27,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 /* 1. Каталог: уникальные ID, категории, XP, ссылки на реальные id уровней. */
 {
   ok(PILOT_STORAGE_KEY && PILOT_API_URL === '/api/results/progress.php', 'константы хранилища/API');
+  eq(pilotStorageKey(0), PILOT_STORAGE_KEY, 'F-19: гостевой профиль в базовом ключе');
+  ok(pilotStorageKey(42) !== PILOT_STORAGE_KEY && pilotStorageKey(42) !== pilotStorageKey(43),
+    'F-19: у аккаунтов раздельные ключи профиля');
   eq(PILOT_TZ_OFFSET_MIN, 240, 'часовой пояс школы UTC+4');
   eq(PILOT_WINDOW_DAYS, 30, 'окно ранга 30 дней');
   ok(PILOT_RANKS.length >= 8, 'ступеней рангов достаточно');
@@ -90,11 +93,12 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   const snap1 = pilotEnsureRank(state, t1);
   eq(snap1.day, '2026-12-20', 'снимок на сегодня');
   // 25 урок + 15 чистое + 10 серия дня + 30 достижение «Первый шаг»
-  eq(snap1.windowXp, 80, 'первый чистый урок с серией и достижением');
+  eq(pilotWindowXp(state.dailyXp, '2026-12-20'), 80, 'первый чистый урок с серией и достижением');
+  eq(snap1.windowXp, 0, 'снимок дня смотрит на окно до вчера — сегодняшний XP ещё не в ранге');
   // Новое событие в тот же день не меняет снимок.
   pilotApplyEvent(state, { kind: 'map', ref: 'meadow', at: t1 + 3600000 });
   const snap2 = pilotEnsureRank(state, t1 + 3600000);
-  eq(snap2.windowXp, 80, 'внутри дня ранг не растёт');
+  eq(snap2.windowXp, 0, 'внутри дня ранг не растёт');
   // +15 карта + 20 достижение «Свободный полёт»
   eq(pilotWindowXp(state.dailyXp, '2026-12-20'), 115, 'а дневная корзина растёт');
   eq(pilotForecast(state, t1 + 3600000).windowXp, 115, 'прогноз на завтра учитывает сегодняшний XP');
@@ -110,10 +114,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   state.dailyXp = daily2;
   // 21.11 — начало сегодняшнего окна (дропнется завтра), 20.12 — сегодняшний день
   eq(pilotWindowXp(daily2, '2026-12-20'), 120, 'граница окна включительна');
+  state.rank = { day: '2026-12-20', windowXp: 100 };
   const fc = pilotForecast(state, Date.UTC(2026, 11, 20, 12));
   eq(fc.windowXp, 20, 'прогноз на завтра вычитает выпадающий день');
   eq(fc.expiring, 100, 'прогноз показывает, сколько XP уйдёт из окна');
-  eq(fc.delta, -100, 'прогноз показывает изменение окна');
+  eq(fc.delta, -80, 'прогноз считается от замороженного снимка дня (20 - 100)');
   eq(pilotWindowXp(daily2, '2026-12-21'), 20, 'на следующий день старый день выпал');
   const atNext = Date.UTC(2026, 11, 20, 20, 0); // 21.12 00:00 Самара
   eq(pilotNextUpdateAt(atNext - 1000), atNext, 'следующее обновление — ближайшая полночь UTC+4');
@@ -292,6 +297,18 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   ok(pilotAchievementProgress(PILOT_ACHIEVEMENTS_BY_ID['first-net'], local.stats).done === false,
     'локальная статистика не выдумывает прогресс сетевых достижений');
   ok(merged.unlocked.length >= 0, 'слияние возвращает список');
+
+  // F-05: merge-before-write двух вкладок не теряет pending и достижения.
+  const tabOld = createPilotState();
+  pilotApplyEvent(tabOld, { kind: 'lesson', ref: 'takeoff', time: 20, restarts: 0, gates: 2, at: t });
+  const tabNew = normalizePilotState(JSON.parse(JSON.stringify(tabOld)));
+  pilotApplyEvent(tabNew, { kind: 'map', ref: 'meadow', at: t + 1000 });
+  tabNew.achievements['first-lesson'].synced = true;
+  pilotMergeLocal(tabOld, tabNew);
+  ok(tabOld.pending.some(p => p.key === 'mp:meadow'), 'F-05: pending новой вкладки не потерян');
+  ok(tabOld.pending.some(p => p.key === 'ls:takeoff'), 'F-05: старый pending сохранён');
+  ok(tabOld.achievements['first-lesson'].synced === true, 'F-05: synced-флаг сохранён');
+  ok(tabOld.stats.maps.meadow === true, 'F-05: карта из новой вкладки сохранена');
 
   // Сводка.
   const sum = pilotSummary(local, t);

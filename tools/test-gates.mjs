@@ -86,16 +86,24 @@ const round = gate();
 check('квадратная рама: угол', run(square, [[-6, 7.8, 2.8], [6, 7.8, 2.8]]), true);
 check('круглое кольцо: угол', run(round, [[-6, 7.8, 2.8], [6, 7.8, 2.8]]), false);
 
-/* 7. Пересечение засчитывается один раз на проход; обратный проход — снова. */
+/* 7. Пересечение засчитывается только в прямом направлении; обратный
+   пролёт (облёт и возврат задним ходом) не засчитывается. */
 const g7 = gate();
 state.pos = { x: -3, y: 5, z: 0 };
 check('первый кадр — только запоминаем', ringCrossed(g7), false);
 state.pos = { x: 3, y: 5, z: 0 };
-check('пересечение засчитано', ringCrossed(g7), true);
+check('прямое пересечение засчитано', ringCrossed(g7), true);
 state.pos = { x: 2, y: 5, z: 0 };
 check('внутри проёма повторно не засчитывается', ringCrossed(g7), false);
 state.pos = { x: -2, y: 5, z: 0 };
-check('обратный проход засчитан', ringCrossed(g7), true);
+check('обратный проход не засчитан', ringCrossed(g7), false);
+state.pos = { x: 3, y: 5, z: 0 };
+check('повторный прямой проход засчитан', ringCrossed(g7), true);
+const g7back = gate();
+state.pos = { x: 3, y: 5, z: 0 };
+ringCrossed(g7back);
+state.pos = { x: -3, y: 5, z: 0 };
+check('старт из положительной полуплоскости назад — не зачёт', ringCrossed(g7back), false);
 
 /* 8. Телепорт (спавн/перестановка) не должен засчитывать ворота. */
 const g8 = gate();

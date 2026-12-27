@@ -135,23 +135,57 @@ function cloneTemplate(tpl){
   return clone;
 }
 
+/* Ссылки на GPU-ресурсы одного меша: геометрия, материалы и их текстуры. */
+function meshResources(o, out){
+  if(!o || !o.isMesh) return;
+  if(o.geometry) out.add(o.geometry);
+  const mats = Array.isArray(o.material) ? o.material : [o.material];
+  for(const m of mats){
+    if(!m) continue;
+    out.add(m);
+    for(const k in m){
+      const v = m[k];
+      if(v && v.isTexture) out.add(v);
+    }
+  }
+}
+
+/* Освободить только ПРИВАТНЫЕ ресурсы фолбэка: если геометрия/материал/текстура
+   ещё используется где-то в сцене (общие кэши уровня, соседние ворота/здания,
+   хост-материал g.mat, который переиспользует GLB через onAsset), не трогаем. */
 function disposeFallback(root){
-  for(let i = root.children.length - 1; i >= 0; i--){
-    const c = root.children[i];
-    c.traverse(o => {
-      if(o.isInstancedMesh && o.dispose) o.dispose();
-      if(o.geometry && !(o.geometry.userData && o.geometry.userData.keep)) o.geometry.dispose();
-      if(o.material){
-        const mats = Array.isArray(o.material) ? o.material : [o.material];
+  const own = new Set();
+  root.traverse(o => { if(o.isMesh) meshResources(o, own); });
+  const shared = new Set();
+  let top = root;
+  while(top.parent) top = top.parent;
+  if(top && top !== root && own.size){
+    const walk = (node) => {
+      if(node === root) return;
+      if(node.isMesh){
+        if(node.geometry && own.has(node.geometry)) shared.add(node.geometry);
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
         for(const m of mats){
-          if(!m || (m.userData && m.userData.keep)) continue;
-          if(m.map && !(m.map.userData && m.map.userData.keep)) m.map.dispose();
-          m.dispose();
+          if(!m) continue;
+          if(own.has(m)) shared.add(m);
+          for(const k in m){
+            const v = m[k];
+            if(v && v.isTexture && own.has(v)) shared.add(v);
+          }
         }
       }
-    });
-    root.remove(c);
+      for(const c of (node.children || [])) walk(c);
+    };
+    walk(top);
   }
+  for(const r of own){
+    const ud = r && r.userData;
+    if(ud && (ud.keep || ud.assetHost)) continue;
+    if(shared.has(r)) continue;
+    try { r.dispose(); } catch(_e){}
+  }
+  root.traverse(o => { if(o.isInstancedMesh && o.dispose){ try { o.dispose(); } catch(_e){} } });
+  for(let i = root.children.length - 1; i >= 0; i--) root.remove(root.children[i]);
 }
 
 /* Одноэкземплярный ассет. fallbackFactory(root) рисует процедурную замену. */
@@ -278,5 +312,19 @@ export function assetStats(){
 
 export function waitForLevelAssets(pack, timeoutMs){
   if(DISABLED) return Promise.resolve(assetStats());
-  return preloadPack(pack).then(() => assetStats());
+  const done = preloadPack(pack).then(() => assetStats());
+  const ms = Number(timeoutMs);
+  if(!(ms > 0)) return done;
+  return Promise.race([
+    done,
+    new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const stats = assetStats();
+        stats.timedOut = true;
+        resolve(stats);
+      }, ms);
+      if(timer && timer.unref) timer.unref();
+      done.finally(() => clearTimeout(timer));
+    }),
+  ]);
 }

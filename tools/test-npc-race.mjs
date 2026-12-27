@@ -5,7 +5,8 @@
  */
 import assert from 'node:assert/strict';
 import {
-  buildNpcRaceRoute, gatePositionsOnRoute, gateCrossingOutcome, gateApproachOutcome,
+  buildNpcRaceRoute, gatePositionsOnRoute, npcRaceGateRouteValid,
+  gateCrossingOutcome, gateApproachOutcome,
   createNpcRacePilot, planNpcRaceMistakes, raceMistakeBudgetFor, stepNpcRacePilots,
   buildNpcRaceStandings, npcRacePlayerPlace, RACE_GATE_PASS_MARGIN, RACE_GATE_FRAME_MARGIN,
 } from '../public/npc-race.js';
@@ -49,7 +50,7 @@ function openTrack() {
   const gates = [
     { type: 'ring', r: 3, faceYaw: 0, pos: [0, 10, 20] },
     { type: 'ring', r: 3, faceYaw: 0, pos: [0, 10, 40] },
-    { type: 'land', r: 3, pos: [0, 0.6, 60] },
+    { type: 'land', r: 3, pos: [0, 10, 60] },
   ];
   const gateDists = gatePositionsOnRoute(route, gates);
   return { route, gates, gateDists, closed: false };
@@ -124,6 +125,30 @@ check('ворота на линии: исход по продольной отм
     { type: 'land', pos: [0, 10, 0] },
   ]);
   assert.ok(Math.abs(d[0] - 5) < 0.8 && Math.abs(d[1] - 40) < 0.8, `дистанции ${d}`);
+});
+
+check('F-08: инварианты маршрута ворот (монотонность и близость к центрам)', () => {
+  const c = circleTrack();
+  assert.equal(npcRaceGateRouteValid(c.route, c.gates, c.gateDists), true);
+  const o = openTrack();
+  assert.equal(npcRaceGateRouteValid(o.route, o.gates, o.gateDists), true);
+  /* Немонотонные/схлопнутые отметки — невалидны (fail-safe отключит NPC). */
+  assert.equal(npcRaceGateRouteValid(c.route, c.gates, c.gateDists.map((d, i) => i === 2 ? c.gateDists[1] : d)), false);
+  const wrong = c.gates.slice();
+  wrong[1] = { ...wrong[1], pos: [wrong[1].pos[0] + 40, wrong[1].pos[1], wrong[1].pos[2]] };
+  assert.equal(npcRaceGateRouteValid(c.route, wrong, c.gateDists), false);
+});
+
+check('F-10: игрок впереди NPC по реальной доле дистанции', () => {
+  const t = circleTrack();
+  const a = makePilot(t, { index: 0, difficulty: 'expert' });
+  a.gateIndex = 2; a.mode = 'race'; a.gateTravel = [5, 15, 25, 35];
+  a.travel = 23.99; /* progress NPC = 2 + (23.99-15)/(25-15)*0.999 ≈ 2.898 */
+  let rows = buildNpcRaceStandings([a], { progress: 2.95, totalGates: 8, finished: false });
+  assert.equal(npcRacePlayerPlace(rows), 1);
+  /* Старое поведение (2.5 за воротами) ставило бы NPC выше. */
+  rows = buildNpcRaceStandings([a], { progress: 2, totalGates: 8, finished: false });
+  assert.equal(npcRacePlayerPlace(rows), 2);
 });
 
 check('стартовая решётка: скорость 0, борт стоит позади/сбоку, детерминирован', () => {
@@ -262,16 +287,17 @@ check('открытый UTT-маршрут: старт из-за линии, ф�
   const p = makePilot(t, { difficulty: 'expert', gridBack: 2.0, index: 1 });
   assert.ok(p.pos.z < 0, `стартовая позиция позади линии: z=${p.pos.z}`);
   const events = [];
-  let yAtFinish = null;
+  let yAtFinish = null, speedAtFinish = null;
   for (let i = 0; i < 120 * 25 && p.mode !== 'finished'; i++) {
     const evs = stepNpcRacePilots([p], 1 / 120, { elapsed: i / 120 });
     events.push(...evs);
-    if (evs.some((e) => e.type === 'finish')) yAtFinish = p.pos.y;
+    if (evs.some((e) => e.type === 'finish')) { yAtFinish = p.pos.y; speedAtFinish = p.speed; }
   }
   assert.deepEqual(events.filter((e) => e.type === 'gate').map((e) => e.gateIndex), [0, 1, 2]);
   assert.equal(p.mode, 'finished');
   assert.ok(yAtFinish != null);
   assert.ok(p.finishTime > 3 && p.finishTime < 25);
+  assert.ok(speedAtFinish <= 2.6, `F-11: NPC должен тормозить к площадке, скорость ${speedAtFinish}`);
   run([p], 4);
   assert.ok(p.speed < 0.2, 'после финиша борт должен остановиться');
   assert.ok(p.pos.y > yAtFinish + 1, `после финиша борт уходит вверх: ${yAtFinish} -> ${p.pos.y}`);

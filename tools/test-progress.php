@@ -108,16 +108,20 @@ $check('новые сутки: ранг Пилот-стажёр', $s1['rank']['i
 $check('новые сутки: название ранга', $s1['rank']['title'], 'Пилот-стажёр');
 $check('новые сутки: dailyXp за вчера на месте', $s1['dailyXp']['2026-12-20'] ?? 0, 150);
 
-/* 5. Окно 30 дней: на 30-й день вперёд вчерашний XP выпадает. */
+/* 5. Окно 30 дней: снимок дня D = окно [D-30 … D-1], поэтому вчерашний
+   XP ещё входит в снимок 30-го дня и выпадает на 31-й. */
 $t30 = $t0 + 30 * 86400;   // 2027-01-19 по Самаре
 $s30 = flyPilotState($db, 101, $t30);
 $check('окно: день', $s30['day'], '2027-01-19');
-$check('окно: старые 150 XP выпали', $s30['rank']['windowXp'], 0);
+$check('окно: 30-й день в снимке ещё входит (окно до вчера)', $s30['rank']['windowXp'], 150);
 $check('окно: dailyXp без старого дня', isset($s30['dailyXp']['2026-12-20']), false);
 $t29 = $t0 + 29 * 86400;   // 2027-01-18 — 30-й день включительно
 $s29 = flyPilotState($db, 101, $t29);
 $check('окно: 30-й день ещё входит', $s29['rank']['windowXp'], 150);
 $check('окно: граница дат', $s29['day'], '2027-01-18');
+$t31 = $t0 + 31 * 86400;
+$s31 = flyPilotState($db, 101, $t31);
+$check('окно: на 31-й день старые 150 XP выпали', $s31['rank']['windowXp'], 0);
 
 /* 6. Валидация: неизвестные ID игнорируются, будущий день — сегодня. */
 $res4 = flyPilotSync($db, 101, [
@@ -140,7 +144,7 @@ $check('валидация: неизвестное достижение отбр
 flyResultsSoloUpsert($db, 103, 'Пилот Тест', '', 'utt1', 'angle', 38.0, 3, $t1, 'mini2', '2306', '3', '4s');
 $solo = flyPilotState($db, 103, $t1 + 60);
 $check('solo: первое прохождение + 2★ + 3★ = 105', $solo['dailyXp']['2026-12-21'] ?? 0, 105);
-$check('solo: окно 105', $solo['rank']['windowXp'], 105);
+$check('solo: снимок дня 21 смотрит на окно до 20-го — 0', $solo['rank']['windowXp'], 0);
 $soloAch = flyPilotSync($db, 103, [
     'achievements' => [
         'first-track' => ['at' => $t1 * 1000],
@@ -201,7 +205,8 @@ $check('архив: повторный state не удваивает', $again['d
 $check('архив: ключи журнала уникальны', (int) $db->query(
     'SELECT COUNT(*) FROM pilot_ledger WHERE user_id = 105')->fetchColumn() >= 3, true);
 
-/* 11. Серия дней: streak-события принимаются с валидацией дня. */
+/* 11. Серия дней: streak/streak_week требуют реальной активности в журнале. */
+flyResultsSoloUpsert($db, 107, 'Серийный', '', 'utt1', 'angle', 38.0, 3, $t2, 'mini2', '2306', '3', '4s');
 $resStreak = flyPilotSync($db, 107, [
     'events' => [
         ['kind' => 'streak', 'ref' => '2026-12-21', 'day' => '2026-12-21'],
@@ -209,19 +214,25 @@ $resStreak = flyPilotSync($db, 107, [
         ['kind' => 'streak', 'ref' => 'not-a-day', 'day' => '2026-12-21'],
     ],
 ], $t2);
-$check('серия: 10+50 в корзине', $resStreak['dailyXp']['2026-12-21'] ?? 0, 60);
+$check('серия: 10 XP поверх архива 105', $resStreak['dailyXp']['2026-12-21'] ?? 0, 115);
+$check('серия: недельная серия принята только с 7 st:-днями (1 день -> отказ)',
+    in_array('sw:2026-12-21', $resStreak['sync']['rejectedEvents'] ?? [], true), true);
 $resStreak2 = flyPilotSync($db, 107, [
     'events' => [['kind' => 'streak', 'ref' => '2026-12-21', 'day' => '2026-12-21']],
 ], $t2);
-$check('серия: повтор не дублирует', $resStreak2['xpTotal'], 60);
+$check('серия: повтор не дублирует', $resStreak2['xpTotal'], 115);
+$resNoAct = flyPilotSync($db, 109, [
+    'events' => [['kind' => 'streak', 'ref' => '2026-12-21', 'day' => '2026-12-21']],
+], $t2);
+$check('серия: без активности дня не начисляется', $resNoAct['dailyXp']['2026-12-21'] ?? 0, 0);
 
-/* 12. Ранг меняется только раз в сутки, даже если дневная корзина выросла. */
+/* 12. Ранг меняется только раз в сутки (снимок смотрит на окно до вчера). */
 $before = flyPilotState($db, 103, $t1 + 3600);
-$check('сутки: снимок 105 (достижения пришли позже в тот же день)', $before['rank']['windowXp'], 105);
+$check('сутки: снимок 21-го — окно до 20-го = 0', $before['rank']['windowXp'], 0);
 flyResultsSoloUpsert($db, 103, 'Пилот Тест', '', 'utt2', 'angle', 28.0, 3, $t1 + 3700, 'mini2', '2306', '3', '4s');
 $after = flyPilotState($db, 103, $t1 + 3800);
 $check('сутки: после рекорда корзина выросла', $after['dailyXp']['2026-12-21'] ?? 0, 290);
-$check('сутки: снимок дня заморожен на 105', $after['rank']['windowXp'], 105);
+$check('сутки: снимок дня заморожен на 0', $after['rank']['windowXp'], 0);
 $check('сутки: прогноз уже 290', $after['forecast']['windowXp'], 290);
 $nextDay = flyPilotState($db, 103, $t1 + 86400);
 $check('сутки: на следующий день ранг 290', $nextDay['rank']['windowXp'], 290);
@@ -229,6 +240,71 @@ $check('сутки: на следующий день ранг 290', $nextDay['ra
 /* 13. Команда state через sync с пустым телом безопасна. */
 $empty = flyPilotSync($db, 108, [], $t2);
 $check('пустой sync: новый пользователь с нулём', $empty['rank']['windowXp'], 0);
+
+/* 14. Анти-подделка: solo/streak/неверифицируемые ачивки без доказательств
+   отклоняются, sync возвращает ack (accepted/rejected). */
+$forge = flyPilotSync($db, 201, [
+    'events' => [
+        ['kind' => 'solo', 'ref' => 'utt1', 'mode' => 'angle', 'level' => 3, 'day' => '2026-12-21'],
+        ['kind' => 'solo', 'ref' => 'city', 'mode' => 'acro', 'level' => 3, 'day' => '2026-12-21'],
+        ['kind' => 'streak', 'ref' => '2026-12-21', 'day' => '2026-12-21'],
+        ['kind' => 'streak_week', 'ref' => '2026-12-21', 'day' => '2026-12-21'],
+    ],
+    'achievements' => [
+        'all-lessons' => ['at' => $t2 * 1000],
+        'all-locations' => ['at' => $t2 * 1000],
+        'first-track' => ['at' => $t2 * 1000],
+    ],
+], $t2 + 10);
+$check('F-01: подделанный набор не дал XP', $forge['dailyXp']['2026-12-21'] ?? 0, 0);
+$check('F-01: подделанные solo/streak отклонены',
+    ($forge['sync']['acceptedEvents'] ?? []) === [], true);
+$check('F-01: подделанные достижения отклонены',
+    count($forge['achievements'] ?? []), 0);
+$check('F-01: rejectedEvents содержит solo-ключи',
+    in_array('sm:utt1:angle:3', $forge['sync']['rejectedEvents'] ?? [], true), true);
+$check('F-01: rejectedAchievements содержит all-lessons',
+    in_array('all-lessons', $forge['sync']['rejectedAchievements'] ?? [], true), true);
+
+$t3 = $t2 + 86400; // 2026-12-22 по Самаре
+$day3 = '2026-12-22';
+
+/* 15. F-16: подтверждённые события/ачивки приходят в ack, отклонённые — нет. */
+$ack = flyPilotSync($db, 203, [
+    'events' => [
+        ['kind' => 'lesson', 'ref' => 'takeoff', 'day' => '2026-12-22'],
+        ['kind' => 'map', 'ref' => 'meadow', 'day' => '2026-12-22'],
+        ['kind' => 'solo', 'ref' => 'utt1', 'mode' => 'angle', 'level' => 3, 'day' => '2026-12-22'],
+    ],
+    'achievements' => [
+        'first-map' => ['at' => $t3 * 1000],
+        'first-track' => ['at' => $t3 * 1000],
+    ],
+], $t3 + 120);
+$check('F-16: принятые события в ack',
+    in_array('ls:takeoff', $ack['sync']['acceptedEvents'] ?? [], true)
+    && in_array('mp:meadow', $ack['sync']['acceptedEvents'] ?? [], true), true);
+$check('F-16: поддельное solo в rejected',
+    in_array('sm:utt1:angle:3', $ack['sync']['rejectedEvents'] ?? [], true), true);
+$check('F-16: first-map принят по журналу, first-track без архива отклонён',
+    in_array('first-map', $ack['sync']['acceptedAchievements'] ?? [], true)
+    && in_array('first-track', $ack['sync']['rejectedAchievements'] ?? [], true), true);
+
+/* 16. F-03: дневной лимит соревновательного XP 150 применяется на сервере. */
+for ($i = 0; $i < 10; $i++) {
+    $db->exec("INSERT INTO race_events (record_key, source, track, mode, rated, finished_at, created_at)
+               VALUES ('test:cap{$i}', 'comp', 'utt1', 'angle', 0, {$t3}, {$t3})");
+    $evId = (int) $db->lastInsertId();
+    $db->exec("INSERT INTO race_rows (event_id, user_id, name, place, fin, time, prog, done, failed)
+               VALUES ({$evId}, 202, 'Кап', 1, 40.0, 40.0, 10, 1, 0),
+                      ({$evId}, 203, 'Второй', 2, 45.0, 45.0, 10, 1, 0)");
+}
+$capState = flyPilotState($db, 202, $t3 + 60);
+$check('F-03: 10 побед за день дают не больше 150 XP', $capState['dailyXp'][$day3] ?? 0, 150);
+$raceLedger = (int) $db->query(
+    "SELECT COALESCE(SUM(xp), 0) FROM pilot_ledger WHERE user_id = 202 AND day = '{$day3}' AND kind = 'race'"
+)->fetchColumn();
+$check('F-03: журнал race за день ограничен 150', $raceLedger, 150);
 
 /* Уборка временной БД. */
 $db = null;

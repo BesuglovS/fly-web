@@ -802,9 +802,12 @@ function detectEvents(state, snap, now) {
             'Финиш: ' + (p.name || 'Гонщик') + (t > 0 ? ' · ' + t.toFixed(1) + ' с' : ''),
             [id]);
           const finVal = p.fin != null && Number.isFinite(Number(p.fin)) ? Number(p.fin) : null;
+          const finPlace = Math.round(num(p.place, 0));
           if (finVal != null) {
+            /* F-29: фотофиниш — только соседние места (а не 1-й и 8-й). */
             const prevFin = state.recentFinishes.find((x) => x && x.id !== id
-              && x.fin != null && Math.abs(x.fin - finVal) <= STUDIO_PHOTO_FINISH_S);
+              && x.fin != null && Math.abs(x.fin - finVal) <= STUDIO_PHOTO_FINISH_S
+              && finPlace > 0 && x.place > 0 && Math.abs(finPlace - x.place) === 1);
             if (prevFin) {
               const diff = Math.abs(prevFin.fin - finVal);
               addEvent(state, now, snap.clockMs, 'photo',
@@ -814,7 +817,7 @@ function detectEvents(state, snap, now) {
               state.recentFinishes = state.recentFinishes.filter((x) => x !== prevFin);
             }
             state.recentFinishes.push({
-              id, name: p.name || 'Гонщик', fin: finVal, at: now,
+              id, name: p.name || 'Гонщик', fin: finVal, place: finPlace, at: now,
             });
           }
         }

@@ -135,22 +135,25 @@ $check('sticks sample rounded', $sticksRow[12], 0.26);
 $check('sticks sample tail', $sticksRow[15], 0.0);
 $badSticks = $v2Sticks;
 $badSticks['pilots'][0]['samples'][0][12] = 'oops';
-$badSticksRejected = false;
-try {
-    flyReplaysNormalize($badSticks);
-} catch (InvalidArgumentException $e) {
-    $badSticksRejected = true;
-}
-$check('bad sample sticks rejected', $badSticksRejected, true);
+/* F-15: битый хвост стиков отбрасывается, сэмпл остаётся валидным (12). */
+$badSticksNorm = flyReplaysNormalize($badSticks);
+$check('F-15 bad sample sticks: хвост стиков отброшен, сэмпл сохранён',
+    count($badSticksNorm['full']['pilots'][0]['samples'][0]), 12);
+$badTail = $v2;
+$badTail['pilots'][0]['samples'][0] = [0, 0, 1, 0, 0, 0, 0, 1, 'oops', 0, 0, 0];
+$badTailNorm = flyReplaysNormalize($badTail);
+$check('F-15 bad sample tail: сэмпл остаётся 8-элементным',
+    count($badTailNorm['full']['pilots'][0]['samples'][0]), 8);
 $v2Bad = $v2;
 $v2Bad['pilots'][0]['gt'] = [300, 100];
-$v2BadRejected = false;
-try {
-    flyReplaysNormalize($v2Bad);
-} catch (InvalidArgumentException $e) {
-    $v2BadRejected = true;
-}
-$check('v2 non-monotonic gt rejected', $v2BadRejected, true);
+$v2BadNorm = flyReplaysNormalize($v2Bad);
+$check('F-15 non-monotonic gt: оставлен монотонный префикс [300]',
+    $v2BadNorm['full']['pilots'][0]['gt'], [300]);
+$v2BadTimeline = $v2;
+$v2BadTimeline['pilots'][0]['timeline'] = [[0, 1, 500, 0], ['bad', 2, 600, 0], [400, 2, 700, 0], [600, 3, 800, 1]];
+$v2BadTimelineNorm = flyReplaysNormalize($v2BadTimeline);
+$check('F-15 bad/out-of-order timeline rows skipped, good preserved',
+    count($v2BadTimelineNorm['full']['pilots'][0]['timeline']), 3);
 
 $resA = flyReplaysUpload($db, $gzA);
 $check('upload A accepted', $resA['status'], 'accepted');

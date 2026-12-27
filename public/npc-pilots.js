@@ -244,18 +244,26 @@ export function createNpcPilot(opts) {
   return pilot;
 }
 
+/* F-14: переиспользуемые слоты списка сущностей — без аллокаций на каждом
+   шаге/борту (steady-state ~0 новых объектов). */
+const _entityList = [];
+const _entityPool = [];
 function entityListOf(ctx, pilots, selfIndex) {
-  const list = [];
+  const list = _entityList;
+  list.length = 0;
   if (ctx && ctx.player && Number.isFinite(ctx.player.x) && Number.isFinite(ctx.player.y) && Number.isFinite(ctx.player.z)) {
     list.push(ctx.player);
   }
+  let slot = 0;
   for (let i = 0; i < pilots.length; i++) {
     const other = pilots[i];
     if (i === selfIndex || !other || !other.pos) continue;
-    list.push({
-      x: other.pos.x, y: other.pos.y, z: other.pos.z,
-      vx: other.vx || 0, vy: other.vy || 0, vz: other.vz || 0,
-    });
+    let e = _entityPool[slot];
+    if (!e) e = _entityPool[slot] = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+    e.x = other.pos.x; e.y = other.pos.y; e.z = other.pos.z;
+    e.vx = other.vx || 0; e.vy = other.vy || 0; e.vz = other.vz || 0;
+    list.push(e);
+    slot++;
   }
   return list;
 }

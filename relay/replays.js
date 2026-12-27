@@ -698,24 +698,33 @@ function addSample(roomId, info, p, q, now, extras) {
     let e = extras && typeof extras === 'object' ? extras : null;
     let tail = null;
     if (e) {
-      const ev = Array.isArray(e.v) && e.v.length >= 3
+      let ev = Array.isArray(e.v) && e.v.length >= 3
         && e.v.slice(0, 3).every((x) => Number.isFinite(Number(x)));
+      let vel = ev ? e.v : null;
+      /* F-06: старый клиент шлёт ct/стики без v — не фабрикуем нули,
+         а выводим скорость из разности соседних позиций (или не пишем хвост). */
+      if (!ev && prev) {
+        const dt = (t - Number(prev[0])) / 1000;
+        if (dt > 0.005) {
+          vel = [
+            (Number(p[0]) - Number(prev[1])) / dt,
+            (Number(p[1]) - Number(prev[2])) / dt,
+            (Number(p[2]) - Number(prev[3])) / dt,
+          ];
+          ev = vel.every((x) => Number.isFinite(x));
+        }
+      }
       const ect = e.ct != null && Number.isFinite(Number(e.ct));
       /* Стики пилота (левый X/Y, правый X/Y): клампим −1…1, до 0.01. */
       const es = Array.isArray(e.s) && e.s.length >= 4
         && e.s.slice(0, 4).every((x) => Number.isFinite(Number(x)));
-      if (ev || ect || es) {
-        tail = [];
-        if (ev) {
-          tail.push(
-            round(Math.max(-80, Math.min(80, Number(e.v[0]))), 100),
-            round(Math.max(-80, Math.min(80, Number(e.v[1]))), 100),
-            round(Math.max(-80, Math.min(80, Number(e.v[2]))), 100),
-          );
-        } else {
-          tail.push(0, 0, 0);
-        }
-        tail.push(ect ? Math.max(-0.8, Math.min(1.1, round(Number(e.ct), 1000))) : 0);
+      if (ev) {
+        tail = [
+          round(Math.max(-80, Math.min(80, Number(vel[0]))), 100),
+          round(Math.max(-80, Math.min(80, Number(vel[1]))), 100),
+          round(Math.max(-80, Math.min(80, Number(vel[2]))), 100),
+          ect ? Math.max(-0.8, Math.min(1.1, round(Number(e.ct), 1000))) : 0,
+        ];
         if (es) {
           for (let i = 0; i < 4; i++) {
             tail.push(round(Math.max(-1, Math.min(1, Number(e.s[i]))), 100));

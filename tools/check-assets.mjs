@@ -17,6 +17,65 @@ const problems = [];
 const MAX_TOTAL = 20 * 1024 * 1024;
 const MAX_FILE = 1400 * 1024;
 const MAX_TRIS = 22000;
+const MAX_TEX_PIXELS = 1024 * 1024;          // одна текстура ≤ 1024×1024
+const MAX_TOTAL_TEX_PIXELS = 4 * 1024 * 1024; // суммарный бюджет на файл
+
+function imageDims(buf) {
+  if (!buf || buf.length < 24) return null;
+  if (buf[0] === 0x89 && buf.toString('ascii', 1, 4) === 'PNG') {
+    return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let off = 2;
+    while (off + 4 <= buf.length) {
+      if (buf[off] !== 0xff) { off++; continue; }
+      const marker = buf[off + 1];
+      if (marker === 0xd8 || marker === 0xd9) { off += 2; continue; }
+      const len = buf.readUInt16BE(off + 2);
+      if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
+        if (off + 9 > buf.length) return null;
+        return { h: buf.readUInt16BE(off + 5), w: buf.readUInt16BE(off + 7) };
+      }
+      off += 2 + Math.max(2, len);
+    }
+  }
+  return null;
+}
+
+function checkImages(file, json, buf, key) {
+  const images = Array.isArray(json.images) ? json.images : [];
+  if (!images.length) return;
+  const jsonLen = buf.readUInt32LE(12);
+  const binChunk = 20 + jsonLen;
+  const hasBin = binChunk + 8 <= buf.length && buf.toString('ascii', binChunk + 4, binChunk + 8) === 'BIN\0';
+  const binStart = hasBin ? binChunk + 8 : -1;
+  let totalPixels = 0;
+  for (const img of images) {
+    let bytes = null;
+    if (img.uri && /^data:/i.test(String(img.uri))) {
+      const b64 = String(img.uri).split(',')[1] || '';
+      try { bytes = Buffer.from(b64, 'base64'); } catch (_) { bytes = null; }
+    } else if (img.bufferView != null && hasBin) {
+      const bv = json.bufferViews?.[img.bufferView];
+      if (bv) {
+        const start = binStart + (Number(bv.byteOffset) || 0);
+        const len = Number(bv.byteLength) || 0;
+        if (start >= 0 && start + len <= buf.length) bytes = buf.subarray(start, start + len);
+      }
+    }
+    if (!bytes) continue;
+    const dims = imageDims(bytes);
+    if (!dims || !(dims.w > 0 && dims.h > 0)) continue;
+    const px = dims.w * dims.h;
+    if (px > MAX_TEX_PIXELS) {
+      throw new Error(`${key}: текстура ${dims.w}×${dims.h} больше ${Math.round(Math.sqrt(MAX_TEX_PIXELS))}²`);
+    }
+    totalPixels += px;
+    if (totalPixels > MAX_TOTAL_TEX_PIXELS) {
+      throw new Error(`${key}: суммарный бюджет текстур превышен (${totalPixels} px)`);
+    }
+  }
+}
 
 function checkGlb(file) {
   const buf = readFileSync(file);
@@ -30,14 +89,19 @@ function checkGlb(file) {
   const jsonType = buf.toString('ascii', 16, 20);
   if (jsonType !== 'JSON') throw new Error('первый чанк не JSON');
   const json = JSON.parse(buf.toString('utf8', 20, 20 + jsonLen));
-  if (json.buffers?.some((b) => b.uri)) throw new Error('внешний buffer URI');
-  if (json.images?.some((i) => i.uri)) throw new Error('внешняя текстура');
+  const external = (uri) => !!uri && !/^data:/i.test(String(uri));
+  if (json.buffers?.some((b) => external(b.uri))) throw new Error('внешний buffer URI');
+  if (json.images?.some((i) => external(i.uri))) throw new Error('внешняя текстура');
+  checkImages(file, json, buf, file);
   let tris = 0;
   for (const mesh of json.meshes || []) {
     for (const prim of mesh.primitives || []) {
-      if (prim.mode != null && prim.mode !== 4) continue;
+      if (prim.mode != null && ![4, 5, 6].includes(prim.mode)) continue;
       const acc = prim.indices != null ? json.accessors?.[prim.indices] : json.accessors?.[prim.attributes?.POSITION];
-      if (acc?.count) tris += Math.floor(acc.count / 3);
+      const count = Number(acc?.count) || 0;
+      if (!count) continue;
+      if (prim.mode === 5 || prim.mode === 6) tris += Math.max(0, count - 2);
+      else tris += Math.floor(count / 3);
     }
   }
   return { bytes: buf.length, tris, meshes: (json.meshes || []).length, materials: (json.materials || []).length };

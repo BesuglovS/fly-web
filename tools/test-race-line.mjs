@@ -117,6 +117,50 @@ function hasPoint(points, pos, eps = 1e-6) {
   }
 }
 
+/* 4b. F-12: тонкая стойка между выборками должна ловиться валидатором. */
+{
+  const gates = [ringAt(0, 100, 20), ringAt(90, 100, 20), ringAt(180, 100, 20), ringAt(270, 100, 20)];
+  const base = buildRaceLine({ gates });
+  ok(!!base && base.blocked === 0, 'тонкая стойка: базовая линия свободна');
+  if (base && base.points.length > 8) {
+    const a = base.points[3], b = base.points[4];
+    const solid = {
+      pos: [(a[0] + b[0]) / 2, a[1], (a[2] + b[2]) / 2],
+      size: [0.65, 12, 0.65],
+    };
+    const line = buildRaceLine({ gates, solids: [solid], solidMargin: 0.7 });
+    ok(!!line && line.blocked > 0, 'тонкая стойка: линия должна быть помечена blocked>0');
+  }
+}
+
+/* 4c. F-13: касательные на «длинный + короткий» сегмент не вылетают за ворота. */
+{
+  const gates = [
+    { type: 'ring', pos: [0, 5, 0], r: 3, faceYaw: 0 },
+    { type: 'ring', pos: [0, 5, 200], r: 3, faceYaw: 0 },
+    { type: 'ring', pos: [7, 5, 200], r: 3, faceYaw: Math.PI / 2 },
+    { type: 'ring', pos: [7, 5, 0], r: 3, faceYaw: Math.PI },
+  ];
+  const line = buildRaceLine({ gates, maxDeviation: 2.4 });
+  ok(!!line, 'касательные: линия не построена');
+  if (line) {
+    const segDist = (p, a, b) => {
+      const dx = b[0] - a[0], dz = b[2] - a[2];
+      const l2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / l2));
+      return Math.hypot(p[0] - (a[0] + dx * t), p[2] - (a[2] + dz * t));
+    };
+    for (const p of line.points) {
+      let best = Infinity;
+      for (let i = 0; i < gates.length; i++) {
+        const a = gates[i].pos, b = gates[(i + 1) % gates.length].pos;
+        best = Math.min(best, segDist(p, a, b));
+      }
+      ok(best <= 3.6, `касательные: выброс линии от хорды ${best.toFixed(2)} м в [${p.map((v) => v.toFixed(1)).join(', ')}]`);
+    }
+  }
+}
+
 /* 5. Недостаточно ворот — null. */
 {
   ok(buildRaceLine({ gates: [{ type: 'ring', pos: [0, 5, 0], r: 3 }] }) === null, 'мало ворот: ожидался null');

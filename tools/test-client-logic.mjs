@@ -605,6 +605,17 @@ check('студия: фотофиниш — кандидат у ворот, со
     p(2, 2, 40, 5, { done: true, fin: 20.8 }),
   ], 10300, 3), 2300);
   assert.ok(!far.events.some(e => e.kind === 'photo'));
+  /* F-29: близкие финиши НЕ соседних мест — не фотофиниш. */
+  const s4 = createStudioState();
+  studioSetEnabled(s4, true, 0);
+  studioStep(s4, snap([p(1, 1, 39, 0), p(2, 2, 39, 5), p(3, 8, 39, 6)], 9800, 1), 1800);
+  studioStep(s4, snap([p(1, 1, 40, 0, { done: true, fin: 20.0 }), p(2, 2, 39, 5), p(3, 8, 39, 6)], 10000, 2), 2000);
+  const nonAdj = studioStep(s4, snap([
+    p(1, 1, 40, 0, { done: true, fin: 20.0 }),
+    p(2, 2, 39, 5),
+    p(3, 8, 40, 6, { done: true, fin: 20.2 }),
+  ], 10300, 3), 2300);
+  assert.ok(!nonAdj.events.some(e => e.kind === 'photo'), 'фотофиниш не для мест 1 и 8');
 });
 
 check('студия: stale-борт не попадает в планы, gate-lock держит пролёт ворот', () => {

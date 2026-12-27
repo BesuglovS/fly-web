@@ -147,8 +147,10 @@ function assignTangents(anchors, closed) {
       slope = (a.pos[1] - prev.pos[1]) / Math.max(1e-3, dPrev);
     }
     slope = clamp(slope, -1.2, 1.2);
-    const baseLen = (prev && next) ? 0.5 * (dPrev + dNext) : (dNext || dPrev || 1);
-    const scale = 0.85 * baseLen;
+    /* Касательная не длиннее половины КОРОТКОГО соседнего сегмента:
+       иначе на паре «длинный + короткий» эрмитова дуга вылетает за ворота. */
+    const baseLen = (prev && next) ? Math.min(dPrev, dNext) : (dNext || dPrev || 1);
+    const scale = 0.5 * baseLen;
     a.tan = [hx * scale, slope * scale, hz * scale];
   }
 }
@@ -267,6 +269,24 @@ function smoothPoints(points, anchorIdx, closed, blocked, opts) {
   }
 }
 
+/* Проверка отрезка, а не только вершин: тонкая стойка (0.65 м) не должна
+   проскакивать между двумя выборками линии. */
+function segmentBlocked(blocked, a, b, step) {
+  const d = dist3(a, b);
+  if (!(d > 1e-9)) return false;
+  const n = Math.max(1, Math.ceil(d / step));
+  for (let k = 1; k < n; k++) {
+    const u = k / n;
+    const p = [
+      a[0] + (b[0] - a[0]) * u,
+      a[1] + (b[1] - a[1]) * u,
+      a[2] + (b[2] - a[2]) * u,
+    ];
+    if (blocked(p)) return true;
+  }
+  return false;
+}
+
 function computeProfile(points, closed, ref) {
   const n = points.length;
   if (n < 2) return { length: 0, lapTime: 0, maxSpeed: 0 };
@@ -352,9 +372,16 @@ export function buildRaceLine(opts) {
   const sampled = sampleBase(anchors, closed, terrain, groundClearance);
   const blocked = makeValidator(opts);
   smoothPoints(sampled.points, sampled.anchorIdx, closed, blocked, opts);
+  const points = sampled.points;
+  const segCount = closed ? points.length : points.length - 1;
+  const checkStep = Math.max(0.2, Math.min(0.4, Number.isFinite(opts.checkStep) ? opts.checkStep : 0.35));
   let blockedCount = 0;
-  for (const p of sampled.points) if (blocked(p)) blockedCount++;
-  const profile = computeProfile(sampled.points, closed, RACE_LINE_REF);
+  for (const p of points) if (blocked(p)) blockedCount++;
+  for (let i = 0; i < segCount; i++) {
+    const a = points[i], b = points[(i + 1) % points.length];
+    if (segmentBlocked(blocked, a, b, checkStep)) blockedCount++;
+  }
+  const profile = computeProfile(points, closed, RACE_LINE_REF);
   return {
     points: sampled.points,
     closed,

@@ -140,6 +140,11 @@
       "drone_rival_base",
       "drone_rival_racing",
       "drone_rival_hexa"
+    ],
+    "traffic": [
+      "parked_car",
+      "parked_van",
+      "parked_boxtruck"
     ]
   },
   "assets": {

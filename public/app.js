@@ -40,6 +40,7 @@ import {
    раскладку «эфир» и скрывает курсор для захвата окна OBS. */
 const BROADCAST_MODE = new URLSearchParams(location.search).has('broadcast');
 preloadPack('rivals');
+preloadPack('traffic');
 if(BROADCAST_MODE) document.body.classList.add('broadcast-mode');
 
 /* Режим 3D-повтора заезда: ?replay=<id> на локальном релее. */
@@ -14581,6 +14582,50 @@ function trafficSpec(type){
 }
 
 function addCarTraffic(pathFn, opts, dyn){
+  const vtype = opts.vehicle || 'car';
+  const glbKey = ({ car:'parked_car', van:'parked_van', boxTruck:'parked_boxtruck' })[vtype];
+  /* Движущийся транспорт: для car/van/boxTruck — GLB-кузова (колёса в модели),
+     колесо-анимация остаётся у процедурного фолбэка и остальных типов. */
+  if(glbKey && getAssetTemplate(glbKey)){
+    const count = opts.count || 8;
+    const y = opts.y != null ? opts.y : 0.05;
+    const lane = opts.lane || 2.4;
+    const palette = opts.colors || [0xd94a4a, 0x3b9dff, 0xe8eef7, 0x39d353, 0xf2c94c, 0x8e9aa6];
+    const cars = [];
+    for(let i = 0; i < count; i++){
+      const color = palette[(rnd() * palette.length) | 0];
+      const grp = spawnAsset(glbKey, {
+        onAsset: (clone)=>{
+          clone.traverse(o => {
+            if(o.isMesh && o.material && o.material.name === 'pv_body'){
+              o.material = o.material.clone();
+              o.material.color.setHex(color);
+              o.material.needsUpdate = true;
+            }
+          });
+        },
+      }, null);
+      grp.traverse(o => { if(o.isMesh){ o.castShadow = false; o.frustumCulled = false; } });
+      levelRoot.add(grp);
+      cars.push({
+        t: (i + 0.5) / count,
+        speed: opts.speed || 0.012,
+        lane: (opts.side != null ? opts.side : (i % 2 ? 1 : -1)) * lane,
+        grp,
+      });
+    }
+    dyn.push((elapsed, dt)=>{
+      for(const c of cars){
+        c.t = (c.t + c.speed * dt) % 1;
+        const p = pathFn(c.t), tg = loopTangent(pathFn, c.t);
+        const x = p.x + tg.z * c.lane, z = p.z - tg.x * c.lane;
+        const gy = opts.yFn ? opts.yFn(x, z) : 0;
+        c.grp.position.set(x, y + gy, z);
+        c.grp.rotation.y = Math.atan2(tg.x, tg.z);
+      }
+    });
+    return;
+  }
   const A = getVehicleAssets();
   const count = opts.count || 8;
   const y = opts.y != null ? opts.y : 0.05;

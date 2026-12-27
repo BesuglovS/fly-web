@@ -39,6 +39,7 @@
 | `arches` | `start_arch_loop`, `start_arch_sport_city17`, `start_arch_sport_ravenholm` |
 | `compact` | `compact_airport_hub`, `compact_night_tower`, `compact_night_office`, `compact_industrial_hall`, `compact_city_gable_a/b` |
 | `houses` | `house_fachwerk_a/b` (Равенхольм), `house_stone` (Сити-17 и Равенхольм) |
+| `traffic` | `parked_car/van/boxtruck` — движущийся трафик `car`/`van`/`boxTruck` (анимация колёс остаётся у процедурного фолбэка и остальных типов) |
 | `rivals` | `drone_rival_mini/base/racing/hexa` — упрощённые дроны соперников и сетевых бортов |
 
 ## Правила сопровождения

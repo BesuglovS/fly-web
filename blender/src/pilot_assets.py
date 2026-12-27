@@ -21,6 +21,7 @@ import expansion_b as EB
 import expansion_c as EC
 import expansion_d as ED
 import expansion_e as EE
+import expansion_f as EF
 
 ASSETS = {
     'tree_pine': N.tree_pine,
@@ -78,6 +79,13 @@ ASSETS = {
     'rock_spire_a': EE.rock_spire_a,
     'rock_spire_b': EE.rock_spire_b,
     'rock_spire_c': EE.rock_spire_c,
+    'alpine_cable_tower': EF.alpine_cable_tower,
+    'alpine_cable_station': EF.alpine_cable_station,
+    'alpine_cable_cabin': EF.alpine_cable_cabin,
+    'metro_column': EF.metro_column,
+    'foundry_tank': EF.foundry_tank,
+    'skyport_terminal': EF.skyport_terminal,
+    'skyport_hangar': EF.skyport_hangar,
 }
 
 

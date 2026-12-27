@@ -59,18 +59,25 @@
     ],
     "alpine": [
       "alpine_chalet",
-      "alpine_snow_pine"
+      "alpine_snow_pine",
+      "alpine_cable_tower",
+      "alpine_cable_station",
+      "alpine_cable_cabin"
     ],
     "metro": [
-      "metro_train_car"
+      "metro_train_car",
+      "metro_column"
     ],
     "skyport": [
       "skyport_airliner",
-      "skyport_tower"
+      "skyport_tower",
+      "skyport_terminal",
+      "skyport_hangar"
     ],
     "foundry": [
       "foundry_furnace",
-      "foundry_robot"
+      "foundry_robot",
+      "foundry_tank"
     ],
     "city17": [
       "city17_citadel",
@@ -359,6 +366,27 @@
     },
     "rock_spire_c": {
       "file": "models/rock_spire_c.glb"
+    },
+    "alpine_cable_tower": {
+      "file": "models/alpine_cable_tower.glb"
+    },
+    "alpine_cable_station": {
+      "file": "models/alpine_cable_station.glb"
+    },
+    "alpine_cable_cabin": {
+      "file": "models/alpine_cable_cabin.glb"
+    },
+    "metro_column": {
+      "file": "models/metro_column.glb"
+    },
+    "foundry_tank": {
+      "file": "models/foundry_tank.glb"
+    },
+    "skyport_terminal": {
+      "file": "models/skyport_terminal.glb"
+    },
+    "skyport_hangar": {
+      "file": "models/skyport_hangar.glb"
     }
   }
 }

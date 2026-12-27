@@ -28,10 +28,10 @@
 | `village` | `izba_a`, `izba_b`, `village_church`, `village_well`, `village_cart`, `village_haystack`, `village_fence`, `tree_pine`, `tree_birch` |
 | `quarry` | `quarry_truck`, `quarry_excavator`, `rock_spire_a/b/c` |
 | `port` | `port_container_a/b/c`, `port_crane`, `port_ship`, `port_warehouse` |
-| `alpine` | `alpine_chalet`, `alpine_snow_pine` |
-| `metro` | `metro_train_car` |
-| `skyport` | `skyport_airliner`, `skyport_tower` |
-| `foundry` | `foundry_furnace`, `foundry_robot` |
+| `alpine` | `alpine_chalet`, `alpine_snow_pine`, `alpine_cable_tower`, `alpine_cable_station`, `alpine_cable_cabin` |
+| `metro` | `metro_train_car`, `metro_column` |
+| `skyport` | `skyport_airliner`, `skyport_tower`, `skyport_terminal`, `skyport_hangar` |
+| `foundry` | `foundry_furnace`, `foundry_robot`, `foundry_tank` |
 | `city17` | `city17_citadel`, `city17_checkpoint` |
 | `ravenholm` | `ravenholm_church`, `ravenholm_sawmill` |
 | `free` / `free_city` | деревья, валуны, ящики, бочки, лавки; городские здания и фонари для свободного полёта |
@@ -47,7 +47,8 @@
   (карьер/порт/завод), `expansion_b.py` (перевал/метро/аэропорт),
   `expansion_c.py` (Сити-17/Равенхольм), `expansion_d.py` (рама ворот,
   стартовые арки, компактная застройка), `expansion_e.py` (фахверковые и
-  каменные дома, модуль трибуны, скальные шпили).
+  каменные дома, модуль трибуны, скальные шпили), `expansion_f.py` (канатная
+  дорога, колонна метро, ёмкость завода, терминал и ангар аэропорта).
 - Пересборка: `blender --factory-startup --background --python blender/src/pilot_assets.py`.
 - После изменения GLB пересобрать `public/fly-relay.zip` и прогнать
   `node tools/check-assets.mjs`, `node tools/test-browser-assets.mjs`.

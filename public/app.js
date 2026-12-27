@@ -13852,14 +13852,18 @@ function buildAlpineCableCar(terrainFn){
   const steel = new THREE.MeshStandardMaterial({ color:0x4b5560, roughness:.6, metalness:.4 });
   const cabinMat = new THREE.MeshStandardMaterial({ color:0xd8e2e9, roughness:.7, metalness:.2 });
   for(const P of [{ ...A, y:yA }, { ...B, y:yB }]){
-    const tower = new THREE.Mesh(new THREE.BoxGeometry(2.4, towerH, 2.4), steel);
-    tower.position.set(P.x, P.y + towerH/2, P.z); tower.castShadow = true; levelRoot.add(tower);
-    const cross = new THREE.Mesh(new THREE.BoxGeometry(7, 0.6, 0.6), steel);
-    cross.position.set(P.x, P.y + towerH, P.z); cross.castShadow = true; levelRoot.add(cross);
+    addLevelAsset('alpine_cable_tower', { position:[P.x, P.y, P.z] }, (g)=>{
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(2.4, towerH, 2.4), steel);
+      tower.position.set(0, towerH/2, 0); tower.castShadow = true; g.add(tower);
+      const cross = new THREE.Mesh(new THREE.BoxGeometry(7, 0.6, 0.6), steel);
+      cross.position.set(0, towerH, 0); cross.castShadow = true; g.add(cross);
+    });
     addSolid(P.x, P.y + towerH/2, P.z, 3.2, towerH, 3.2);
-    const station = new THREE.Mesh(new THREE.BoxGeometry(9, 5, 11), new THREE.MeshStandardMaterial({ color:0x6d4f36, roughness:.95 }));
     const sy = terrainFn(P.x, P.z + 8);
-    station.position.set(P.x, sy + 2.5, P.z + 8); station.castShadow = true; levelRoot.add(station);
+    addLevelAsset('alpine_cable_station', { position:[P.x, sy, P.z + 8] }, (g)=>{
+      const station = new THREE.Mesh(new THREE.BoxGeometry(9, 5, 11), new THREE.MeshStandardMaterial({ color:0x6d4f36, roughness:.95 }));
+      station.position.set(0, 2.5, 0); station.castShadow = true; g.add(station);
+    });
     addSolid(P.x, sy + 2.5, P.z + 8, 9, 5, 11);
   }
   for(let i = 0; i < 2; i++){
@@ -13877,10 +13881,10 @@ function buildAlpineCableCar(terrainFn){
       const cx = A.x + (B.x - A.x)*u;
       const cz = A.z + (B.z - A.z)*u;
       const cy = topA + (topB - topA)*u - 2.6;
-      const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.0, 2.4, 2.0), cabinMat);
-      cabin.position.set(cx + off, cy, cz);
-      cabin.castShadow = true;
-      levelRoot.add(cabin);
+      addLevelAsset('alpine_cable_cabin', { position:[cx + off, cy, cz] }, (g)=>{
+        const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.0, 2.4, 2.0), cabinMat);
+        cabin.castShadow = true; g.add(cabin);
+      });
       const hanger = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints([
           new THREE.Vector3(cx + off, cy + 1.2, cz),
@@ -15570,27 +15574,31 @@ function buildMetro(){
   }
   const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 24, 5.7), wallMat, wallSpots.length);
   const strips = new THREE.InstancedMesh(new THREE.BoxGeometry(.12, .14, 5.2), neonMat, wallSpots.length);
-  const cols = new THREE.InstancedMesh(new THREE.CylinderGeometry(.4, .55, 35, 8), columnMat, colSpots.length);
   const beamCount = 64;
   const beams = new THREE.InstancedMesh(new THREE.BoxGeometry(20, .4, .5), beamMat, beamCount);
-  walls.castShadow = false; cols.castShadow = true; beams.castShadow = true;
+  walls.castShadow = false; beams.castShadow = true;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
   wallSpots.forEach((w, i)=>{
     q.setFromAxisAngle(Y_AXIS, w.yaw);
     tr.set(w.x, 12.02, w.z); m.compose(tr, q, sc); walls.setMatrixAt(i, m);
     tr.set(w.sx, 3.4, w.sz); m.compose(tr, q, sc); strips.setMatrixAt(i, m);
   });
-  colSpots.forEach((c, i)=>{
-    q.setFromAxisAngle(Y_AXIS, c.yaw);
-    tr.set(c.x, 17.5, c.z); m.compose(tr, q, sc); cols.setMatrixAt(i, m);
-  });
   for(let i = 0; i < beamCount; i++){
     const t = (i + .5) / beamCount, p = metroPath(t), tg = metroTangent(t);
     tr.set(p.x, 35.0, p.z); q.setFromAxisAngle(Y_AXIS, Math.atan2(tg.x, tg.z)); m.compose(tr, q, sc); beams.setMatrixAt(i, m);
   }
   walls.instanceMatrix.needsUpdate = strips.instanceMatrix.needsUpdate = true;
-  cols.instanceMatrix.needsUpdate = beams.instanceMatrix.needsUpdate = true;
-  levelRoot.add(walls); levelRoot.add(strips); levelRoot.add(cols); levelRoot.add(beams);
+  beams.instanceMatrix.needsUpdate = true;
+  levelRoot.add(walls); levelRoot.add(strips); levelRoot.add(beams);
+  addLevelInstancedAsset('metro_column', colSpots.map(c => ({ x:c.x, y:0, z:c.z, s:1, yaw:c.yaw })), (g)=>{
+    const cols = new THREE.InstancedMesh(new THREE.CylinderGeometry(.4, .55, 35, 8), columnMat, colSpots.length);
+    cols.castShadow = true;
+    colSpots.forEach((c, i)=>{
+      q.setFromAxisAngle(Y_AXIS, c.yaw);
+      tr.set(c.x, 17.5, c.z); m.compose(tr, q, sc); cols.setMatrixAt(i, m);
+    });
+    cols.instanceMatrix.needsUpdate = true; g.add(cols);
+  });
   /* Стены и колонны — твёрдые OBB-коллайдеры: сквозь них не пролетать. */
   wallSpots.forEach((w)=>{ addSolid(w.x, 12.02, w.z, 1.1, 24, 5.7, w.yaw); });
   colSpots.forEach((c)=>{ addSolid(c.x, 17.5, c.z, 1.0, 35, 1.0, c.yaw); });
@@ -15748,25 +15756,33 @@ function buildSkyport(){
   const concrete = new THREE.MeshStandardMaterial({ color:0x7b8794, roughness:.85 });
   const dark = new THREE.MeshStandardMaterial({ color:0x3a4652, roughness:.55, metalness:.35 });
   const glass = new THREE.MeshStandardMaterial({ color:0x9fdcff, emissive:0x174c6a, emissiveIntensity:.45, roughness:.2, metalness:.35 });
-  const terminal = new THREE.Mesh(new THREE.BoxGeometry(46, 12, 14), concrete);
-  terminal.position.set(-160, 6, 0); terminal.castShadow = true; terminal.receiveShadow = true; levelRoot.add(terminal);
+  addLevelAsset('skyport_terminal', { position:[-160, 0, 0] }, (g)=>{
+    const terminal = new THREE.Mesh(new THREE.BoxGeometry(46, 12, 14), concrete);
+    terminal.position.set(0, 6, 0); terminal.castShadow = true; g.add(terminal);
+    for(let i = 0; i < 5; i++){
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(7, 2.2, .12), glass);
+      strip.position.set(-18 + i*9, 7.2, 7.1); g.add(strip);
+    }
+    const terminalRoof = new THREE.Mesh(new THREE.BoxGeometry(47, .4, 15), dark);
+    terminalRoof.position.set(0, 12.35, 0); g.add(terminalRoof);
+  });
   addSolid(-160, 6, 0, 46, 12, 14);
-  for(let i = 0; i < 5; i++){
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(7, 2.2, .12), glass);
-    strip.position.set(-178 + i*9, 7.2, 7.1); levelRoot.add(strip);
-  }
-  const terminalRoof = new THREE.Mesh(new THREE.BoxGeometry(47, .4, 15), dark);
-  terminalRoof.position.set(-160, 12.35, 0); levelRoot.add(terminalRoof);
-  const hangarBeacons = [];
+  const hangarBeacons = [], hangarItems = [];
   for(const [x,z] of [[-42,-130],[32,-130],[165,90]]){
     const h = 9 + rnd()*3;
-    const hangar = new THREE.Mesh(new THREE.BoxGeometry(24, h, 17), dark);
-    hangar.position.set(x, h/2, z); hangar.castShadow = true; levelRoot.add(hangar);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(25, .45, 18), concrete);
-    roof.position.set(x, h + .35, z); levelRoot.add(roof);
+    hangarItems.push({ x, y:0, z, sx:1, sy:h / 11.0, sz:1, yaw:0 });
     addSolid(x, h/2, z, 24, h, 17);
-    hangarBeacons.push([x, h + 1.15, z]);
+    hangarBeacons.push([x, 13.4 * (h / 11.0), z]);
   }
+  addLevelInstancedAsset('skyport_hangar', hangarItems, (g)=>{
+    for(const it of hangarItems){
+      const h = it.sy * 11.0;
+      const hangar = new THREE.Mesh(new THREE.BoxGeometry(24, h, 17), dark);
+      hangar.position.set(it.x, h/2, it.z); hangar.castShadow = true; g.add(hangar);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(25, .45, 18), concrete);
+      roof.position.set(it.x, h + .35, it.z); g.add(roof);
+    }
+  });
   addLevelAsset('skyport_tower', { position:[125, 0, 70] }, (g)=>{
     const tower = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3.1, 22, 12), concrete);
     tower.position.set(0, 11, 0); tower.castShadow = true; g.add(tower);
@@ -15912,16 +15928,20 @@ function buildFoundry(){
   const dark = new THREE.MeshStandardMaterial({ color:0x343a42, roughness:.65, metalness:.4 });
   const hot = new THREE.MeshStandardMaterial({ color:0xff5a1f, emissive:0xff3b00, emissiveIntensity:1.6, roughness:.4 });
   const hotSoft = new THREE.MeshStandardMaterial({ color:0xffa54a, emissive:0xff6a00, emissiveIntensity:.9, roughness:.5 });
-  const tanks = new THREE.InstancedMesh(new THREE.CylinderGeometry(3.2, 3.8, 13, 12), steel, 9);
-  tanks.castShadow = true;
+  const tankItems = [];
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(1,1,1), tr = new THREE.Vector3();
   for(let i = 0; i < 9; i++){
     const a = i * Math.PI * 2 / 9 + .25;
     const x = -18 + Math.cos(a) * 20, z = 30 + Math.sin(a) * 20;
-    tr.set(x, 6.55, z); m.compose(tr, q, sc); tanks.setMatrixAt(i, m);
+    tankItems.push({ x, y:0.05, z, s:1, yaw:a });
     addSolid(x, 6.55, z, 7.6, 13, 7.6);
   }
-  tanks.instanceMatrix.needsUpdate = true; levelRoot.add(tanks);
+  addLevelInstancedAsset('foundry_tank', tankItems, (g)=>{
+    const tanks = new THREE.InstancedMesh(new THREE.CylinderGeometry(3.2, 3.8, 13, 12), steel, tankItems.length);
+    tanks.castShadow = true;
+    tankItems.forEach((it, i)=>{ q.setFromAxisAngle(Y_AXIS, it.yaw); tr.set(it.x, 6.55, it.z); m.compose(tr, q, sc); tanks.setMatrixAt(i, m); });
+    tanks.instanceMatrix.needsUpdate = true; g.add(tanks);
+  });
   addLevelAsset('foundry_furnace', { position:[-18, 0, 30] }, (g)=>{
     const furnace = new THREE.Mesh(new THREE.CylinderGeometry(7, 8.5, 17, 16), dark);
     furnace.position.set(0, 8.55, 0); furnace.castShadow = true; g.add(furnace);

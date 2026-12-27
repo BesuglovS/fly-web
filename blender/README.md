@@ -27,6 +27,7 @@
 - `src/expansion_g.py` — дроны соперников `drone_rival_mini/base/racing/hexa`;
 - `src/expansion_h.py` — баржа канала Сити-17 `city17_barge` и корпус шагохода
   `city17_strider_body` (ноги и глаз анимируются в приложении);
+- `src/expansion_i.py` — припаркованные машины Сити-17 (`parked_car/van/boxtruck`);
 - `src/pilot_assets.py` — точка входа и карта имён.
 
 ## Пересборка

@@ -83,7 +83,10 @@
       "city17_citadel",
       "city17_checkpoint",
       "city17_barge",
-      "city17_strider_body"
+      "city17_strider_body",
+      "parked_car",
+      "parked_van",
+      "parked_boxtruck"
     ],
     "ravenholm": [
       "ravenholm_church",
@@ -416,6 +419,15 @@
     },
     "city17_strider_body": {
       "file": "models/city17_strider_body.glb"
+    },
+    "parked_car": {
+      "file": "models/parked_car.glb"
+    },
+    "parked_van": {
+      "file": "models/parked_van.glb"
+    },
+    "parked_boxtruck": {
+      "file": "models/parked_boxtruck.glb"
     }
   }
 }

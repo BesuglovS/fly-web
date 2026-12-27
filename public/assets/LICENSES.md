@@ -32,7 +32,7 @@
 | `metro` | `metro_train_car`, `metro_column` |
 | `skyport` | `skyport_airliner`, `skyport_tower`, `skyport_terminal`, `skyport_hangar` |
 | `foundry` | `foundry_furnace`, `foundry_robot`, `foundry_tank` |
-| `city17` | `city17_citadel`, `city17_checkpoint`, `city17_barge`, `city17_strider_body` |
+| `city17` | `city17_citadel`, `city17_checkpoint`, `city17_barge`, `city17_strider_body`, `parked_car/van/boxtruck` |
 | `ravenholm` | `ravenholm_church`, `ravenholm_sawmill` |
 | `free` / `free_city` | деревья, валуны, скальные шпили, ящики, бочки, лавки; городские здания и фонари для свободного полёта |
 | `gates` | `race_gate` — единая рама ворот (масштаб по радиусу ворот) |
@@ -51,7 +51,8 @@
   каменные дома, модуль трибуны, скальные шпили), `expansion_f.py` (канатная
   дорога, колонна метро, ёмкость завода, терминал и ангар аэропорта),
   `expansion_g.py` (дроны соперников 4 моделей), `expansion_h.py` (баржа
-  канала Сити-17, корпус шагохода `city17_strider_body`).
+  канала Сити-17, корпус шагохода `city17_strider_body`), `expansion_i.py`
+  (припаркованные легковая, фургон и фургон-будка Сити-17).
 - Пересборка: `blender --factory-startup --background --python blender/src/pilot_assets.py`.
 - После изменения GLB пересобрать `public/fly-relay.zip` и прогнать
   `node tools/check-assets.mjs`, `node tools/test-browser-assets.mjs`.

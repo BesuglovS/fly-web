@@ -17277,16 +17277,25 @@ function addParkedCars(pathFn, list){
     const x = p.x + tg.z * side * off;
     const z = p.z - tg.x * side * off;
     const yaw = Math.atan2(tg.x, tg.z) + (item.dir ? Math.PI : 0) + (rnd() - .5) * .06;
-    const v = makeVehicle(item.type || 'car', {
+    const type = item.type || 'car';
+    const opt = {
       color:item.color || 0x4a5360,
       accent:item.accent || 0x2b323a,
       detail:!!item.detail,
       shadow:true,
-    });
-    v.grp.position.set(x, .14, z);
-    v.grp.rotation.y = yaw;
-    levelRoot.add(v.grp);
-    addSolid(x, .14 + v.dims.h / 2, z, v.dims.w, v.dims.h, v.dims.len, yaw);
+    };
+    const key = ({ car:'parked_car', van:'parked_van', boxTruck:'parked_boxtruck' })[type];
+    if(key){
+      const dims = ({ car:{len:4.1,w:1.78,h:1.38}, van:{len:4.9,w:2.0,h:2.15}, boxTruck:{len:6.2,w:2.25,h:2.95} })[type];
+      addLevelAsset(key, { position:[x, .14, z], yaw }, (fb)=>{ fb.add(makeVehicle(type, opt).grp); });
+      addSolid(x, .14 + dims.h / 2, z, dims.w, dims.h, dims.len, yaw);
+    } else {
+      const v = makeVehicle(type, opt);
+      v.grp.position.set(x, .14, z);
+      v.grp.rotation.y = yaw;
+      levelRoot.add(v.grp);
+      addSolid(x, .14 + v.dims.h / 2, z, v.dims.w, v.dims.h, v.dims.len, yaw);
+    }
   }
 }
 

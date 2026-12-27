@@ -25,7 +25,8 @@
 - `src/expansion_f.py` — башня/станция/кабина канатной дороги, колонна метро,
   ёмкость завода, терминал и ангар небесного порта;
 - `src/expansion_g.py` — дроны соперников `drone_rival_mini/base/racing/hexa`;
-- `src/expansion_h.py` — баржа канала Сити-17 `city17_barge`;
+- `src/expansion_h.py` — баржа канала Сити-17 `city17_barge` и корпус шагохода
+  `city17_strider_body` (ноги и глаз анимируются в приложении);
 - `src/pilot_assets.py` — точка входа и карта имён.
 
 ## Пересборка

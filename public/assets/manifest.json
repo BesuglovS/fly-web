@@ -82,7 +82,8 @@
     "city17": [
       "city17_citadel",
       "city17_checkpoint",
-      "city17_barge"
+      "city17_barge",
+      "city17_strider_body"
     ],
     "ravenholm": [
       "ravenholm_church",
@@ -412,6 +413,9 @@
     },
     "city17_barge": {
       "file": "models/city17_barge.glb"
+    },
+    "city17_strider_body": {
+      "file": "models/city17_strider_body.glb"
     }
   }
 }

@@ -93,6 +93,7 @@ ASSETS = {
     'drone_rival_racing': EG.drone_rival_racing,
     'drone_rival_hexa': EG.drone_rival_hexa,
     'city17_barge': EH.city17_barge,
+    'city17_strider_body': EH.city17_strider_body,
 }
 
 

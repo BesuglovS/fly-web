@@ -16992,12 +16992,15 @@ function makeStrider(x, z, yaw, opts, dyn){
   const eyeMat = new THREE.MeshBasicMaterial({ color:0xff3b30 });
   const body = new THREE.Group();
   body.position.y = 12.5; grp.add(body);
-  const hull = new THREE.Mesh(new THREE.BoxGeometry(3.6, 2.6, 7.2), metal);
-  hull.castShadow = true; body.add(hull);
-  const head = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.8, 3.2), dark);
-  head.position.set(0, .9, 4.5); head.castShadow = true; body.add(head);
-  const beak = new THREE.Mesh(new THREE.BoxGeometry(1.0, .55, 2.2), dark);
-  beak.position.set(0, .85, 6.2); body.add(beak);
+  /* Детализированный корпус — GLB; ноги и красный глаз остаются анимируемыми. */
+  body.add(spawnAsset('city17_strider_body', {}, (fb)=>{
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(3.6, 2.6, 7.2), metal);
+    hull.castShadow = true; fb.add(hull);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.8, 3.2), dark);
+    head.position.set(0, .9, 4.5); head.castShadow = true; fb.add(head);
+    const beak = new THREE.Mesh(new THREE.BoxGeometry(1.0, .55, 2.2), dark);
+    beak.position.set(0, .85, 6.2); fb.add(beak);
+  }));
   const eye = new THREE.Mesh(new THREE.SphereGeometry(.28, 8, 6), eyeMat);
   eye.position.set(0, 1.15, 6.6); body.add(eye);
   const legs = [];

@@ -22,6 +22,7 @@ import expansion_c as EC
 import expansion_d as ED
 import expansion_e as EE
 import expansion_f as EF
+import expansion_g as EG
 
 ASSETS = {
     'tree_pine': N.tree_pine,
@@ -86,6 +87,10 @@ ASSETS = {
     'foundry_tank': EF.foundry_tank,
     'skyport_terminal': EF.skyport_terminal,
     'skyport_hangar': EF.skyport_hangar,
+    'drone_rival_mini': EG.drone_rival_mini,
+    'drone_rival_base': EG.drone_rival_base,
+    'drone_rival_racing': EG.drone_rival_racing,
+    'drone_rival_hexa': EG.drone_rival_hexa,
 }
 
 

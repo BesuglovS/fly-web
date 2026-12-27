@@ -126,6 +126,12 @@
       "house_fachwerk_a",
       "house_fachwerk_b",
       "house_stone"
+    ],
+    "rivals": [
+      "drone_rival_mini",
+      "drone_rival_base",
+      "drone_rival_racing",
+      "drone_rival_hexa"
     ]
   },
   "assets": {
@@ -387,6 +393,18 @@
     },
     "skyport_hangar": {
       "file": "models/skyport_hangar.glb"
+    },
+    "drone_rival_mini": {
+      "file": "models/drone_rival_mini.glb"
+    },
+    "drone_rival_base": {
+      "file": "models/drone_rival_base.glb"
+    },
+    "drone_rival_racing": {
+      "file": "models/drone_rival_racing.glb"
+    },
+    "drone_rival_hexa": {
+      "file": "models/drone_rival_hexa.glb"
     }
   }
 }

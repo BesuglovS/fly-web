@@ -25,7 +25,7 @@ import {
   pilotEventKey, pilotRankForXp, pilotDayKey, PILOT_RANKS, PILOT_LOCATIONS,
 } from './achievements.js';
 import {
-  preloadPack, spawnAsset, spawnInstancedAsset, releaseAssetRoot, assetStats,
+  preloadPack, spawnAsset, spawnInstancedAsset, releaseAssetRoot, assetStats, getAssetTemplate,
 } from './asset-library.js';
 import {
   createStudioState, studioReset, studioSetEnabled, studioManualView,
@@ -39,6 +39,7 @@ import {
 /* Виртуальный «сборник» возможностей трансляции: ?broadcast=1 включает
    раскладку «эфир» и скрывает курсор для захвата окна OBS. */
 const BROADCAST_MODE = new URLSearchParams(location.search).has('broadcast');
+preloadPack('rivals');
 if(BROADCAST_MODE) document.body.classList.add('broadcast-mode');
 
 /* Режим 3D-повтора заезда: ?replay=<id> на локальном релее. */
@@ -1014,6 +1015,15 @@ function makeDroneMesh(m, lod){
 /* Упрощённая модель для бортов соперников: узнаваемый силуэт без мелкой
    детализации. В сетевой игре одновременно может быть до 8 аппаратов. */
 function makeDroneMeshLow(m){
+  const rivalKey = ({ mini2:'drone_rival_mini', base:'drone_rival_base', racing:'drone_rival_racing', hexa:'drone_rival_hexa' })[m.id] || '';
+  if(rivalKey && getAssetTemplate(rivalKey)){
+    const wrap = new THREE.Group();
+    wrap.rotation.order = 'YXZ';
+    const root = spawnAsset(rivalKey, {});
+    root.scale.setScalar(m.scale || 1);
+    wrap.add(root);
+    return { group:wrap, props:[] };
+  }
   const g = new THREE.Group();
   g.rotation.order = 'YXZ';
   const s = m.scale;

@@ -39,6 +39,7 @@
 | `arches` | `start_arch_loop`, `start_arch_sport_city17`, `start_arch_sport_ravenholm` |
 | `compact` | `compact_airport_hub`, `compact_night_tower`, `compact_night_office`, `compact_industrial_hall`, `compact_city_gable_a/b` |
 | `houses` | `house_fachwerk_a/b` (Равенхольм), `house_stone` (Сити-17 и Равенхольм) |
+| `rivals` | `drone_rival_mini/base/racing/hexa` — упрощённые дроны соперников и сетевых бортов |
 
 ## Правила сопровождения
 
@@ -48,7 +49,8 @@
   `expansion_c.py` (Сити-17/Равенхольм), `expansion_d.py` (рама ворот,
   стартовые арки, компактная застройка), `expansion_e.py` (фахверковые и
   каменные дома, модуль трибуны, скальные шпили), `expansion_f.py` (канатная
-  дорога, колонна метро, ёмкость завода, терминал и ангар аэропорта).
+  дорога, колонна метро, ёмкость завода, терминал и ангар аэропорта),
+  `expansion_g.py` (дроны соперников 4 моделей).
 - Пересборка: `blender --factory-startup --background --python blender/src/pilot_assets.py`.
 - После изменения GLB пересобрать `public/fly-relay.zip` и прогнать
   `node tools/check-assets.mjs`, `node tools/test-browser-assets.mjs`.

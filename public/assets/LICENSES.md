@@ -39,6 +39,7 @@
 | `arches` | `start_arch_loop`, `start_arch_sport_city17`, `start_arch_sport_ravenholm` |
 | `compact` | `compact_airport_hub`, `compact_night_tower`, `compact_night_office`, `compact_industrial_hall`, `compact_city_gable_a/b` |
 | `houses` | `house_fachwerk_a/b` (Равенхольм), `house_stone` (Сити-17 и Равенхольм) |
+| `drone_skins` | `drone_skin_mini/base/racing/hexa` — навесные обвесы дрона игрока (перекрашиваются под выбранную модель) |
 | `traffic` | `parked_car/van/boxtruck` — движущийся трафик `car`/`van`/`boxTruck` (анимация колёс остаётся у процедурного фолбэка и остальных типов) |
 | `rivals` | `drone_rival_mini/base/racing/hexa` — упрощённые дроны соперников и сетевых бортов |
 
@@ -53,7 +54,8 @@
   дорога, колонна метро, ёмкость завода, терминал и ангар аэропорта),
   `expansion_g.py` (дроны соперников 4 моделей), `expansion_h.py` (баржа
   канала Сити-17, корпус шагохода `city17_strider_body`), `expansion_i.py`
-  (припаркованные легковая, фургон и фургон-будка Сити-17).
+  (припаркованные легковая, фургон и фургон-будка Сити-17), `expansion_j.py`
+  (навесные обвесы дрона игрока).
 - Пересборка: `blender --factory-startup --background --python blender/src/pilot_assets.py`.
 - После изменения GLB пересобрать `public/fly-relay.zip` и прогнать
   `node tools/check-assets.mjs`, `node tools/test-browser-assets.mjs`.

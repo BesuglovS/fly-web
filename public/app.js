@@ -41,6 +41,7 @@ import {
 const BROADCAST_MODE = new URLSearchParams(location.search).has('broadcast');
 preloadPack('rivals');
 preloadPack('traffic');
+preloadPack('drone_skins');
 if(BROADCAST_MODE) document.body.classList.add('broadcast-mode');
 
 /* Режим 3D-повтора заезда: ?replay=<id> на локальном релее. */
@@ -939,6 +940,22 @@ function droneHexaBody(g, s, mats, detail){
 
 let propBlurMaterial = null;
 let propellers = [];
+/* Навесной GLB-обвес дрона игрока: материалы с именами shell/shellTop/shellDark/
+   accent/carbonPlain перекрашиваются под текущую модель; моторы, винты,
+   батарея, LED и кастомизация остаются процедурными. */
+function addDroneSkin(g, m, s, mats){
+  const key = ({ mini2:'drone_skin_mini', base:'drone_skin_base', racing:'drone_skin_racing', hexa:'drone_skin_hexa' })[m.id];
+  if(!key || !getAssetTemplate(key)) return;
+  const skin = spawnAsset(key, {
+    scale: s,
+    onAsset: (clone)=>{
+      clone.traverse(o => {
+        if(o.isMesh && o.material && mats[o.material.name]) o.material = mats[o.material.name];
+      });
+    },
+  }, null);
+  g.add(skin);
+}
 function makeDroneMesh(m, lod){
   const detail = lod !== 'low';
   const g = new THREE.Group();
@@ -961,6 +978,7 @@ function makeDroneMesh(m, lod){
   else if(isBase) droneBaseBody(g, s, mats, detail);
   else if(isRacing) droneRacingBody(g, s, mats, detail);
   else droneHexaBody(g, s, mats, detail);
+  if(detail) addDroneSkin(g, m, s, mats);
 
   const conf = [];
   for(let i = 0; i < cnt; i++){
@@ -1060,6 +1078,14 @@ function rebuildDroneModel(){
   propellers = built.props;
   propBlurMaterial = built.blurMaterial || null;
   scene.add(drone);
+  /* Если GLB-обвес ещё не загрузился к моменту сборки, пересобираем дрон после
+     его загрузки (один раз: после пересборки в группе появляется asset:drone_skin_*). */
+  const skinKey = ({ mini2:'drone_skin_mini', base:'drone_skin_base', racing:'drone_skin_racing', hexa:'drone_skin_hexa' })[model().id];
+  if(skinKey && !getAssetTemplate(skinKey) && !drone.children.some(c => c.name === 'asset:' + skinKey)){
+    preloadPack('drone_skins').then(()=>{
+      if(getAssetTemplate(skinKey) && !drone.children.some(c => c.name === 'asset:' + skinKey)) rebuildDroneModel();
+    });
+  }
 }
 
 updatePerf();

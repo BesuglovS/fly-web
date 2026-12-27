@@ -145,6 +145,12 @@
       "parked_car",
       "parked_van",
       "parked_boxtruck"
+    ],
+    "drone_skins": [
+      "drone_skin_mini",
+      "drone_skin_base",
+      "drone_skin_racing",
+      "drone_skin_hexa"
     ]
   },
   "assets": {
@@ -433,6 +439,18 @@
     },
     "parked_boxtruck": {
       "file": "models/parked_boxtruck.glb"
+    },
+    "drone_skin_mini": {
+      "file": "models/drone_skin_mini.glb"
+    },
+    "drone_skin_base": {
+      "file": "models/drone_skin_base.glb"
+    },
+    "drone_skin_racing": {
+      "file": "models/drone_skin_racing.glb"
+    },
+    "drone_skin_hexa": {
+      "file": "models/drone_skin_hexa.glb"
     }
   }
 }

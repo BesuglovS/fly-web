@@ -28,6 +28,7 @@
 - `src/expansion_h.py` — баржа канала Сити-17 `city17_barge` и корпус шагохода
   `city17_strider_body` (ноги и глаз анимируются в приложении);
 - `src/expansion_i.py` — припаркованные машины Сити-17 (`parked_car/van/boxtruck`);
+- `src/expansion_j.py` — навесные обвесы дрона игрока `drone_skin_*`;
 - `src/pilot_assets.py` — точка входа и карта имён.
 
 ## Пересборка

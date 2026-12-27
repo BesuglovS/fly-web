@@ -10,7 +10,8 @@
     "stadium": [
       "stadium_gantry",
       "stadium_floodlight",
-      "stadium_scoreboard"
+      "stadium_scoreboard",
+      "stadium_stand_module"
     ],
     "forest": [
       "tree_pine",
@@ -43,7 +44,10 @@
     ],
     "quarry": [
       "quarry_truck",
-      "quarry_excavator"
+      "quarry_excavator",
+      "rock_spire_a",
+      "rock_spire_b",
+      "rock_spire_c"
     ],
     "port": [
       "port_container_a",
@@ -110,6 +114,11 @@
       "compact_night_tower",
       "compact_industrial_hall",
       "compact_night_office"
+    ],
+    "houses": [
+      "house_fachwerk_a",
+      "house_fachwerk_b",
+      "house_stone"
     ]
   },
   "assets": {
@@ -329,6 +338,27 @@
     },
     "compact_night_office": {
       "file": "models/compact_night_office.glb"
+    },
+    "house_fachwerk_a": {
+      "file": "models/house_fachwerk_a.glb"
+    },
+    "house_fachwerk_b": {
+      "file": "models/house_fachwerk_b.glb"
+    },
+    "house_stone": {
+      "file": "models/house_stone.glb"
+    },
+    "stadium_stand_module": {
+      "file": "models/stadium_stand_module.glb"
+    },
+    "rock_spire_a": {
+      "file": "models/rock_spire_a.glb"
+    },
+    "rock_spire_b": {
+      "file": "models/rock_spire_b.glb"
+    },
+    "rock_spire_c": {
+      "file": "models/rock_spire_c.glb"
     }
   }
 }

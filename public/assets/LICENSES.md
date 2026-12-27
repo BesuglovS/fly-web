@@ -22,11 +22,11 @@
 | Пак | Модели |
 |---|---|
 | `shared` | `bench`, `barrier`, `crate`, `barrel` |
-| `stadium` | `stadium_gantry`, `stadium_floodlight`, `stadium_scoreboard` |
+| `stadium` | `stadium_gantry`, `stadium_floodlight`, `stadium_scoreboard`, `stadium_stand_module` |
 | `forest` | `tree_pine`, `tree_birch`, `rock_boulder`, `log`, `stump` |
 | `city` | `city_building_a`…`city_building_f`, `street_lamp`, `kiosk`, `tree_birch` |
 | `village` | `izba_a`, `izba_b`, `village_church`, `village_well`, `village_cart`, `village_haystack`, `village_fence`, `tree_pine`, `tree_birch` |
-| `quarry` | `quarry_truck`, `quarry_excavator` |
+| `quarry` | `quarry_truck`, `quarry_excavator`, `rock_spire_a/b/c` |
 | `port` | `port_container_a/b/c`, `port_crane`, `port_ship`, `port_warehouse` |
 | `alpine` | `alpine_chalet`, `alpine_snow_pine` |
 | `metro` | `metro_train_car` |
@@ -38,6 +38,7 @@
 | `gates` | `race_gate` — единая рама ворот (масштаб по радиусу ворот) |
 | `arches` | `start_arch_loop`, `start_arch_sport_city17`, `start_arch_sport_ravenholm` |
 | `compact` | `compact_airport_hub`, `compact_night_tower`, `compact_night_office`, `compact_industrial_hall`, `compact_city_gable_a/b` |
+| `houses` | `house_fachwerk_a/b` (Равенхольм), `house_stone` (Сити-17 и Равенхольм) |
 
 ## Правила сопровождения
 
@@ -45,7 +46,8 @@
   `nature_props.py`, `city.py`, `village.py`, `stadium.py`, `expansion_a.py`
   (карьер/порт/завод), `expansion_b.py` (перевал/метро/аэропорт),
   `expansion_c.py` (Сити-17/Равенхольм), `expansion_d.py` (рама ворот,
-  стартовые арки, компактная застройка).
+  стартовые арки, компактная застройка), `expansion_e.py` (фахверковые и
+  каменные дома, модуль трибуны, скальные шпили).
 - Пересборка: `blender --factory-startup --background --python blender/src/pilot_assets.py`.
 - После изменения GLB пересобрать `public/fly-relay.zip` и прогнать
   `node tools/check-assets.mjs`, `node tools/test-browser-assets.mjs`.

@@ -14,7 +14,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS = join(ROOT, 'public', 'assets');
 const MODELS = join(ASSETS, 'models');
 const problems = [];
-const MAX_TOTAL = 16 * 1024 * 1024;
+const MAX_TOTAL = 18 * 1024 * 1024;
 const MAX_FILE = 1400 * 1024;
 const MAX_TRIS = 22000;
 

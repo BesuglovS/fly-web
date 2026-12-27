@@ -12001,6 +12001,7 @@ function pilotAssetPackForLevel(lv){
     if(lv.terrain !== 'forest') packs.push('arches');
   }
   if(['skyport', 'foundry', 'city17'].includes(lv.terrain)) packs.push('compact');
+  if(['city17', 'ravenholm'].includes(lv.terrain)) packs.push('houses');
   if(lv.free) packs.push('free');
   return Array.from(new Set(packs));
 }
@@ -13485,14 +13486,19 @@ function makeWaterTexture(){
 }
 
 /* ---------- КАРЬЕР ---------- */
+const QUARRY_ROCK_KEYS = ['rock_spire_a', 'rock_spire_b', 'rock_spire_c'];
+const QUARRY_ROCK_H = 7.2;
 function buildQuarryRocks(pts){
   const count = 230;
-  const geo = new THREE.ConeGeometry(1, 1, 7);
-  const mat = new THREE.MeshStandardMaterial({ color:0x7d6c52, roughness:1 });
-  const inst = new THREE.InstancedMesh(geo, mat, count);
-  inst.castShadow = true; inst.receiveShadow = true;
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+  const buckets = QUARRY_ROCK_KEYS.map(() => []);
   let n = 0, guard = 0;
+  const put = (x, y, z, rx, rz, h)=>{
+    const yaw = rnd()*Math.PI*2;
+    const vi = n % 3;
+    buckets[vi].push({ x, y, z, sx: rx * 0.9, sy: h / QUARRY_ROCK_H, sz: rz * 0.9, yaw });
+    addSolid(x, y + h/2, z, rx*1.7, h, rz*1.7);
+    n++;
+  };
   /* внешняя скальная стена вдоль трассы */
   for(let i = 0; i < 46 && n < count; i++){
     const t = (i + 0.5)/46;
@@ -13503,13 +13509,7 @@ function buildQuarryRocks(pts){
     if(Math.hypot(x, z) > LOOP_PATH_R - 6) continue;
     const rx = 6 + rnd()*6, rz = 6 + rnd()*6, h = 15 + rnd()*18;
     if(distToRoad(pts, x, z) < Math.max(rx, rz) + 6) continue;
-    const y = quarryTerrain(x, z);
-    q.setFromAxisAngle(Y_AXIS, rnd()*Math.PI*2);
-    sc.set(rx, h, rz);
-    tr.set(x, y + h/2, z);
-    m.compose(tr, q, sc); inst.setMatrixAt(n, m);
-    addSolid(x, y + h/2, z, rx*1.7, h, rz*1.7);
-    n++;
+    put(x, quarryTerrain(x, z), z, rx, rz, h);
   }
   while(n < count && guard < count*12){
     guard++;
@@ -13522,16 +13522,25 @@ function buildQuarryRocks(pts){
     const h  = big ? (12 + rnd()*22) : (3 + rnd()*8);
     if(distToRoad(pts, x, z) < Math.max(rx, rz) + 6) continue;
     if(Math.hypot(x, z) > LOOP_PATH_R - 8) continue;
-    const y = quarryTerrain(x, z);
-    q.setFromAxisAngle(Y_AXIS, rnd()*Math.PI*2);
-    sc.set(rx, h, rz);
-    tr.set(x, y + h/2, z);
-    m.compose(tr, q, sc); inst.setMatrixAt(n, m);
-    addSolid(x, y + h/2, z, rx*1.7, h, rz*1.7);
-    n++;
+    put(x, quarryTerrain(x, z), z, rx, rz, h);
   }
-  inst.count = n; inst.instanceMatrix.needsUpdate = true;
-  levelRoot.add(inst);
+  buckets.forEach((items, vi) => {
+    if(!items.length) return;
+    addLevelInstancedAsset(QUARRY_ROCK_KEYS[vi], items, (g)=>{
+      const inst = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 7),
+        new THREE.MeshStandardMaterial({ color:0x7d6c52, roughness:1 }), items.length);
+      inst.castShadow = true; inst.receiveShadow = true;
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), tr = new THREE.Vector3();
+      items.forEach((it, i)=>{
+        const h = it.sy * QUARRY_ROCK_H;
+        q.setFromAxisAngle(Y_AXIS, it.yaw);
+        sc.set(it.sx / 0.9, h, it.sz / 0.9);
+        tr.set(it.x, it.y + h/2, it.z);
+        m.compose(tr, q, sc); inst.setMatrixAt(i, m);
+      });
+      inst.instanceMatrix.needsUpdate = true; g.add(inst);
+    });
+  });
 }
 
 function buildQuarryProps(pts){
@@ -16290,18 +16299,24 @@ function addFireBarrel(x, z, opts, dyn){
 }
 
 /* Деревянные дома Равенхольма: двускатные крыши, тёплые окна, трубы. */
+const RAVENHOLM_HOUSE_VARIANTS = [
+  { key:'house_fachwerk_a', w:8.0, h:8.95, d:8.0 },
+  { key:'house_fachwerk_b', w:9.0, h:9.25, d:8.0 },
+];
+function ravenholmHouseFallback(g, items, V){
+  const wallMat = new THREE.MeshStandardMaterial({ color:0x8a7a66, roughness:.96 });
+  const roofMat = new THREE.MeshStandardMaterial({ color:0x4a4038, roughness:1 });
+  for(const it of items){
+    const w = V.w * it.sx, d = V.d * it.sz, h = V.h * it.sy;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.68, d), wallMat);
+    body.position.set(it.x, h * 0.34, it.z); body.rotation.y = it.yaw; body.castShadow = true; g.add(body);
+    const roof = new THREE.Mesh(makeGableRoofGeo(w * 1.1, d * 1.1, h * 0.32), roofMat);
+    roof.position.set(it.x, h * 0.68, it.z); roof.rotation.y = it.yaw; roof.castShadow = true; g.add(roof);
+  }
+}
 function addRavenholmHouses(pathFn, pts, opts){
   opts = opts || {};
-  const wallMats = [0xb8a98f, 0x9a8a76, 0xc4b49a, 0x8a7a66, 0xa89a82]
-    .map(c => new THREE.MeshStandardMaterial({ color:c, roughness:.96 }));
-  const timberMat = new THREE.MeshStandardMaterial({ color:0x3a2a1e, roughness:1 });
-  const plinthMat = new THREE.MeshStandardMaterial({ color:0x6a675e, roughness:.98 });
-  const roofMats = [0x4a4038, 0x59483d, 0x3d3a34, 0x5a4a3e]
-    .map(c => new THREE.MeshStandardMaterial({ color:c, roughness:1 }));
-  const brickMat = new THREE.MeshStandardMaterial({ color:0x6a5646, roughness:1 });
-  const doorMat = new THREE.MeshStandardMaterial({ color:0x2f2620, roughness:.95 });
-  const windowMat = opts.windowMat || new THREE.MeshBasicMaterial({ color:0xffb45a });
-  const darkWindow = new THREE.MeshBasicMaterial({ color:0x17110c });
+  const buckets = RAVENHOLM_HOUSE_VARIANTS.map(() => []);
   const placed = [];
   const chimneys = [];
   const count = opts.count || 44;
@@ -16321,50 +16336,29 @@ function addRavenholmHouses(pathFn, pts, opts){
     if(placed.some(o => Math.hypot(x - o.x, z - o.z) < o.r + Math.hypot(w, d) * .5 + 2)) continue;
     const roofH = 2.0 + rnd() * 1.6;
     const yaw = Math.atan2(-nx, -nz) + (rnd() - .5) * .16;
-    const grp = new THREE.Group();
-    grp.position.set(x, 0, z);
-    grp.rotation.y = yaw;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMats[(rnd() * wallMats.length) | 0]);
-    body.position.y = h / 2; body.castShadow = true; body.receiveShadow = true; grp.add(body);
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + .16, .55, d + .16), plinthMat);
-    plinth.position.y = .28; grp.add(plinth);
-    /* Фахверковые стойки и ригели — европейский облик деревни. */
-    if(rnd() < .72){
-      for(const bx of [-w * .33, w * .33]){
-        const b = new THREE.Mesh(new THREE.BoxGeometry(.16, h * .9, .1), timberMat);
-        b.position.set(bx, h * .49, d / 2 + .045); grp.add(b);
-      }
-      for(const by of [h * .30, h * .68]){
-        const b = new THREE.Mesh(new THREE.BoxGeometry(w * .9, .16, .1), timberMat);
-        b.position.set(0, by, d / 2 + .045); grp.add(b);
-      }
-      const diag = new THREE.Mesh(new THREE.BoxGeometry(.14, h * .48, .1), timberMat);
-      diag.position.set(0, h * .5, d / 2 + .05); diag.rotation.z = .55; grp.add(diag);
-    }
-    const roof = new THREE.Mesh(makeGableRoofGeo(w * 1.16, d * 1.14, roofH), roofMats[(rnd() * roofMats.length) | 0]);
-    roof.position.y = h; roof.castShadow = true; grp.add(roof);
-    if(rnd() < .8){
-      const lx = w * .25, lz = -d * .2;
-      const chim = new THREE.Mesh(new THREE.BoxGeometry(.6, 2.0, .6), brickMat);
-      chim.position.set(lx, h + roofH * .72, lz);
-      chim.castShadow = true; grp.add(chim);
+    const vi = i % 2;
+    const V = RAVENHOLM_HOUSE_VARIANTS[vi];
+    const sy = Math.max(0.72, Math.min(1.18, (h + roofH) / V.h));
+    const totalH = V.h * sy;
+    const sx = w / V.w, sz = d / V.d;
+    buckets[vi].push({ x, y:0, z, sx, sy, sz, yaw });
+    addSolid(x, totalH / 2, z, w, totalH, d, yaw);
+    placed.push({ x, z, r:Math.hypot(w, d) * .5 + 3 });
+    if(rnd() < 0.8){
+      const lx = V.w * 0.24 * sx, lz = -V.d * 0.2 * sz;
       const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
       chimneys.push({
         x: x + lx * cyaw + lz * syaw,
-        y: h + roofH * .72 + 1.0,
+        y: totalH * 0.88,
         z: z - lx * syaw + lz * cyaw,
       });
     }
-    for(const wx of [-w * .23, w * .23]){
-      const win = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.35), rnd() < .72 ? windowMat : darkWindow);
-      win.position.set(wx, h * .56, d / 2 + .03); grp.add(win);
-    }
-    const door = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.9), doorMat);
-    door.position.set(0, .95, d / 2 + .025); grp.add(door);
-    levelRoot.add(grp);
-    addSolid(x, (h + roofH) / 2, z, w, h + roofH, d, yaw);
-    placed.push({ x, z, r:Math.hypot(w, d) * .5 + 3 });
   }
+  buckets.forEach((items, vi) => {
+    if(!items.length) return;
+    const V = RAVENHOLM_HOUSE_VARIANTS[vi];
+    addLevelInstancedAsset(V.key, items, (g)=>ravenholmHouseFallback(g, items, V));
+  });
   return chimneys;
 }
 
@@ -16855,54 +16849,40 @@ function addSportSupports(sport, tList, theme){
 }
 
 /* --- европейская застройка вдоль канала --- */
+const EUROPEAN_ROW_VARIANTS = [
+  { key:'house_stone', w:8.0, h:15.25, d:9.0 },
+  { key:'house_fachwerk_b', w:9.0, h:9.25, d:8.0 },
+];
 function addEuropeanRow(cx, cz, dx, dz, count, spacing, yaw, opts){
   opts = opts || {};
-  const facade = opts.facade || makeCityFacadeTexture();
-  const tints = (opts.tints || [0xc9b79a, 0xb8a98f, 0xa89a82, 0xd0c0a8, 0x9a8a76])
-    .map(c => new THREE.MeshStandardMaterial({ map:facade, color:c, roughness:.9 }));
+  const buckets = EUROPEAN_ROW_VARIANTS.map(() => []);
   const roofMat = new THREE.MeshStandardMaterial({ color:opts.roof || 0x4a3a32, roughness:1 });
-  const shopMat = new THREE.MeshBasicMaterial({ color:opts.shop || 0xffc26a });
-  const awningMat = new THREE.MeshStandardMaterial({ color:opts.awning || 0x7a2f2a, roughness:.9 });
-  const beamMat = new THREE.MeshStandardMaterial({ color:0x3a2a1e, roughness:1 });
-  const doorMat = new THREE.MeshStandardMaterial({ color:0x2a211b, roughness:.95 });
   for(let i = 0; i < count; i++){
     const off = (i - (count - 1) / 2) * spacing;
     const x = cx + dx * off, z = cz + dz * off;
     const w = Math.max(5, spacing - 1.4), d = (opts.depth || 10) + rnd() * 3;
     const h = (opts.hMin || 12) + rnd() * ((opts.hMax || 22) - (opts.hMin || 12));
-    const roofH = 2.6 + rnd() * 2.2;
-    const grp = new THREE.Group();
-    grp.position.set(x, 0, z); grp.rotation.y = yaw;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), tints[(rnd() * tints.length) | 0]);
-    body.position.y = h / 2; body.castShadow = true; body.receiveShadow = true; grp.add(body);
-    const roof = new THREE.Mesh(makeGableRoofGeo(w * 1.12, d * 1.1, roofH), roofMat);
-    roof.position.y = h; roof.castShadow = true; grp.add(roof);
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + .15, .55, d + .15),
-      new THREE.MeshStandardMaterial({ color:0x6a675e, roughness:.98 }));
-    plinth.position.y = .28; grp.add(plinth);
-    const shop = new THREE.Mesh(new THREE.PlaneGeometry(w * .78, 2.2), shopMat);
-    shop.position.set(0, 1.55, d / 2 + .03); grp.add(shop);
-    const awning = new THREE.Mesh(new THREE.BoxGeometry(w * .84, .12, 1.2), awningMat);
-    awning.position.set(0, 2.95, d / 2 + .62); grp.add(awning);
-    const door = new THREE.Mesh(new THREE.PlaneGeometry(.95, 1.9), doorMat);
-    door.position.set(w * .32, .95, d / 2 + .035); grp.add(door);
-    if(rnd() < .7){
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(w * .52, .16, 1.15),
-        new THREE.MeshStandardMaterial({ color:0x8a8374, roughness:.95 }));
-      slab.position.set(0, h * .56, d / 2 + .56); grp.add(slab);
-      for(const bx of [-w * .2, 0, w * .2]){
-        const bar = new THREE.Mesh(new THREE.BoxGeometry(.08, .95, .08), beamMat);
-        bar.position.set(bx, h * .56 + .5, d / 2 + 1.08); grp.add(bar);
-      }
-    }
-    if(rnd() < .65){
-      const chim = new THREE.Mesh(new THREE.BoxGeometry(.55, 1.8, .55),
-        new THREE.MeshStandardMaterial({ color:0x7a5a4a, roughness:1 }));
-      chim.position.set(w * .24, h + roofH * .72, -d * .18); grp.add(chim);
-    }
-    levelRoot.add(grp);
-    addSolid(x, (h + roofH) / 2, z, w, h + roofH, d, yaw);
+    const vi = h < 14 ? 1 : 0;
+    const V = EUROPEAN_ROW_VARIANTS[vi];
+    const sy = Math.max(0.82, Math.min(1.35, h / V.h));
+    const totalH = V.h * sy;
+    buckets[vi].push({ x, y:0, z, sx:w / V.w, sy, sz:d / V.d, yaw });
+    addSolid(x, totalH / 2, z, w, totalH, d, yaw);
   }
+  buckets.forEach((items, vi) => {
+    if(!items.length) return;
+    const V = EUROPEAN_ROW_VARIANTS[vi];
+    addLevelInstancedAsset(V.key, items, (g)=>{
+      const wallMat = new THREE.MeshStandardMaterial({ color:0x8a7d6c, roughness:.9 });
+      for(const it of items){
+        const w = V.w * it.sx, d = V.d * it.sz, h = V.h * it.sy;
+        const body = new THREE.Mesh(new THREE.BoxGeometry(w, h * .8, d), wallMat);
+        body.position.set(it.x, h * .4, it.z); body.rotation.y = it.yaw; body.castShadow = true; g.add(body);
+        const roof = new THREE.Mesh(makeGableRoofGeo(w * 1.1, d * 1.1, h * .2), roofMat);
+        roof.position.set(it.x, h * .8, it.z); roof.rotation.y = it.yaw; roof.castShadow = true; g.add(roof);
+      }
+    });
+  });
 }
 
 /* --- канал Water Hazard: вода, бетонные стенки, мосты и баржа --- */
@@ -19684,24 +19664,36 @@ function buildStadium(lv){
   const crowd = [];
   const crowdColors = [0xd94a4a, 0x3b9dff, 0x39d353, 0xf2c94c, 0xf4f7fb, 0x9b59b6, 0xf2994a, 0x2c3e50];
   function addStand(len, px, pz, rotY){
-    const grp = new THREE.Group();
-    for(let i = 0; i < T; i++){
-      const step = new THREE.Mesh(stepGeo, concMat);
-      step.scale.x = len;
-      step.position.set(0, baseY + i*rise + rise/2, i*dep + dep/2);
-      step.castShadow = true; step.receiveShadow = true; grp.add(step);
-      const seat = new THREE.Mesh(seatGeo, i % 2 ? seatA : seatB);
-      seat.scale.x = len;
-      seat.position.set(0, baseY + (i+1)*rise + 0.06, i*dep + dep/2);
-      grp.add(seat);
+    const nMod = Math.max(1, Math.ceil(len / 12));
+    const segLen = len / nMod;
+    const items = [];
+    for(let k = 0; k < nMod; k++){
+      const lx = -len/2 + (k + 0.5) * segLen;
+      items.push({
+        x: px + Math.cos(rotY) * lx, y:0, z: pz - Math.sin(rotY) * lx,
+        sx: segLen / 12, sy:1, sz:1, yaw: rotY,
+      });
     }
-    const backH = T*rise + 1.4;
-    const back = new THREE.Mesh(backGeo, wallMat);
-    back.scale.set(len, backH, 1);
-    back.position.set(0, baseY + backH/2, T*dep + 0.25);
-    back.castShadow = true; grp.add(back);
-    grp.position.set(px, 0, pz); grp.rotation.y = rotY;
-    levelRoot.add(grp);
+    addLevelInstancedAsset('stadium_stand_module', items, (fb)=>{
+      const grp = new THREE.Group();
+      for(let i = 0; i < T; i++){
+        const step = new THREE.Mesh(stepGeo, concMat);
+        step.scale.x = len;
+        step.position.set(0, baseY + i*rise + rise/2, i*dep + dep/2);
+        step.castShadow = true; step.receiveShadow = true; grp.add(step);
+        const seat = new THREE.Mesh(seatGeo, i % 2 ? seatA : seatB);
+        seat.scale.x = len;
+        seat.position.set(0, baseY + (i+1)*rise + 0.06, i*dep + dep/2);
+        grp.add(seat);
+      }
+      const backH = T*rise + 1.4;
+      const back = new THREE.Mesh(backGeo, wallMat);
+      back.scale.set(len, backH, 1);
+      back.position.set(0, baseY + backH/2, T*dep + 0.25);
+      back.castShadow = true; grp.add(back);
+      grp.position.set(px, 0, pz); grp.rotation.y = rotY;
+      fb.add(grp);
+    });
     const totalD = T*dep + 0.5, totalH = baseY + T*rise + 0.3;
     const c = Math.abs(Math.cos(rotY)), s = Math.abs(Math.sin(rotY));
     stadiumSolid(px + Math.sin(rotY)*totalD/2, totalH/2, pz + Math.cos(rotY)*totalD/2,

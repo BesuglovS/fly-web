@@ -5180,7 +5180,6 @@ function netClearRaceTimers(){
   netRace.retryTimers = [];
 }
 const countdownEl = document.getElementById('countdown');
-const raceBoardEl = document.getElementById('raceBoard');
 /* Одиночная гонка на время (level.timeLimit): предстартовый отсчёт
    3-2-1-СТАРТ! до запуска физики и таймера. Сетевой отсчёт живёт отдельно
    в netRace и renderCountdown, но использует тот же #countdown. */
@@ -5234,7 +5233,6 @@ function netRaceStop(){
   netRace.startedAt = 0;
   netRace.spectatorResultShown = false;
   netRace.reportedKey = '';
-  if(raceBoardEl) raceBoardEl.classList.remove('show');
   if(countdownEl) countdownEl.classList.remove('show', 'wait', 'pick');
 }
 /* Возврат в уже идущую сетевую попытку: не начинаем новый нулевой отсчёт,
@@ -5294,7 +5292,6 @@ function netRaceResume(info){
     netRace.countdownEndsAt = 0;
     netRace.startedAt = performance.now() - elapsed * 1000;
     if(levelState) levelState.wallElapsed = elapsed;
-    if(raceBoardEl) raceBoardEl.classList.add('show');
     if(countdownEl) countdownEl.classList.remove('show', 'wait', 'pick');
   } else {
     netRace.phase = 'countdown';
@@ -5463,7 +5460,6 @@ function netRaceHandle(fromId, m){
       }
       netRace.results.set(fromKey, next);
       netRace.rev = (netRace.rev || 0) + 1;
-      updateRaceBoard();
     }
     return;
   }
@@ -5527,7 +5523,6 @@ function netRaceHandle(fromId, m){
       gt: Array.isArray(m.gt) ? m.gt.slice(0, 1000) : null,
     });
     netRace.rev = (netRace.rev || 0) + 1;
-    updateRaceBoard();
     if(netRace.phase === 'done') renderRaceResult();
     netSpectatorMaybeResult();
     if(netIsTournament()) tournamentCheckAllDone();
@@ -5567,7 +5562,6 @@ function netRaceSendState(force){
   }
   netRace.results.set(netRoom.selfId, rec);
   netBroadcast(Object.assign({ t:'race' }, rec));
-  updateRaceBoard();
   netTryReportRace(false);
 }
 /* Общая сортировка: финишировавшие по времени, затем «в гонке»/DNF по прогрессу. */
@@ -5996,16 +5990,6 @@ function netRaceRowHtml(r, i, total, result){
   return '<div class="rr' + meCls + '">' +
     '<span class="nm">' + (i + 1) + '. ' + escapeHtml(r.name) + '</span>' +
     '<span class="tm">' + status + '</span></div>';
-}
-function updateRaceBoard(){
-  if(!raceBoardEl) return;
-  if(!netRace.active || netRace.results.size === 0){ raceBoardEl.classList.remove('show'); return; }
-  const total = netRaceTotal();
-  const rows = netRaceSortRows();
-  const fin = rows.filter(r => r.done).length;
-  raceBoardEl.innerHTML = '<div class="ttl">ГОНКА · финиш ' + fin + '/' + rows.length + '</div>' +
-    rows.map((r, i) => netRaceRowHtml(r, i, total, false)).join('');
-  raceBoardEl.classList.add('show');
 }
 function renderCameraPick(left){
   if(!countdownEl) return;
@@ -6508,7 +6492,6 @@ function removePeer(userId){
   } else {
     netRace.results.delete(userId);
   }
-  if(netRace.active) updateRaceBoard();
   netSpectatorMaybeResult();
   updateNetStatusText();
 }
@@ -10609,7 +10592,6 @@ function compLocalFinish(failed){
   netRace.active = false;
   netRace.phase = 'idle';
   netRace.selfFailed = !!failed;
-  if(raceBoardEl) raceBoardEl.classList.remove('show');
   if(countdownEl) countdownEl.classList.remove('show');
   drone.visible = false;
   shadowBlob.visible = false;
@@ -19520,31 +19502,6 @@ function npcRacePlaceNow(){
   return { place:npcRacePlayerPlace(rows), total:rows.length };
 }
 
-function renderNpcRaceBoard(force){
-  if(!raceBoardEl) return;
-  if(!npcRaceState || npcRaceState.boardHidden || !npcRaceState.pilots || !npcRaceState.pilots.length){
-    if(!netRace.active){ raceBoardEl.classList.remove('show'); if(!npcRaceState || npcRaceState.boardHidden) raceBoardEl.innerHTML = ''; }
-    return;
-  }
-  const now = performance.now();
-  if(!force && now - npcRaceState.boardAt < 180) return;
-  npcRaceState.boardAt = now;
-  const rows = npcRaceSummaryRows();
-  if(!rows.length) return;
-  const place = npcRacePlayerPlace(rows);
-  const html = `<div class="ttl">ГОНКА · место ${place} из ${rows.length}</div>` +
-    rows.map(r=>{
-      const cls = 'rr' + (r.kind === 'player' ? ' me' : '') + (r.finished ? ' done' : '') +
-        (/^[⚠↩]/.test(r.status) ? ' err' : '');
-      return `<div class="${cls}"><span class="nm">${r.place}. ${r.kind === 'player' ? 'Вы' : escapeHtml(r.name)}</span><span class="tm">${escapeHtml(r.status)}</span></div>`;
-    }).join('');
-  if(html !== npcRaceState.boardHtml){
-    npcRaceState.boardHtml = html;
-    raceBoardEl.innerHTML = html;
-  }
-  raceBoardEl.classList.add('show');
-}
-
 function npcRaceResultForPlayer(t){
   if(!npcRaceState || !npcRaceState.pilots || !npcRaceState.pilots.length) return null;
   const totalGates = levelGates ? levelGates.length : 0;
@@ -19618,7 +19575,7 @@ function updateNpcRaceFx(dt){
   }
 }
 
-function renderNpcRace(dt, forceBoard){
+function renderNpcRace(dt){
   if(!npcRaceState) return;
   const spinDt = Math.min(.05, Math.max(0, Number(dt) || 0));
   for(const pair of npcRaceState.pairs){
@@ -19628,16 +19585,13 @@ function renderNpcRace(dt, forceBoard){
     v.mesh.rotation.set(p.pitch, 0, p.roll);
     for(const prop of v.props) prop.rotation.y += prop.userData.dir * (8 + p.speed * .9) * spinDt;
   }
-  const boardDirty = npcRaceState.events.some(e=>e.type === 'gate' || e.type === 'finish');
   drainNpcRaceEvents();
   updateNpcRaceFx(spinDt || dt || 0);
-  renderNpcRaceBoard(!!forceBoard || boardDirty);
 }
 
 /* Собрать гоночных NPC для одиночной гонки (после buildLevelScene). */
 function buildNpcRaceRivals(lv){
   npcRaceState = null;
-  if(raceBoardEl && !netRace.active){ raceBoardEl.classList.remove('show'); raceBoardEl.innerHTML = ''; }
   if(!lv || !lv.race || !Array.isArray(lv.gates) || !lv.gates.length || REPLAY_MODE) return;
   if(netRoom.info || netRoom.active || netRoom.compBlocked || netRace.active || netSpectator) return;
   if(COMP_ADMIN_PAGE || NET_AUTO_COMP) return;
@@ -19684,9 +19638,8 @@ function buildNpcRaceRivals(lv){
     lvId:lv.id, map:cfg.map, count:pairs.length, difficulty:prefs.difficulty,
     route:built.route, closed:built.closed, gateDists:built.gateDists,
     pilots, pairs, group, fx:[], events:[],
-    boardAt:0, boardHtml:'', boardHidden:false,
   };
-  renderNpcRace(0, true);
+  renderNpcRace(0);
 }
 
 /* Шаг гонки NPC (вызывается в фиксированном шаге физики после «СТАРТ!»). */
@@ -19721,8 +19674,6 @@ function npcRaceDebugInfo(){
     routeLength:npcRaceState ? Number(npcRaceState.route.length.toFixed(2)) : 0,
     routePoints:npcRaceState ? npcRaceState.route.points.length : 0,
     routeSafe:true, gateDists:npcRaceState ? npcRaceState.gateDists.map(d=>+Number(d).toFixed(2)) : [],
-    boardShown:!!(raceBoardEl && raceBoardEl.classList.contains('show')),
-    boardText:raceBoardEl ? raceBoardEl.textContent : '',
     place:null, total:0, pilots:[], routeSamplesSafe:true,
   };
   if(!npcRaceState) return info;
@@ -20672,8 +20623,6 @@ function completeLevel(){
   const pilotRes = pilotLocalFinish(lv, stars, t);
   const isLast = currentLevelIndex === LEVELS.length-1;
   const npcRes = lv.race ? npcRaceResultForPlayer(t) : null;
-  if(npcRes && npcRaceState) npcRaceState.boardHidden = true;
-  if(npcRes && raceBoardEl) raceBoardEl.classList.remove('show');
   const title = npcRes
     ? (npcRes.place === 1 ? 'Победа в гонке!' : 'Гонка завершена!')
     : 'Уровень пройден!';
@@ -20696,8 +20645,6 @@ function failLevel(reason){
   levelState.done = true;
   guideArrow.visible = false;
   if(netRace.active){ netRace.selfFailed = true; netRaceSendState(true); if(netIsComp()){ compLocalFinish(true); return; } if(netIsTournament()){ tournamentLocalFinish(true); return; } showRaceResult(); return; }
-  if(npcRaceState) npcRaceState.boardHidden = true;
-  if(raceBoardEl) raceBoardEl.classList.remove('show');
   showOverlay(`
     <div class="card">
       <h2>Не получилось</h2>
@@ -20784,6 +20731,12 @@ function updateLevelBar(force){
   if(lv.race && npcRaceState && npcRaceState.pilots.length && !levelState.done){
     const pl = npcRacePlaceNow();
     if(pl) obj += ` · Место: ${pl.place} / ${pl.total}`;
+  }
+  /* Сетевая гонка: вместо общего табло — только место в строке уровня. */
+  if(netRace.active && !netSelfIsSpectator()){
+    const rows = netRaceSortRows();
+    const idx = rows.findIndex(r => Number(r.id) === Number(netRoom.selfId));
+    if(idx >= 0 && rows.length > 1) obj += ` · Место: ${idx + 1} / ${rows.length}`;
   }
   lvObjEl.textContent  = obj;
   lvObjEl.classList.toggle('ok', !!levelState.aligned);
@@ -20922,7 +20875,7 @@ function animate(){
     }
     /* NPC — в меши раз в кадр; пауза и оверлеи их не двигают. */
     renderNpcRivals(dt);
-    renderNpcRace(dt, false);
+    renderNpcRace(dt);
     /* Камера/наклон — раз в кадр по реальному dt (не по подшагам). */
     updateCamTilt(dt);
     updateCamera(dt);

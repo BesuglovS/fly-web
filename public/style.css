@@ -61,21 +61,7 @@
   #levelbar .warn{color:#ff6b6b;font-weight:700}
   #levelbar .ok{color:#39d353;font-weight:700}
 
-  /* ---------- Сетевая гонка: табло прогресса и отсчёт ---------- */
-  #raceBoard{position:fixed;top:96px;left:50%;transform:translateX(-50%);z-index:6;
-    display:none;min-width:210px;max-width:min(320px,92vw);
-    background:rgba(10,16,24,.66);border:1px solid rgba(255,255,255,.14);
-    border-radius:12px;padding:9px 12px;backdrop-filter:blur(6px);
-    font-size:12px;line-height:1.55;pointer-events:none}
-  #raceBoard.show{display:block}
-  #raceBoard .ttl{font-weight:700;color:#9fd0ff;letter-spacing:.4px;margin-bottom:5px;font-size:11px}
-  #raceBoard .rr{display:flex;justify-content:space-between;gap:12px;font-variant-numeric:tabular-nums}
-  #raceBoard .rr .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #raceBoard .rr .tm{color:#9bb0c6}
-  #raceBoard .rr.me{color:#ffe066;font-weight:700}
-  #raceBoard .rr.me .tm{color:#ffe066}
-  #raceBoard .rr.done .tm{color:#39d353}
-  #raceBoard .rr.err .tm{color:#ffb03a}
+  /* ---------- Сетевая гонка: отсчёт ---------- */
   /* Итог одиночной гонки с NPC в окне финиша. */
   .npc-place{margin:2px 0 6px;font-size:16px;font-weight:800;color:#9fd0ff}
   .npc-place.gold{color:#ffe066}
@@ -88,7 +74,6 @@
   .npc-result .nr.me{color:#ffe066;font-weight:700}
   .npc-result .nr.me b{color:#ffe066}
   @media (max-width:560px){
-    #raceBoard{top:86px;min-width:180px;max-width:86vw;font-size:11px;line-height:1.45;padding:7px 10px}
     .npc-result{max-height:150px;font-size:11px}
   }
   #countdown{position:fixed;inset:0;z-index:20;display:none;align-items:center;justify-content:center;
@@ -403,7 +388,6 @@
   body.spec-mode #hud,
   body.spec-mode #levelbar,
   body.spec-mode #legend,
-  body.spec-mode #raceBoard,
   body.spec-mode #help,
   body.spec-mode #fpvHud,
   body.spec-mode #rotateHint,

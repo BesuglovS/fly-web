@@ -195,10 +195,7 @@ try {
   const goB = await ev('window.flyDebugNpcRace()');
   if (!(movedSnap(snapPilots(goA), snapPilots(goB)) > 0.5)) problems.push('после «СТАРТ!» NPC не начали движение');
   if (!(goB.pilots[0].speed > 0.5)) problems.push('после «СТАРТ!» скорость NPC осталась нулевой');
-  if (!goB.boardShown) problems.push('табло гонки NPC не показано');
-  if (!/ГОНКА/.test(goB.boardText) || !/Сокол/.test(goB.boardText) || !/Вы/.test(goB.boardText)) {
-    problems.push(`табло без нужных строк: «${goB.boardText}»`);
-  }
+  if (await ev(`!!document.getElementById('raceBoard')`)) problems.push('табло #raceBoard осталось в DOM');
   if (goA.place !== 1 && goA.place !== 2) problems.push(`место игрока на старте: ${goA.place}`);
   const lvObj = await ev(`(document.getElementById('lvObj') || {}).textContent || ''`);
   if (!/Место:\s*[12]\s*\/\s*2/.test(lvObj)) problems.push(`строка уровня без места: «${lvObj}»`);
@@ -212,7 +209,6 @@ try {
     if (fin.p.gateIndex !== 9) problems.push(`UTT-5: финиш с ${fin.p.gateIndex} ворот из 9`);
     if (!(fin.p.finishTime > 5 && fin.p.finishTime < 40)) problems.push(`UTT-5: время финиша ${fin.p.finishTime}`);
     if (finInfo.place !== 2) problems.push(`игрок стоял на старте, но место ${finInfo.place} вместо 2`);
-    if (!/\d+[.,]\d+ с/.test(finInfo.boardText)) problems.push(`в табло нет времени финиша: «${finInfo.boardText}»`);
   }
 
   /* --- 2. Все 15 трасс: маршрут из ideal line, ворота по порядку, безопасность --- */
@@ -224,7 +220,7 @@ try {
       const i = window.flyDebugNpcRace();
       out.push({ id:lv.id, active:i.active, count:i.count, closed:i.closed, len:i.routeLength,
         gates:i.gateDists.length, expected:lv.gates.length, dists:i.gateDists, safe:i.routeSafe,
-        board:i.boardShown, place:i.place, errors:i.pilots.map(p => p.planned.length) });
+        place:i.place, errors:i.pilots.map(p => p.planned.length) });
     }
     return { ok:true, out };
   } catch (e) { return { ok:false, error:String(e && (e.stack || e)) }; } })()`);
@@ -236,7 +232,6 @@ try {
       if (t.gates !== t.expected) problems.push(`${t.id}: ворот на линии ${t.gates}, в уровне ${t.expected}`);
       if (!t.safe) problems.push(`${t.id}: маршрут пересекает статическое препятствие`);
       if (!(t.len > 80)) problems.push(`${t.id}: слишком короткая линия ${t.len}`);
-      if (!t.board) problems.push(`${t.id}: табло не показано`);
       if (!(t.place >= 1 && t.place <= 2)) problems.push(`${t.id}: место ${t.place}`);
       for (let i = 1; i < t.dists.length; i++) {
         if (t.dists[i] + 0.8 < t.dists[i - 1]) {
@@ -264,7 +259,7 @@ try {
   const errs = await waitFor(`(() => {
     const i = window.flyDebugNpcRace();
     const a = i.pilots[0], b = i.pilots[1];
-    return { done: !!(a && b && a.missCount >= 1 && b.hitCount >= 1), a, b, boardText:i.boardText, place:i.place };
+    return { done: !!(a && b && a.missCount >= 1 && b.hitCount >= 1), a, b, place:i.place };
   })()`, 18000, 80);
   if (!errs || !errs.done) {
     problems.push(`ошибки не сработали: miss=${errs && errs.a ? errs.a.missCount : '?'}, hit=${errs && errs.b ? errs.b.hitCount : '?'}`);
@@ -275,7 +270,6 @@ try {
     if (!errs.b.recover || errs.b.recover.type !== 'frame') problems.push('удар не перевёл борт в возврат');
     if (!(errs.b.impactSeq >= 1) || !errs.b.lastImpact || errs.b.lastImpact.gateIndex !== 0) problems.push('нет отметки удара в рамку');
     if (!(errs.b.hitCount === 1 && errs.a.missCount === 1)) problems.push('счётчики ошибок неверны');
-    if (!/рамка|возврат/.test(errs.boardText)) problems.push(`в табло нет статуса ошибки: «${errs.boardText}»`);
   }
   const rec = await waitFor(`(() => {
     const i = window.flyDebugNpcRace();
@@ -309,7 +303,7 @@ try {
     window.flyDebugCompleteLevel();
     const o = document.getElementById('overlay');
     return { show:o.classList.contains('show'), text:o.textContent, hasNote:!!document.getElementById('soloRecordNote'),
-      boardShown:document.getElementById('raceBoard').classList.contains('show') };
+      hasBoard:!!document.getElementById('raceBoard') };
   } catch (e) { return { error:String(e && (e.stack || e)) }; } })()`);
   if (overlay.error) problems.push('окно финиша: ' + overlay.error);
   else {
@@ -320,7 +314,7 @@ try {
       problems.push(`в окне финиша нет списка соперников: «${overlay.text.slice(0, 200)}»`);
     }
     if (!/Время:/.test(overlay.text) || !overlay.hasNote) problems.push(`в окне финиша пропали время/отправка рекорда: «${overlay.text.slice(0, 240)}»`);
-    if (overlay.boardShown) problems.push('после финиша игрока табло не скрыто');
+    if (overlay.hasBoard) problems.push('табло #raceBoard осталось в DOM после финиша');
   }
 
   /* --- 5. 0 соперников: гонка без NPC и без табло --- */
@@ -330,7 +324,7 @@ try {
   await sleep(350);
   const zero = await ev('window.flyDebugNpcRace()');
   if (zero.active || zero.count !== 0) problems.push(`0 соперников: NPC активны (${zero.count})`);
-  if (zero.boardShown) problems.push('0 соперников: табло осталось на экране');
+  if (await ev(`!!document.getElementById('raceBoard')`)) problems.push('0 соперников: табло #raceBoard осталось в DOM');
   const lvObj0 = await ev(`(document.getElementById('lvObj') || {}).textContent || ''`);
   if (/Место:/.test(lvObj0)) problems.push(`0 соперников: в строке уровня осталось место: «${lvObj0}»`);
 
@@ -341,10 +335,10 @@ try {
   }
   if (problems.length) throw new Error(problems.join('; '));
 
-  console.log('OK: NPC одиночных гонок — выбор в списке трасс, отсчёт, табло, ошибки/возврат, пауза и все 15 трасс');
+  console.log('OK: NPC одиночных гонок — выбор в списке трасс, отсчёт, место в строке уровня, ошибки/возврат, пауза и все 15 трасс');
   if (fin && fin.p) console.log(`  UTT-5 / 1 / Эксперт: финиш ${fin.p.finishTime} с, ворот ${fin.p.gateIndex}/9, маршрут ${pre.routeLength} м`);
   console.log(`  Ошибки на UTT-2: промах=${errs && errs.a ? errs.a.missCount : '?'}, рамка=${errs && errs.b ? errs.b.hitCount : '?'}, возврат=${rec && rec.a ? rec.a.recoveryCount : '?'}/${rec && rec.b ? rec.b.recoveryCount : '?'}`);
-  console.log(`  Трасс проверено: ${allTracks.ok ? allTracks.out.length : 0}; без NPC: active=${zero.active}, board=${zero.boardShown}`);
+  console.log(`  Трасс проверено: ${allTracks.ok ? allTracks.out.length : 0}; без NPC: active=${zero.active}`);
 } catch (err) {
   console.error('FAIL: ' + (err && err.stack ? err.stack : err));
   process.exitCode = 1;

@@ -752,7 +752,8 @@ function flyPilotAdminDirectory(PDO $db, ?array $authUsers = null, ?array $class
 /**
  * Список участников с краткой сводкой для администратора.
  * Фильтры: class (точный класс или '__none__'), q (поиск по имени/классу),
- * sort (class|name|xp|total), page, per (25/50/100).
+ * sort (xp|total|class|name; по умолчанию xp — по убыванию опыта за 30 дней),
+ * page, per (25/50/100).
  */
 function flyPilotAdminBuildList(PDO $db, array $directory, array $filters, ?int $now = null): array
 {
@@ -856,7 +857,7 @@ function flyPilotAdminBuildList(PDO $db, array $directory, array $filters, ?int 
         }));
     }
 
-    $sort = (string) ($filters['sort'] ?? 'class');
+    $sort = (string) ($filters['sort'] ?? 'xp');
     usort($rows, static function (array $a, array $b) use ($sort): int {
         $byClass = strnatcasecmp($a['class_name'], $b['class_name']);
         $byName = strnatcasecmp($a['name'], $b['name']);

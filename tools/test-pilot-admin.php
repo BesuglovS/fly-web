@@ -244,6 +244,8 @@ $fTotal = flyPilotAdminBuildList($db, $dir, ['sort' => 'total'], $t0 + 400);
 $check('список: сортировка по общему опыту', $fTotal['participants'][0]['user_id'], 302);
 $fXp = flyPilotAdminBuildList($db, $dir, ['sort' => 'xp'], $t0 + 400);
 $check('список: сортировка по опыту за 30 дней (при равенстве — общий)', $fXp['participants'][0]['user_id'], 302);
+$fDefault = flyPilotAdminBuildList($db, $dir, [], $t0 + 400);
+$check('список: по умолчанию — как сортировка по XP', array_column($fDefault['participants'], 'user_id'), array_column($fXp['participants'], 'user_id'));
 
 $manyUsers = [];
 for ($i = 1; $i <= 30; $i++) {

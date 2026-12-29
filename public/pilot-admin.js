@@ -97,14 +97,14 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
     const p = new URLSearchParams();
     if(elClass.value) p.set('class', elClass.value);
     if(elQ.value.trim()) p.set('q', elQ.value.trim());
-    if(elSort.value && elSort.value !== 'class') p.set('sort', elSort.value);
+    if(elSort.value && elSort.value !== 'xp') p.set('sort', elSort.value);
     p.set('per', elPer.value || '25');
     p.set('page', String(page));
     return p;
   }
   function readUrl(){
     const p = new URLSearchParams(location.search);
-    setSelect(elSort, p.get('sort') || 'class');
+    setSelect(elSort, p.get('sort') || 'xp');
     setSelect(elPer, p.get('per') || '25');
     elQ.value = p.get('q') || '';
     pendingClass = p.get('class') || '';
@@ -573,7 +573,7 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
     elClass.value = '';
     pendingClass = '';
     elQ.value = '';
-    elSort.value = 'class';
+    elSort.value = 'xp';
     elPer.value = '25';
     loadList(true);
   });

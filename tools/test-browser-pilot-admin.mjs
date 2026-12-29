@@ -201,6 +201,7 @@ try {
     rows: document.querySelectorAll('#paList table tbody tr').length,
     summary: (document.getElementById('paSummary') || {}).textContent || '',
     classes: Array.from(document.querySelectorAll('#paClass option')).map(o => o.value),
+    sort: (document.getElementById('paSort') || {}).value || '',
     detailHidden: !!document.getElementById('paDetail').hidden,
     authHidden: !!document.getElementById('paAuth').hidden,
     error: (document.getElementById('paError') || {}).textContent || '',
@@ -211,6 +212,7 @@ try {
   assert(listInfo.rows === 2, 'в списке не две строки: ' + listInfo.rows);
   assert(listInfo.summary.includes('Участников: 2'), 'сводка списка не показана: ' + listInfo.summary);
   assert(listInfo.classes.includes('7 В') && listInfo.classes.includes('__none__'), 'фасеты классов не заполнены');
+  assert(listInfo.sort === 'xp', 'по умолчанию сортировка должна быть по убыванию XP: ' + listInfo.sort);
   assert(listInfo.firstRow.includes('Анна Пилот') && listInfo.firstRow.includes('Пилот-стажёр'), 'строка участника без имени/ранга');
   assert(listInfo.detailHidden, 'карточка участника должна быть скрыта до выбора');
   assert(!listInfo.error, 'ошибка страницы: ' + listInfo.error);

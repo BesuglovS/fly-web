@@ -16,6 +16,7 @@ import { replayApiMode } from './replay-api.js';
   const elLeaderboard = document.querySelector('#resLeaderboard tbody');
   const elHistory = document.getElementById('resHistory');
   const elAdminLink = document.getElementById('resAdminLink');
+  const elPilotAdminLink = document.getElementById('resPilotAdminLink');
   /* UX-02: на https-сайте локального API релея нет — идём сразу в PHP, без
      пробного 404. Локальный архив — только на http:/?lan. */
   let localApi = replayApiMode() === 'local' ? null : false;
@@ -166,6 +167,7 @@ import { replayApiMode } from './replay-api.js';
       const data = lb.data || {};
       renderLeaderboard(data.leaderboard || [], lb.local, data.me || null);
       if(elAdminLink) elAdminLink.hidden = !data.isAdmin;
+      if(elPilotAdminLink) elPilotAdminLink.hidden = !data.isAdmin;
       if(!lb.local && data.me){
         elStatus.hidden = false;
         elStatus.className = 'res-note res-status';

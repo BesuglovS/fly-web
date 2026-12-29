@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Лётные книжки участников · fly-web</title>
+  <link rel="stylesheet" href="results.css">
+  <link rel="stylesheet" href="results-admin.css">
+  <link rel="stylesheet" href="pilot.css">
+  <link rel="stylesheet" href="pilot-admin.css">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <main class="res-wrap">
+    <header class="res-head">
+      <div>
+        <div class="res-kicker">fly.nayanovaacademy.ru · администратор</div>
+        <h1>Лётные книжки участников</h1>
+        <p class="res-sub">Ранг за 30 дней, опыт по дням, статистика полётов и достижения каждого участника.
+          Список собирается из справочника auth-web и всех, у кого уже есть опыт или архив. Статистика
+          полётов приходит с устройства участника при синхронизации профиля.</p>
+      </div>
+      <div class="res-head-actions">
+        <button type="button" id="paRefresh" class="res-btn">Обновить</button>
+        <a class="res-btn res-ghost" href="/results-admin.html">Полная история</a>
+        <a class="res-btn res-ghost" href="/results.html">Рейтинг</a>
+        <a class="res-btn res-ghost" href="/records.html">Рекорды</a>
+        <a class="res-btn res-ghost" href="/">На симулятор</a>
+      </div>
+    </header>
+
+    <div id="paAuth" class="res-note res-auth" hidden>
+      <b>Нужен вход администратора.</b>
+      <a id="paLogin" href="#" rel="noopener">Войти через портал</a>
+      <span>Страница доступна только администратору auth-web.</span>
+    </div>
+    <div id="paError" class="res-note res-error" role="alert" hidden></div>
+    <div id="paStatus" class="res-note" role="status" aria-live="polite" hidden></div>
+
+    <form id="paListForm" class="adm-filters">
+      <label>Класс<select id="paClass"><option value="">Все классы</option></select></label>
+      <label>Участник<input type="search" id="paQ" placeholder="часть имени"></label>
+      <label>Сортировка<select id="paSort">
+        <option value="class">По классу и имени</option>
+        <option value="xp">По опыту за 30 дней</option>
+        <option value="total">По общему опыту</option>
+        <option value="name">По имени</option>
+      </select></label>
+      <label>На странице<select id="paPer">
+        <option value="25">25</option>
+        <option value="50">50</option>
+        <option value="100">100</option>
+      </select></label>
+      <div class="adm-filter-actions">
+        <button type="submit" class="res-btn adm-primary">Показать</button>
+        <button type="button" id="paReset" class="res-btn res-ghost">Сброс</button>
+      </div>
+    </form>
+
+    <div id="paSummary" class="adm-summary" role="status" aria-live="polite"></div>
+    <div id="paList" class="pa-list"></div>
+    <div id="paPager" class="adm-pager"></div>
+
+    <section id="paDetail" class="pa-detail" aria-label="Лётная книжка участника" hidden>
+      <div class="pa-detail-head">
+        <div>
+          <div class="res-kicker">Лётная книжка участника</div>
+          <h2 id="paDetailName" class="pa-detail-name"></h2>
+          <div id="paDetailMeta" class="res-muted"></div>
+        </div>
+        <button type="button" id="paBack" class="res-btn res-ghost">← К списку</button>
+      </div>
+      <div id="paDetailNote" class="res-note" hidden></div>
+
+      <section id="paHero" class="pil-hero" aria-label="Ранг пилота"></section>
+
+      <section class="pil-card" aria-label="Опыт за 30 дней">
+        <div class="pil-card-head">
+          <h2>Опыт за 30 дней</h2>
+          <span class="res-muted" id="paChartMeta"></span>
+        </div>
+        <canvas id="paChart" class="pil-chart" width="1000" height="220" role="img"
+          aria-label="График начисленного опыта по дням за последние 30 дней"></canvas>
+      </section>
+
+      <section class="pil-card" aria-label="Статистика пилота">
+        <div class="pil-card-head">
+          <h2>Статистика</h2>
+          <span class="res-muted" id="paStatsMeta"></span>
+        </div>
+        <div id="paStats" class="pil-stats"></div>
+      </section>
+
+      <section class="pil-card" aria-label="Достижения">
+        <div class="pil-card-head">
+          <h2>Достижения</h2>
+          <div id="paAchFilters" class="pil-filters" role="group" aria-label="Фильтр достижений"></div>
+        </div>
+        <div id="paAch" class="pil-ach-grid"></div>
+      </section>
+    </section>
+  </main>
+
+  <script type="module" src="pilot-admin.js"></script>
+</body>
+</html>

@@ -374,7 +374,7 @@ import { escapeHtml, fmtDate, fmtTime } from './ui-format.js';
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-        body: JSON.stringify({ action: 'sync', events: sentPending, achievements: sentAch }),
+        body: JSON.stringify({ action: 'sync', events: sentPending, achievements: sentAch, stats: state.stats || null }),
       });
       if(res.status === 401){
         authUser = null;

@@ -18421,7 +18421,7 @@ async function pilotSyncNow(){
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ action: 'sync', events, achievements: sentAch }),
+      body: JSON.stringify({ action: 'sync', events, achievements: sentAch, stats: pilotState.stats || null }),
     });
     if(!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();

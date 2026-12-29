@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/results.php';
+
 /**
  * Опыт пилота, скользящий ранг за 30 дней и достижения (серверная часть).
  *
@@ -113,6 +115,276 @@ const FLY_PILOT_ACH = [
     'all-modes' => ['xp' => 40, 'verified' => false],
     'marathon-day' => ['xp' => 50, 'verified' => false],
 ];
+
+const FLY_PILOT_ONLINE_KEYS = [
+    'races', 'wins', 'podiums', 'tournaments', 'tournamentWins',
+    'pair', 'fullGrid', 'compHeats', 'ratedRaces',
+];
+
+/** Пустая статистика пилота — зеркало emptyPilotStats() из achievements.js. */
+function flyPilotEmptyStats(): array
+{
+    return [
+        'flights' => 0,
+        'gates' => 0,
+        'flightSec' => 0.0,
+        'distanceKm' => 0.0,
+        'restarts' => 0,
+        'levels' => [],
+        'tracks' => [],
+        'style' => [
+            'softLanding' => false,
+            'lowBattery' => false,
+            'motorFail' => false,
+            'cleanRun' => false,
+            'cleanRuns' => 0,
+            'acroTrack' => false,
+        ],
+        'maps' => [],
+        'online' => [
+            'races' => 0,
+            'wins' => 0,
+            'podiums' => 0,
+            'tournaments' => 0,
+            'tournamentWins' => 0,
+            'pair' => 0,
+            'fullGrid' => 0,
+            'compHeats' => 0,
+            'ratedRaces' => 0,
+        ],
+        'streak' => ['days' => 0, 'best' => 0, 'lastDay' => ''],
+        'freeSec' => 0.0,
+    ];
+}
+
+function flyPilotFiniteNum($v, float $default = 0.0): float
+{
+    if (is_bool($v) || is_array($v) || is_object($v) || !is_numeric($v)) {
+        return $default;
+    }
+    $n = (float) $v;
+    return is_finite($n) ? $n : $default;
+}
+
+function flyPilotClampInt($v, int $min, int $max, int $default = 0): int
+{
+    if (is_bool($v) || is_array($v) || is_object($v) || !is_numeric($v)) {
+        return $default;
+    }
+    $n = (float) $v;
+    if (!is_finite($n)) {
+        return $default;
+    }
+    /* Сравниваем до приведения к int: (int) 1e99 в PHP даёт предупреждение
+       и непредсказуемый результат на разных платформах. */
+    if ($n <= $min) {
+        return $min;
+    }
+    if ($n >= $max) {
+        return $max;
+    }
+    return (int) $n;
+}
+
+/**
+ * Строгая нормализация присланной клиентом статистики: только известные
+ * уроки/трассы/локации, конечные числа в разумных пределах. Мусор
+ * отбрасывается, форма совпадает с emptyPilotStats() в achievements.js.
+ */
+function flyPilotStatsNormalize($raw): array
+{
+    $out = flyPilotEmptyStats();
+    if (!is_array($raw)) {
+        return $out;
+    }
+    $out['flights'] = flyPilotClampInt($raw['flights'] ?? 0, 0, 10000000);
+    $out['gates'] = flyPilotClampInt($raw['gates'] ?? 0, 0, 10000000);
+    $out['flightSec'] = max(0.0, min(1.0e8, flyPilotFiniteNum($raw['flightSec'] ?? 0)));
+    $out['distanceKm'] = max(0.0, min(1.0e7, flyPilotFiniteNum($raw['distanceKm'] ?? 0)));
+    $out['restarts'] = flyPilotClampInt($raw['restarts'] ?? 0, 0, 1000000);
+    $out['freeSec'] = max(0.0, min(1.0e8, flyPilotFiniteNum($raw['freeSec'] ?? 0)));
+
+    $levels = is_array($raw['levels'] ?? null) ? $raw['levels'] : [];
+    $n = 0;
+    foreach ($levels as $id => $lv) {
+        if ($n >= 200) {
+            break;
+        }
+        $id = (string) $id;
+        if (!in_array($id, FLY_PILOT_LESSONS, true) || !is_array($lv) || empty($lv['done'])) {
+            continue;
+        }
+        $out['levels'][$id] = [
+            'done' => true,
+            'stars' => flyPilotClampInt($lv['stars'] ?? 0, 0, 3),
+            'best' => max(0.0, min(1.0e7, flyPilotFiniteNum($lv['best'] ?? 0))),
+            'runs' => flyPilotClampInt($lv['runs'] ?? 1, 1, 1000000, 1),
+            'clean' => !empty($lv['clean']),
+            'acro' => !empty($lv['acro']),
+        ];
+        $n++;
+    }
+
+    $tracks = is_array($raw['tracks'] ?? null) ? $raw['tracks'] : [];
+    $n = 0;
+    foreach ($tracks as $key => $tr) {
+        if ($n >= 200) {
+            break;
+        }
+        $key = (string) $key;
+        $pos = strpos($key, '|');
+        if ($pos === false || $pos <= 0) {
+            continue;
+        }
+        $track = substr($key, 0, $pos);
+        $mode = substr($key, $pos + 1);
+        if (!in_array($track, FLY_PILOT_TRACKS, true) || !in_array($mode, ['angle', 'acro'], true)) {
+            continue;
+        }
+        if (!is_array($tr) || empty($tr['done'])) {
+            continue;
+        }
+        $out['tracks'][$key] = [
+            'done' => true,
+            'stars' => flyPilotClampInt($tr['stars'] ?? 0, 0, 3),
+            'best' => max(0.0, min(1.0e7, flyPilotFiniteNum($tr['best'] ?? 0))),
+            'runs' => flyPilotClampInt($tr['runs'] ?? 1, 1, 1000000, 1),
+            'clean' => !empty($tr['clean']),
+        ];
+        $n++;
+    }
+
+    $style = is_array($raw['style'] ?? null) ? $raw['style'] : [];
+    $out['style'] = [
+        'softLanding' => !empty($style['softLanding']),
+        'lowBattery' => !empty($style['lowBattery']),
+        'motorFail' => !empty($style['motorFail']),
+        'cleanRun' => !empty($style['cleanRun']),
+        'cleanRuns' => flyPilotClampInt($style['cleanRuns'] ?? 0, 0, 100000),
+        'acroTrack' => !empty($style['acroTrack']),
+    ];
+
+    $maps = is_array($raw['maps'] ?? null) ? $raw['maps'] : [];
+    $n = 0;
+    foreach ($maps as $id => $value) {
+        if ($n >= 100) {
+            break;
+        }
+        $id = (string) $id;
+        if (in_array($id, FLY_PILOT_LOCATIONS, true) && !empty($value)) {
+            $out['maps'][$id] = true;
+            $n++;
+        }
+    }
+
+    $online = is_array($raw['online'] ?? null) ? $raw['online'] : [];
+    foreach (FLY_PILOT_ONLINE_KEYS as $key) {
+        $out['online'][$key] = flyPilotClampInt($online[$key] ?? 0, 0, 1000000);
+    }
+
+    $streak = is_array($raw['streak'] ?? null) ? $raw['streak'] : [];
+    $lastDay = (string) ($streak['lastDay'] ?? '');
+    $out['streak'] = [
+        'days' => flyPilotClampInt($streak['days'] ?? 0, 0, 100000),
+        'best' => flyPilotClampInt($streak['best'] ?? 0, 0, 100000),
+        'lastDay' => flyPilotValidDay($lastDay) ? $lastDay : '',
+    ];
+    return $out;
+}
+
+/**
+ * Мононное слияние статистики (как pilotMergeLocal в achievements.js):
+ * счётчики только растут, лучшее время — минимум, отметки/карты — union.
+ */
+function flyPilotStatsMerge(array $base, array $incoming): array
+{
+    $a = flyPilotStatsNormalize($base);
+    $b = flyPilotStatsNormalize($incoming);
+    foreach (['flights', 'gates', 'flightSec', 'distanceKm', 'restarts', 'freeSec'] as $k) {
+        $a[$k] = max($a[$k], $b[$k]);
+    }
+    foreach (['softLanding', 'lowBattery', 'motorFail', 'cleanRun', 'acroTrack'] as $k) {
+        $a['style'][$k] = !empty($a['style'][$k]) || !empty($b['style'][$k]);
+    }
+    $a['style']['cleanRuns'] = max((int) $a['style']['cleanRuns'], (int) $b['style']['cleanRuns']);
+    foreach ($b['levels'] as $id => $bl) {
+        if (!isset($a['levels'][$id])) {
+            $a['levels'][$id] = $bl;
+            continue;
+        }
+        $al = $a['levels'][$id];
+        $al['stars'] = max((int) $al['stars'], (int) $bl['stars']);
+        $al['best'] = ($al['best'] > 0 && $bl['best'] > 0)
+            ? min((float) $al['best'], (float) $bl['best'])
+            : max((float) $al['best'], (float) $bl['best']);
+        $al['runs'] = max((int) $al['runs'], (int) $bl['runs']);
+        $al['clean'] = !empty($al['clean']) || !empty($bl['clean']);
+        $al['acro'] = !empty($al['acro']) || !empty($bl['acro']);
+        $a['levels'][$id] = $al;
+    }
+    foreach ($b['tracks'] as $key => $bt) {
+        if (!isset($a['tracks'][$key])) {
+            $a['tracks'][$key] = $bt;
+            continue;
+        }
+        $at = $a['tracks'][$key];
+        $at['stars'] = max((int) $at['stars'], (int) $bt['stars']);
+        $at['best'] = ($at['best'] > 0 && $bt['best'] > 0)
+            ? min((float) $at['best'], (float) $bt['best'])
+            : max((float) $at['best'], (float) $bt['best']);
+        $at['runs'] = max((int) $at['runs'], (int) $bt['runs']);
+        $at['clean'] = !empty($at['clean']) || !empty($bt['clean']);
+        $a['tracks'][$key] = $at;
+    }
+    foreach ($b['maps'] as $id => $value) {
+        if (!empty($value)) {
+            $a['maps'][$id] = true;
+        }
+    }
+    foreach (FLY_PILOT_ONLINE_KEYS as $key) {
+        $a['online'][$key] = max((int) $a['online'][$key], (int) $b['online'][$key]);
+    }
+    $sa = $a['streak'];
+    $sb = $b['streak'];
+    if ($sb['lastDay'] !== '' && ($sa['lastDay'] === '' || $sb['lastDay'] > $sa['lastDay'])) {
+        $sa['lastDay'] = $sb['lastDay'];
+        $sa['days'] = max(0, (int) $sb['days']);
+    } elseif ($sb['lastDay'] !== '' && $sb['lastDay'] === $sa['lastDay']) {
+        $sa['days'] = max((int) $sa['days'], (int) $sb['days']);
+    }
+    $sa['best'] = max((int) $sa['best'], (int) $sb['best']);
+    $a['streak'] = $sa;
+    return $a;
+}
+
+/** Сохранённая статистика пилота или null, если она ещё не синхронизирована. */
+function flyPilotStatsLoad(PDO $db, int $userId): ?array
+{
+    $st = $db->prepare('SELECT stats_json, updated_at FROM pilot_stats WHERE user_id = ?');
+    $st->execute([$userId]);
+    $row = $st->fetch();
+    if (!$row) {
+        return null;
+    }
+    $decoded = json_decode((string) $row['stats_json'], true);
+    return [
+        'stats' => flyPilotStatsNormalize($decoded),
+        'updatedAt' => (int) $row['updated_at'],
+    ];
+}
+
+/** Принять присланную статистику, монотонно слить с прежней и сохранить. */
+function flyPilotStatsSave(PDO $db, int $userId, $incoming, ?int $now = null): array
+{
+    $cur = flyPilotStatsLoad($db, $userId);
+    $merged = flyPilotStatsMerge($cur ? $cur['stats'] : flyPilotEmptyStats(), is_array($incoming) ? $incoming : []);
+    $now = $now ?? time();
+    $db->prepare(
+        'INSERT INTO pilot_stats (user_id, stats_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET stats_json = excluded.stats_json, updated_at = excluded.updated_at'
+    )->execute([$userId, json_encode($merged, JSON_UNESCAPED_UNICODE), $now]);
+    return $merged;
+}
 
 function flyPilotDayKey(int $ts): string
 {
@@ -362,6 +634,299 @@ function flyPilotState(PDO $db, int $userId, ?int $now = null, bool $syncArchive
         'xpTotal' => $xpTotal,
         'achievements' => $ach,
         'nextUpdateAt' => $midnight * 1000,
+    ];
+}
+
+/* ─── Администраторский просмотр «Лётных книжек» участников ─────────────
+   Справочник участников = пользователи auth-web + все, у кого есть данные
+   пилота или архива. Класс — актуальный из auth-web (основной класс).
+   Список строится агрегатными запросами (без N+1), карточка — тем же
+   flyPilotState(), что видит сам участник. */
+
+/** Все user_id, встречающиеся в таблицах пилота и архива. */
+function flyPilotAdminDbUserIds(PDO $db): array
+{
+    $ids = [];
+    $sql = 'SELECT user_id FROM pilot_ledger WHERE user_id > 0
+            UNION SELECT user_id FROM pilot_rank_snapshots WHERE user_id > 0
+            UNION SELECT user_id FROM pilot_achievements WHERE user_id > 0
+            UNION SELECT user_id FROM pilot_stats WHERE user_id > 0
+            UNION SELECT user_id FROM solo_records WHERE user_id > 0
+            UNION SELECT user_id FROM race_rows WHERE user_id > 0';
+    foreach ($db->query($sql)->fetchAll(PDO::FETCH_COLUMN) as $id) {
+        $id = (int) $id;
+        if ($id > 0) {
+            $ids[$id] = true;
+        }
+    }
+    return array_keys($ids);
+}
+
+/** Имена из архива (последнее непустое) — запасной вариант для не-auth-web id. */
+function flyPilotAdminArchiveNames(PDO $db): array
+{
+    $names = [];
+    $st = $db->query("SELECT user_id, name FROM race_rows WHERE user_id > 0 AND name <> '' ORDER BY id ASC");
+    foreach ($st->fetchAll() as $row) {
+        $names[(int) $row['user_id']] = (string) $row['name'];
+    }
+    $st = $db->query("SELECT user_id, name FROM solo_records WHERE user_id > 0 AND name <> '' ORDER BY id ASC");
+    foreach ($st->fetchAll() as $row) {
+        $names[(int) $row['user_id']] = (string) $row['name'];
+    }
+    return $names;
+}
+
+/**
+ * Справочник участников для страницы администратора.
+ * $authUsers/$classMap можно передать заранее (тесты, повторное использование);
+ * null — загрузить из auth-web (getUsers/группы+членство) с кэшем сессии.
+ * @return array{authOk:bool,users:array<int,array{user_id:int,name:string,class_name:string,in_auth:bool}>}
+ */
+function flyPilotAdminDirectory(PDO $db, ?array $authUsers = null, ?array $classMap = null, bool $force = false): array
+{
+    $authOk = true;
+    if ($authUsers === null) {
+        $list = AuthClient::getUsers($force);
+        $authOk = is_array($list);
+        $authUsers = $authOk ? $list : [];
+    }
+    $users = [];
+    foreach ($authUsers as $u) {
+        if (!is_array($u)) {
+            continue;
+        }
+        $uid = (int) ($u['id'] ?? 0);
+        if ($uid <= 0) {
+            continue;
+        }
+        $name = trim((string) ($u['display_name'] ?? ''));
+        if ($name === '') {
+            $name = trim((string) ($u['login'] ?? ''));
+        }
+        if ($name === '') {
+            $name = 'Участник ' . $uid;
+        }
+        $users[$uid] = [
+            'user_id' => $uid,
+            'name' => mb_substr($name, 0, FLY_NAME_MAX),
+            'class_name' => '',
+            'in_auth' => true,
+        ];
+    }
+    $dbIds = flyPilotAdminDbUserIds($db);
+    $archiveNames = null;
+    foreach ($dbIds as $uid) {
+        if (isset($users[$uid])) {
+            continue;
+        }
+        if ($archiveNames === null) {
+            $archiveNames = flyPilotAdminArchiveNames($db);
+        }
+        $name = trim((string) ($archiveNames[$uid] ?? ''));
+        if ($name === '') {
+            $name = 'Участник ' . $uid;
+        }
+        $users[$uid] = [
+            'user_id' => $uid,
+            'name' => mb_substr($name, 0, FLY_NAME_MAX),
+            'class_name' => '',
+            'in_auth' => false,
+        ];
+    }
+    if ($classMap === null) {
+        $classMap = flyResultsClassNamesLive(array_keys($users), $force);
+        if (!is_array($classMap)) {
+            $classMap = [];
+        }
+    }
+    foreach ($classMap as $uid => $className) {
+        $uid = (int) $uid;
+        if (isset($users[$uid])) {
+            $users[$uid]['class_name'] = (string) $className;
+        }
+    }
+    return ['authOk' => $authOk, 'users' => $users];
+}
+
+/**
+ * Список участников с краткой сводкой для администратора.
+ * Фильтры: class (точный класс или '__none__'), q (поиск по имени/классу),
+ * sort (class|name|xp|total), page, per (25/50/100).
+ */
+function flyPilotAdminBuildList(PDO $db, array $directory, array $filters, ?int $now = null): array
+{
+    $now = $now ?? time();
+    $today = flyPilotDayKey($now);
+    /* Окно сегодняшнего ранга — 30 дней, заканчивающихся вчера. */
+    $windowFrom = flyPilotDayAdd($today, -FLY_PILOT_WINDOW_DAYS);
+    $windowTo = flyPilotDayAdd($today, -1);
+
+    $ledger = [];
+    $st = $db->prepare(
+        'SELECT user_id,
+                COALESCE(SUM(xp), 0) AS xp_total,
+                COALESCE(SUM(CASE WHEN day = ? THEN xp ELSE 0 END), 0) AS today_xp,
+                COALESCE(SUM(CASE WHEN day BETWEEN ? AND ? THEN xp ELSE 0 END), 0) AS window_xp,
+                MAX(day) AS last_day
+           FROM pilot_ledger GROUP BY user_id'
+    );
+    $st->execute([$today, $windowFrom, $windowTo]);
+    foreach ($st->fetchAll() as $r) {
+        $ledger[(int) $r['user_id']] = $r;
+    }
+    $snap = [];
+    $st = $db->prepare('SELECT user_id, window_xp FROM pilot_rank_snapshots WHERE day = ?');
+    $st->execute([$today]);
+    foreach ($st->fetchAll() as $r) {
+        $snap[(int) $r['user_id']] = (int) $r['window_xp'];
+    }
+    $achCount = [];
+    foreach ($db->query('SELECT user_id, COUNT(*) AS c FROM pilot_achievements GROUP BY user_id')->fetchAll() as $r) {
+        $achCount[(int) $r['user_id']] = (int) $r['c'];
+    }
+    $statsRows = [];
+    foreach ($db->query('SELECT user_id, stats_json, updated_at FROM pilot_stats')->fetchAll() as $r) {
+        $decoded = json_decode((string) $r['stats_json'], true);
+        $statsRows[(int) $r['user_id']] = [
+            'stats' => flyPilotStatsNormalize($decoded),
+            'updatedAt' => (int) $r['updated_at'],
+        ];
+    }
+
+    $rows = [];
+    foreach (($directory['users'] ?? []) as $uid => $u) {
+        $uid = (int) $uid;
+        if ($uid <= 0) {
+            continue;
+        }
+        $l = $ledger[$uid] ?? null;
+        $windowXp = array_key_exists($uid, $snap)
+            ? $snap[$uid]
+            : max(0, (int) ($l['window_xp'] ?? 0));
+        $rankInfo = flyPilotRankInfo($windowXp);
+        $stat = $statsRows[$uid] ?? null;
+        $s = $stat ? $stat['stats'] : flyPilotEmptyStats();
+        $rows[] = [
+            'user_id' => $uid,
+            'name' => (string) ($u['name'] ?? ('Участник ' . $uid)),
+            'class_name' => (string) ($u['class_name'] ?? ''),
+            'rank' => [
+                'day' => $today,
+                'windowXp' => $windowXp,
+                'index' => $rankInfo['index'],
+                'rankId' => $rankInfo['rankId'],
+                'title' => $rankInfo['title'],
+            ],
+            'xpTotal' => max(0, (int) ($l['xp_total'] ?? 0)),
+            'todayXp' => max(0, (int) ($l['today_xp'] ?? 0)),
+            'achievements' => $achCount[$uid] ?? 0,
+            'flights' => (int) $s['flights'],
+            'flightSec' => (float) $s['flightSec'],
+            'gates' => (int) $s['gates'],
+            'hasStats' => $stat !== null,
+            'statsUpdatedAt' => $stat ? $stat['updatedAt'] : 0,
+            'lastActiveDay' => (string) ($l['last_day'] ?? ''),
+        ];
+    }
+
+    $class = trim((string) ($filters['class'] ?? ''));
+    $q = trim((string) ($filters['q'] ?? ''));
+    $qNorm = $q !== ''
+        ? mb_strtolower(preg_replace('/\s+/u', ' ', $q) ?? $q, 'UTF-8')
+        : '';
+    if ($class !== '' || $qNorm !== '') {
+        $rows = array_values(array_filter($rows, static function (array $r) use ($class, $qNorm): bool {
+            if ($class !== '') {
+                if ($class === '__none__') {
+                    if ($r['class_name'] !== '') {
+                        return false;
+                    }
+                } elseif ($r['class_name'] !== $class) {
+                    return false;
+                }
+            }
+            if ($qNorm !== '') {
+                $hay = mb_strtolower($r['name'] . ' ' . $r['class_name'], 'UTF-8');
+                if (mb_strpos($hay, $qNorm) === false) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    }
+
+    $sort = (string) ($filters['sort'] ?? 'class');
+    usort($rows, static function (array $a, array $b) use ($sort): int {
+        $byClass = strnatcasecmp($a['class_name'], $b['class_name']);
+        $byName = strnatcasecmp($a['name'], $b['name']);
+        if ($sort === 'xp' || $sort === 'total') {
+            $ka = $sort === 'xp' ? $a['rank']['windowXp'] : $a['xpTotal'];
+            $kb = $sort === 'xp' ? $b['rank']['windowXp'] : $b['xpTotal'];
+            if ($ka !== $kb) {
+                return $kb <=> $ka;
+            }
+            if ($a['xpTotal'] !== $b['xpTotal']) {
+                return $b['xpTotal'] <=> $a['xpTotal'];
+            }
+            return $byClass ?: $byName;
+        }
+        if ($sort === 'name') {
+            return $byName ?: $byClass;
+        }
+        return $byClass ?: $byName;
+    });
+
+    $classSet = [];
+    foreach (($directory['users'] ?? []) as $u) {
+        $c = (string) ($u['class_name'] ?? '');
+        if ($c !== '') {
+            $classSet[$c] = true;
+        }
+    }
+    $classes = array_keys($classSet);
+    usort($classes, static fn($a, $b): int => strnatcasecmp((string) $a, (string) $b));
+
+    $per = (int) ($filters['per'] ?? 25);
+    if (!in_array($per, [25, 50, 100], true)) {
+        $per = 25;
+    }
+    $total = count($rows);
+    $pages = max(1, (int) ceil($total / $per));
+    $page = max(1, min($pages, (int) ($filters['page'] ?? 1)));
+    $offset = ($page - 1) * $per;
+
+    return [
+        'total' => $total,
+        'page' => $page,
+        'per' => $per,
+        'pages' => $pages,
+        'participants' => array_slice($rows, $offset, $per),
+        'facets' => ['classes' => array_map('strval', $classes)],
+    ];
+}
+
+/** Подробная «Лётная книжка» одного участника для администратора. */
+function flyPilotAdminBuildView(PDO $db, array $directory, int $userId, ?int $now = null): ?array
+{
+    $uid = (int) $userId;
+    $u = $directory['users'][$uid] ?? null;
+    if (!$u) {
+        return null;
+    }
+    $now = $now ?? time();
+    $state = flyPilotState($db, $uid, $now);
+    $stat = flyPilotStatsLoad($db, $uid);
+    return [
+        'participant' => [
+            'user_id' => $uid,
+            'name' => (string) ($u['name'] ?? ('Участник ' . $uid)),
+            'class_name' => (string) ($u['class_name'] ?? ''),
+        ],
+        'state' => $state,
+        'stats' => $stat ? $stat['stats'] : flyPilotEmptyStats(),
+        'hasStats' => $stat !== null,
+        'statsUpdatedAt' => $stat ? $stat['updatedAt'] : 0,
     ];
 }
 
@@ -640,6 +1205,9 @@ function flyPilotSync(PDO $db, int $userId, array $body, ?int $now = null): arra
     $today = flyPilotDayKey($now);
     return FlyDb::immediateTxn($db, static function (PDO $db) use ($userId, $body, $now, $today): array {
         flyPilotSyncArchive($db, $userId);
+        if (isset($body['stats']) && is_array($body['stats'])) {
+            flyPilotStatsSave($db, $userId, $body['stats'], $now);
+        }
         $events = is_array($body['events'] ?? null) ? array_slice($body['events'], 0, FLY_PILOT_EVENT_MAX) : [];
         $acceptedEvents = [];
         $rejectedEvents = [];

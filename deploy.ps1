@@ -468,7 +468,8 @@ function Invoke-Preflight {
   if ($php) {
     $phpTests = @(
       'test-rating.php', 'test-signals.php', 'test-results.php', 'test-records.php',
-      'test-report.php', 'test-maintenance.php', 'test-migration.php', 'test-replays.php'
+      'test-report.php', 'test-maintenance.php', 'test-migration.php', 'test-replays.php',
+      'test-progress.php', 'test-pilot-admin.php'
     )
     foreach ($name in $phpTests) {
       $path = Join-Path $PSScriptRoot ('tools\' + $name)

@@ -59,7 +59,7 @@ class FlyDb
                        иначе оба делают ALTER TABLE, и второй падает с «duplicate
                        column name» (необработанный 500). Внутри immediateTxn второй
                        прочитает уже поднятую user_version и пропустит миграции. */
-                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 15) {
+                    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() < 16) {
                         self::immediateTxn($pdo, static function (PDO $db): void {
                             self::migrate($db);
                         });
@@ -181,6 +181,26 @@ class FlyDb
             self::migrateV15($db);
             $db->exec('PRAGMA user_version = 15');
         }
+        if ($version < 16) {
+            self::migrateV16($db);
+            $db->exec('PRAGMA user_version = 16');
+        }
+    }
+
+    /**
+     * Миграция v16: синхронизированная статистика пилота для «Лётной книжки»
+     * администратора. Клиент присылает снимок stats в progress.php sync;
+     * сервер нормализует и монотонно сливает его с сохранённым.
+     */
+    private static function migrateV16(PDO $db): void
+    {
+        $db->exec("
+            CREATE TABLE IF NOT EXISTS pilot_stats (
+                user_id INTEGER PRIMARY KEY,
+                stats_json TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+        ");
     }
 
     /**

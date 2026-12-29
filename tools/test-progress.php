@@ -6,7 +6,7 @@ declare(strict_types=1);
  *
  *   php tools/test-progress.php
  *
- *  - миграция v15 (таблицы журнала, снимков ранга, достижений);
+ *  - миграция v16 (таблицы журнала, снимков ранга, достижений, статистики);
  *  - скользящее окно 30 дней (UTC+4) и замороженный суточный снимок ранга;
  *  - идемпотентность событий и достижений, валидация allow-list;
  *  - начисления из архива: одиночные рекорды (звёзды) и сетевые заезды (место);
@@ -33,8 +33,8 @@ $check = static function (string $name, $got, $want) use (&$fail): void {
 };
 
 $db = FlyDb::getInstance();
-$check('schema v15', (int) $db->query('PRAGMA user_version')->fetchColumn(), 15);
-foreach (['pilot_ledger', 'pilot_rank_snapshots', 'pilot_achievements'] as $table) {
+$check('schema v16', (int) $db->query('PRAGMA user_version')->fetchColumn(), 16);
+foreach (['pilot_ledger', 'pilot_rank_snapshots', 'pilot_achievements', 'pilot_stats'] as $table) {
     $exists = $db->query("SELECT name FROM sqlite_master WHERE type='table' AND name='{$table}'")->fetchColumn();
     $check("table {$table}", (string) $exists, $table);
 }
@@ -318,4 +318,4 @@ if ($fail) {
     fwrite(STDERR, "\nFAILED: {$fail}\n");
     exit(1);
 }
-echo "\nOK: опыт/ранг/достижения (миграция v15, окно 30 дней UTC+4, суточный снимок, архив, идемпотентность)\n";
+echo "\nOK: опыт/ранг/достижения (миграция v16, окно 30 дней UTC+4, суточный снимок, архив, идемпотентность)\n";

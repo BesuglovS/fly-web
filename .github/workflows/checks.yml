@@ -32,6 +32,7 @@ jobs:
           node --check public/npc-race.js
           node --check public/achievements.js
           node --check public/pilot.js
+          node --check public/pilot-admin.js
           node --check public/asset-library.js
           node --check public/vendor/GLTFLoader.js
           node --check tools/check-assets.mjs
@@ -63,6 +64,7 @@ jobs:
           node --check tools/test-browser-dyn-colliders.mjs
           node --check tools/test-achievements.mjs
           node --check tools/test-browser-pilot.mjs
+          node --check tools/test-browser-pilot-admin.mjs
 
       - name: Levels, encoding, gates
         run: |
@@ -100,6 +102,7 @@ jobs:
           php tools/test-migration.php
           php tools/test-replays.php
           php tools/test-progress.php
+          php tools/test-pilot-admin.php
 
       - name: Relay install and audit
         working-directory: relay
@@ -114,6 +117,9 @@ jobs:
 
       - name: Browser pilot (XP, achievements, logbook)
         run: node tools/test-browser-pilot.mjs
+
+      - name: Browser pilot admin (participants logbooks)
+        run: node tools/test-browser-pilot-admin.mjs
 
       - name: LAN browser E2E (create/join/start/reconnect)
         run: node tools/test-browser-lan-e2e.mjs

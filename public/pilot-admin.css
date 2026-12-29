@@ -1,0 +1,12 @@
+.pa-list{margin-top:8px}
+.pa-table td.num,.pa-table th.num{text-align:right}
+.pa-table td.name{min-width:170px}
+.pa-open{padding:4px 10px;min-height:28px;font-size:12px}
+.pa-detail{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
+.pa-detail-head{display:flex;gap:14px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap}
+.pa-detail-name{margin:4px 0 2px;font-size:24px;line-height:1.15}
+.pa-detail .pil-hero{margin-top:14px}
+.pa-detail .res-note{margin:12px 0 0}
+@media (max-width:640px){
+  .pa-detail-name{font-size:20px}
+}
